@@ -151,6 +151,7 @@ struct ctl_port {
 struct ctl_frame {
 	time_t		 time;
 	char		 port[APRSD_PORT_NAME_MAX];
+	int		 sent;			/* by aprsd, or else heard */
 	/* followed by the frame in TNC2 form, without a NUL */
 };
 

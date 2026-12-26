@@ -239,7 +239,7 @@ int			 engine_upload(const struct ax25_addr *, const char *,
 
 /* control.c */
 void	 control_init(int);
-void	 control_frame(const char *, const char *, size_t, time_t);
+void	 control_frame(const char *, int, const char *, size_t, time_t);
 
 /* aprsis.c */
 __dead void	 aprsis_main(int, int, struct passwd *);

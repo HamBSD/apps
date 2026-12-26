@@ -421,9 +421,10 @@ control_port_list(struct ctl_conn *c)
 	imsg_compose_event(&c->iev, IMSG_CTL_PORT, 0, 0, -1, &cp, sizeof(cp));
 }
 
-/* A frame heard: copy it to every monitoring client that wants it. */
+/* A frame heard or sent: copy it to every monitoring client that wants it. */
 void
-control_frame(const char *port, const char *line, size_t len, time_t t)
+control_frame(const char *port, int sent, const char *line, size_t len,
+    time_t t)
 {
 	struct ctl_conn *c;
 	struct ctl_frame cf;
@@ -439,6 +440,7 @@ control_frame(const char *port, const char *line, size_t len, time_t t)
 		memset(&cf, 0, sizeof(cf));
 		cf.time = t;
 		strlcpy(cf.port, port, sizeof(cf.port));
+		cf.sent = sent;
 		if ((buf = imsg_create(&c->iev.ibuf, IMSG_CTL_FRAME, 0, 0,
 		    sizeof(cf) + len)) == NULL ||
 		    imsg_add(buf, &cf, sizeof(cf)) == -1 ||

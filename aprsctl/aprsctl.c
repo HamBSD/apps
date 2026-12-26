@@ -502,10 +502,10 @@ show_frame(struct imsg *imsg)
 		errx(1, "bad frame");
 	cf.port[sizeof(cf.port) - 1] = '\0';
 
-	/* Frames are as heard: escape anything that is not printable. */
+	/* Frames are as on the air: escape anything that is not printable. */
 	util_vis(vline, line, len);
 	strftime(tbuf, sizeof(tbuf), "%H:%M:%S", localtime(&cf.time));
-	printf("%s %s: %s\n", tbuf, cf.port, vline);
+	printf("%s %s: %s %s\n", tbuf, cf.port, cf.sent ? "tx" : "rx", vline);
 	fflush(stdout);
 }
 

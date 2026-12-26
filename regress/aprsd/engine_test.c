@@ -28,6 +28,7 @@
 
 static time_t		 now = 1000;	/* the clock, moved by the tests */
 static char		 out[8192];	/* packets sent, one on each line */
+static char		 shown[8192];	/* and shown to aprsctl monitor */
 static struct imsgev	 to_port, to_aprsis;
 static struct engine_port *vhf, *lora;
 
@@ -87,9 +88,15 @@ control_init(int fd)
 {
 }
 
+/* Note what is shown, as "port: rx packet" or "port: tx packet". */
 void
-control_frame(const char *port, const char *line, size_t len, time_t when)
+control_frame(const char *port, int sent, const char *line, size_t len,
+    time_t when)
 {
+	size_t used = strlen(shown);
+
+	snprintf(shown + used, sizeof(shown) - used, "%s: %s %.*s\n", port,
+	    sent ? "tx" : "rx", (int)len, line);
 }
 
 static struct engine_port *
@@ -452,6 +459,48 @@ test_digipeat(void)
 	vhf->conf.gate_rf_to_is = 1;
 }
 
+/* Monitoring clients see what is heard, and what is sent when it is sent. */
+static void
+test_monitor(void)
+{
+	struct ax25_addr path[1];
+	struct digi_rule *r = &vhf->conf.digi[0];
+
+	memset(r, 0, sizeof(*r));
+	r->from = ~0U;
+	r->type = DIGI_WIDE;
+	r->max_hops = 2;
+	vhf->conf.ndigi = 1;
+	shown[0] = '\0';
+	rf(vhf, "G4AAA", "WIDE1-1", S(">seen"));
+	CHECK_STR(shown, "vhf: rx G4AAA>APRS,WIDE1-1:>seen\n"
+	    "vhf: tx G4AAA>APRS,N0CALL-10*:>seen\n");
+	vhf->conf.ndigi = 0;
+
+	/* A packet that waits is shown once its turn comes. */
+	vhf->conf.gap = 15;
+	vhf->conf.batch = 1;
+	shown[0] = '\0';
+	engine_tx(vhf, &mycall, path, 0, S(">first"));
+	engine_tx(vhf, &mycall, path, 0, S(">second"));
+	CHECK_STR(shown, "vhf: tx N0CALL-10>APBSDD:>first\n");
+	shown[0] = '\0';
+	evtimer_del(&vhf->ev_gap);
+	engine_tx_next(-1, 0, vhf);
+	CHECK_STR(shown, "vhf: tx N0CALL-10>APBSDD:>second\n");
+	evtimer_del(&vhf->ev_gap);
+	vhf->conf.gap = 0;
+
+	/* What a port that is down drops, and uploads, are not shown. */
+	shown[0] = '\0';
+	vhf->up = 0;
+	engine_tx(vhf, &mycall, path, 0, S(">lost"));
+	vhf->up = 1;
+	CHECK(engine_upload(&mycall, S(">upload")) == 0);
+	CHECK_STR(shown, "");
+	out[0] = '\0';
+}
+
 int
 main(void)
 {
@@ -475,6 +524,7 @@ main(void)
 	test_queries();
 	test_queue();
 	test_digipeat();
+	test_monitor();
 
 	TEST_DONE();
 }

@@ -471,7 +471,7 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 	}
 	util_vis(vline, line, linelen);
 	log_info("port %s: heard %s", ep->conf.name, vline);
-	control_frame(ep->conf.name, line, linelen, time(NULL));
+	control_frame(ep->conf.name, 0, line, linelen, time(NULL));
 
 	/* A frame from a connection can hold text that looks like APRS. */
 	if (f.ctrl != AX25_CTRL_UI || f.pid != AX25_PID_NOL3)
@@ -1066,8 +1066,9 @@ engine_tx_next(int fd, short event, void *arg)
 }
 
 /*
- * Log a frame, pass it to the port process and note that it was sent,
- * unless the port is down. The first of a batch starts a gap.
+ * Log a frame, show it to monitoring clients, pass it to the port process
+ * and note that it was sent. If the port is down it is only logged. The
+ * first of a batch starts a gap.
  */
 static void
 engine_tx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
@@ -1083,6 +1084,9 @@ engine_tx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 		util_vis(vline, line, linelen);
 		log_info("port %s: %s %s", ep->conf.name,
 		    ep->up ? "sent" : "down, not sent:", vline);
+		if (ep->up)
+			control_frame(ep->conf.name, 1, line, linelen,
+			    time(NULL));
 	}
 	if (!ep->up)
 		return;

@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 25 2026 $
+.Dd $Mdocdate: December 26 2026 $
 .Dt APRSCTL 8
 .Os
 .Sh NAME
@@ -121,11 +121,20 @@ sends messages from APRS-IS
 never transmits
 .El
 .It Cm monitor Op Ar port
-Show each packet heard on the ports, or on
+Show each packet heard or sent on the ports, or on
 .Ar port ,
 as text until interrupted.
+After the time and the port,
+.Dq rx
+marks a packet that was heard, and
+.Dq tx
+one that was sent.
+Sent packets are beacons, objects and items, replies to queries, and what is
+digipeated or gated from APRS-IS.
+A packet that has to wait is shown when it is sent, and one that is dropped is
+not shown.
 Anything but printable ASCII is shown as an octal escape.
-What comes from APRS-IS, or is sent, is not shown.
+Traffic to and from APRS-IS cannot be monitored.
 .It Cm beacon list
 List the station's position and status, and its objects and items: where
 each is, when it was last sent, how long until it is next sent, and its
@@ -199,6 +208,13 @@ Station N0CALL-9
   Digipeater hops on RF: 1
   Position: 57.149500N 2.096400W, symbol />, 00:00:42 ago
   Comment: mobile
+.Ed
+.Pp
+Watch a packet being digipeated:
+.Bd -literal -offset indent
+$ aprsctl monitor vhf0
+14:02:31 vhf0: rx G4AAA>APRS,WIDE1-1:>testing
+14:02:31 vhf0: tx G4AAA>APRS,N0CALL-10*:>testing
 .Ed
 .Pp
 Put a picnic area on the map for an afternoon, then take it off:
