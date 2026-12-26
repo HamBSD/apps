@@ -174,8 +174,11 @@ aprsis_dispatch_engine(int fd_, short event, void *arg)
 	size_t len;
 	int n;
 
-	if (imsgev_read(iev, event, "aprsis") == -1)
-		fatalx("aprsis: lost engine");
+	if (imsgev_read(iev, event, "aprsis") == -1) {
+		/* The parent will see this and stop all processes. */
+		event_del(&iev->ev);
+		return;
+	}
 
 	for (;;) {
 		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)

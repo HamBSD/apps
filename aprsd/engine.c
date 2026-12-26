@@ -336,8 +336,11 @@ engine_dispatch_port(int fd, short event, void *arg)
 	size_t len;
 	int n, up;
 
-	if (imsgev_read(iev, event, "engine") == -1)
-		fatalx("engine: lost port process");
+	if (imsgev_read(iev, event, "engine") == -1) {
+		/* The parent will see this and stop all processes. */
+		event_del(&iev->ev);
+		return;
+	}
 
 	for (;;) {
 		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)
@@ -389,8 +392,7 @@ engine_dispatch_aprsis(int fd, short event, void *arg)
 	int n, up;
 
 	if (imsgev_read(iev, event, "engine") == -1) {
-		/* The parent sees it exit and acts on that. */
-		log_warnx("engine: lost APRS-IS process");
+		/* The parent will see this and stop all processes. */
 		event_del(&iev->ev);
 		imsgbuf_clear(&iev->ibuf);
 		close(iev->ibuf.fd);
