@@ -1,0 +1,133 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/queue.h>
+
+#include <stdio.h>
+#include <string.h>
+
+#include <ham/ax25.h>
+
+#include "aprsd.h"
+#include "fake.h"
+
+struct engine_port	 fake_ports[APRSD_MAX_PORTS];
+int			 fake_nports;
+struct ax25_addr	 fake_mycall;
+time_t			 fake_now = 1000;
+int			 fake_aprsis;
+int			 fake_aprsis_up;
+int			 fake_busy;
+int			 fake_ntx;
+int			 fake_nuploads;
+char			 fake_last[AX25_MAX_INFO + 1];
+
+/* Add a port that is up, with the defaults of aprsd.conf(5). */
+struct engine_port *
+fake_port(const char *name, const char *call)
+{
+	struct engine_port *ep = &fake_ports[fake_nports];
+
+	ep->conf.id = fake_nports++;
+	strlcpy(ep->conf.name, name, sizeof(ep->conf.name));
+	if (!ax25_aton(call, &ep->conf.callsign))
+		return NULL;
+	ep->conf.net_time = NET_TIME_DEFAULT;
+	ep->conf.batch = PORT_BATCH_DEFAULT;
+	ep->conf.gap = PORT_GAP_DEFAULT;
+	ep->conf.queue = PORT_QUEUE_DEFAULT;
+	ep->up = 1;
+	return ep;
+}
+
+time_t
+getmonotime(void)
+{
+	return fake_now;
+}
+
+struct engine_port *
+engine_port_first(void)
+{
+	return fake_nports > 0 ? &fake_ports[0] : NULL;
+}
+
+struct engine_port *
+engine_port_next(struct engine_port *ep)
+{
+	return ep + 1 < &fake_ports[fake_nports] ? ep + 1 : NULL;
+}
+
+struct engine_port *
+engine_port_find(int id)
+{
+	return id >= 0 && id < fake_nports ? &fake_ports[id] : NULL;
+}
+
+const struct ax25_addr *
+engine_mycall(void)
+{
+	return &fake_mycall;
+}
+
+int
+engine_own_call(const char *call)
+{
+	struct ax25_addr a;
+	int i;
+
+	if (!ax25_aton(call, &a))
+		return 0;
+	for (i = 0; i < fake_nports; i++)
+		if (ax25_addr_eq(&a, &fake_ports[i].conf.callsign))
+			return 1;
+	return ax25_addr_eq(&a, &fake_mycall);
+}
+
+int
+engine_tx_open(struct engine_port *ep)
+{
+	return !fake_busy;
+}
+
+int
+engine_tx(struct engine_port *ep, const struct ax25_addr *src,
+    const struct ax25_addr *path, int npath, const char *info, size_t len)
+{
+	fake_ntx++;
+	snprintf(fake_last, sizeof(fake_last), "%.*s", (int)len, info);
+	return 0;
+}
+
+int
+engine_aprsis_net_time(void)
+{
+	return fake_aprsis ? NET_TIME_DEFAULT : 0;
+}
+
+int
+engine_aprsis_up(void)
+{
+	return fake_aprsis_up;
+}
+
+int
+engine_upload(const struct ax25_addr *src, const char *info, size_t len)
+{
+	fake_nuploads++;
+	return 0;
+}

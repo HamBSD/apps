@@ -1,0 +1,171 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 25 2026 $
+.Dt APRSD 8
+.Os
+.Sh NAME
+.Nm aprsd
+.Nd APRS daemon
+.Sh SYNOPSIS
+.Nm aprsd
+.Op Fl dnv
+.Op Fl f Ar file
+.Op Fl s Ar socket
+.Sh DESCRIPTION
+.Nm
+runs an Automatic Packet Reporting System (APRS) station.
+It connects to radios through TNCs and software modems that serve KISS over
+TCP, such as Dire Wolf, and can:
+.Pp
+.Bl -bullet -compact
+.It
+keep track of the stations, objects, items and messages that it hears;
+.It
+send the station's position and status, and objects and items;
+.It
+digipeat packets, on the port that heard them or on others;
+.It
+act as an IGate, passing packets to the APRS Internet Service (APRS-IS) and
+messages from it;
+.It
+accept connections from programs such as Xastir, as a TNC would.
+.El
+.Pp
+All of this is set up in
+.Xr aprsd.conf 5 .
+.Nm
+must be restarted to read a changed configuration.
+.Pp
+What has been heard is kept in memory only, and is lost when
+.Nm
+stops.
+.Xr aprsctl 8
+shows it, and adds and kills objects and items.
+.Pp
+.Nm
+must be started as root.
+The processes that handle packets and network connections run as the
+.Dq _aprsd
+user.
+.Pp
+Every packet that is heard, sent, or uploaded to APRS-IS is logged, by
+default to
+.Xr syslogd 8
+with the
+.Dq daemon
+facility.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Do not daemonize, and log to standard error.
+.It Fl f Ar file
+Use
+.Ar file
+as the configuration file instead of the default
+.Pa /etc/aprsd.conf .
+.It Fl n
+Check the configuration file for validity and exit.
+.It Fl s Ar socket
+Use
+.Ar socket
+as the control socket instead of the default
+.Pa /var/run/aprsd.sock .
+.It Fl v
+Produce more verbose output, including every line received from APRS-IS.
+.El
+.Ss Queries
+.Nm
+answers these queries when they are heard on a port that is not
+.Ic receive-only :
+.Bl -tag -width "?APRST, ?PING?"
+.It ?APRS?
+The station's position and status.
+.It ?IGATE?
+On a port that is gated to APRS-IS, the reply is
+.Dq <IGATE,MSG_CNT=n,LOC_CNT=n :
+the number of messages sent on that port from APRS-IS, and of stations
+local to it.
+Both are 0 if the port does not have
+.Ic gate from aprsis .
+.El
+.Pp
+Either may be for the stations in a given area only.
+It is then answered if the station has a position in that area.
+.Pp
+These are answered when they are sent in a message to a callsign of this
+station:
+.Pp
+.Bl -tag -width "?APRST, ?PING?" -compact
+.It ?APRSP
+The station's position.
+.It ?APRSS
+Its status.
+.It ?APRSO
+Its objects and items that are sent on that port.
+.It ?APRST , ?PING?
+A message with the header of the query as it was heard, which shows the
+route that it took.
+.El
+.Pp
+At most one query a minute is answered on each port, and none for which there
+is nothing to send.
+The position, status, objects and items are those of
+.Xr aprsd.conf 5
+and
+.Xr aprsctl 8 .
+After being sent as a reply, each is next sent on that port one
+.Ic net-time
+later.
+Other replies are sent from
+.Ic mycall .
+All of them take the
+.Ic transmit via
+path of the port, whichever way the query came.
+.Sh FILES
+.Bl -tag -width "/var/run/aprsd.sock" -compact
+.It Pa /etc/aprsd.conf
+Default configuration file.
+.It Pa /var/run/aprsd.sock
+Default control socket, for
+.Xr aprsctl 8 .
+.El
+.Sh SEE ALSO
+.Xr aprsd.conf 5 ,
+.Xr aprsctl 8 ,
+.Xr syslogd 8
+.Sh STANDARDS
+.Rs
+.%T APRS-IS IGate Details
+.%U http://www.aprs-is.net/IGateDetails.aspx
+.Re
+.Pp
+.Rs
+.%T APRS Protocol Reference
+.%O Version 1.0.1
+.%D 2000
+.Re
+.Pp
+.Rs
+.%T The New REPLY-ACK Protocol
+.%U http://www.aprs.org/aprs11/replyacks.txt
+.Re
+.Pp
+.Rs
+.%T AX.25 Link Access Protocol for Amateur Packet Radio
+.%O Version 2.2
+.%D 1998
+.Re

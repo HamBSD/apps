@@ -1,0 +1,139 @@
+aprsd
+=====
+
+An APRS station, digipeater and IGate for OpenBSD.
+
+aprsd(8), aprsd.conf(5) and aprsctl(8) describe how to use the application, and
+can be read before they are installed, as in "man -l aprsd/aprsd.8".
+
+Layout
+------
+
+	aprsd/		the daemon
+	aprsctl/	the program that controls it
+	common/		the APRS formats, logging and other helpers, compiled
+			into the programs that need them
+	lib/libham/	shared library for the KISS, AX.25, TNC2 and APRS-IS
+			formats
+	etc/		example aprsd.conf, and the rc.d(8) script
+	regress/	tests, in a directory for each of the above that has
+			them
+
+libham knows about formats only, and nothing of APRS, which is in common/.
+
+The daemon
+----------
+
+aprsd is several processes that pass each other imsgs, as with other priv-sep
+daemons in OpenBSD (e.g. OpenBGPD):
+
+	parent		aprsd.c, parse.y
+	port		port.c		KISS connections
+	engine		engine.c	all state and all decisions
+	aprsis		aprsis.c	the connection to APRS-IS
+
+	 KISS <--> port <--> engine <--> aprsis <--> APRS-IS
+	                       ^
+	                       |
+	                    aprsctl
+
+The rest is part of the engine:
+
+	digi.c		which packets are digipeated, and with what path
+	gate.c		what is gated, each way
+	filter.c	which packets are dropped by filters
+	beacon.c	our own position, status, objects and items
+	nettime.c	packet timings for the net cycle time
+	state.c		stations and messages heard
+	sent.c		packets sent lately, for deduplication
+	control.c	the control socket
+
+aprsd.h defines the imsgs between the processes, and control.h those of the
+control socket.
+
+parse.y, log.c and control.c are based on those of the OpenBSD daemons.
+Keep the parts that come from there close to the originals so that fixes
+upstream can be easily incorporated.
+
+Building and testing
+--------------------
+
+	$ make obj
+	$ make
+	$ make regress
+
+regress uses the libham of the tree, so it works before anything is
+installed, but make has to be run first. To run one test:
+
+	$ cd regress/aprsd && make run-regress-gate_test
+
+The tests of aprsd link the files that they test, with fake_engine.c and
+fake_log.c in place of the engine and the log. engine_test runs the real
+engine, with a fake clock and no other processes.
+
+There are currently no tests for aprsctl or the code that uses sockets
+(port.c, aprsis.c and control.c), so be sure to test changes to those by
+hand.
+
+Running it
+----------
+
+aprsd needs a user and group. Create them with:
+
+	# groupadd _aprsd
+	# useradd -g _aprsd -d /var/empty -s /sbin/nologin -c aprsd _aprsd
+
+To run it from the tree, set LD_LIBRARY_PATH. The env has to come after
+doas(1), which does not pass LD_LIBRARY_PATH on:
+
+	$ doas env LD_LIBRARY_PATH=$PWD/lib/libham/obj \
+	    aprsd/obj/aprsd -dv -f etc/aprsd.conf -s /tmp/aprsd.sock
+	$ doas aprsctl/obj/aprsctl -s /tmp/aprsd.sock port list
+
+To install it, stop aprsd if it is running, and then:
+
+	# make install
+	# install -m 555 etc/rc.d/aprsd /etc/rc.d/aprsd
+
+make install does not install a configuration. etc/aprsd.conf is one to
+start from.
+
+Making changes
+--------------
+
+Code follows style(9). Check manual pages with "mandoc -Tlint".
+
+ - An option of aprsd.conf is parsed in parse.y, kept in a struct in aprsd.h
+   and described in aprsd.conf.5. Add it to parse_test.c, with the mistakes
+   that can be made with it.
+
+ - A command of aprsctl has a request in control.h, which control.c answers
+   and aprsctl.c sends, and is described in aprsctl.8. The structs are sent
+   as they are, so install aprsd and aprsctl from the same tree.
+
+ - A constant that both aprsd and aprsctl need goes in shared.h.
+
+ - A new function in libham has to be listed in Symbols.map and described
+   in a manual page. Update shlib_version when the interface changes.
+
+ - A new file goes in the SRCS of the program, and of each test that links
+   something that calls it.
+
+Copyright and licence
+---------------------
+
+aprsd is free software under the ISC licence, which is in LICENSE.
+
+	Copyright (c) 2019-2026 Iain R. Learmonth
+
+Some files include work by others, under the same licence:
+
+	Copyright (c) 2005, 2018 Claudio Jeker
+	Copyright (c) 2004 Esben Norby
+	Copyright (c) 2002-2004 Henning Brauer
+	Copyright (c) 2001 Markus Friedl
+	Copyright (c) 2001 Daniel Hartmeier
+	Copyright (c) 2001 Theo de Raadt
+
+LICENSE covers all files that do not have a header specifying more specific
+copyright or licence notices.

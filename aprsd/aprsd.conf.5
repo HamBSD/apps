@@ -1,0 +1,705 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 25 2026 $
+.Dt APRSD.CONF 5
+.Os
+.Sh NAME
+.Nm aprsd.conf
+.Nd APRS daemon configuration file
+.Sh DESCRIPTION
+.Xr aprsd 8
+reads its configuration from
+.Nm .
+The file sets the station's callsign and has a block for each port, and
+optional blocks for the connection to APRS-IS, for filters, and for what the
+station sends about itself.
+The order of these does not matter, except that a macro must be defined before
+it is used.
+.Pp
+Blank lines and text from a
+.Sq #
+to the end of a line are ignored.
+A line ending in a backslash continues on the next line.
+Text must be quoted if it is a number or a keyword, or contains anything other
+than letters, digits and the characters
+.Sq - ,
+.Sq \&. ,
+.Sq \&: ,
+.Sq /
+and
+.Sq _ .
+.Pp
+A
+.Ar time
+is a number of seconds, or a number followed by
+.Sq s ,
+.Sq m
+or
+.Sq h
+for seconds, minutes or hours.
+The names in a list of ports in braces may be separated by commas.
+.Pp
+An option may be given once in a block, except for
+.Ic digipeat ,
+and
+.Ic gate from
+in the
+.Ic aprsis
+block, which may have several lines.
+.Ss Macros
+A macro is defined as
+.Ar name No = Ar value
+and is expanded where
+.No $ Ns Ar name
+appears outside quotes.
+Macro names may contain only letters, digits and underscores.
+.Bd -literal -offset indent
+call = "N0CALL-10"
+mycall $call
+.Ed
+.Ss Station
+.Bl -tag -width Ds
+.It Ic mycall Ar callsign
+The station's callsign, with an optional SSID from 0 to 15.
+It is required.
+.El
+.Ss Ports
+At least one port or an
+.Ic aprsis
+block is required, and at most 16 ports may be defined.
+.Bl -tag -width Ds
+.It Ic port Ar name Brq ...
+A port, with a unique
+.Ar name
+shorter than 16 characters, other than
+.Dq self ,
+.Dq engine
+or
+.Dq aprsis .
+It needs a
+.Ic protocol
+and either
+.Ic connect
+or
+.Ic listen .
+.El
+.Bd -literal -offset indent
+port vhf0 {
+	protocol kiss-tcp
+	connect 127.0.0.1 8001
+	transmit via "WIDE1-1"
+}
+.Ed
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Ic protocol kiss-tcp
+KISS over TCP.
+.It Ic connect Oo Ar address Oc Ar port
+Connect to a TNC, or to a software modem such as Dire Wolf, that serves
+KISS over TCP on
+.Ar address
+and TCP
+.Ar port .
+The
+.Ar address
+is a numeric IPv4 or IPv6 address, not a host name, and defaults to
+127.0.0.1.
+.Pp
+If the connection cannot be made or is lost, the port is down and
+.Xr aprsd 8
+tries again after 5 seconds, waiting longer after each failed attempt,
+up to a minute.
+Beacons, objects and items wait until the port is up, but anything else
+that would have been sent on it is dropped.
+.Pp
+Settings such as TXDELAY must be made in the TNC or modem.
+KISS has no authentication or encryption, so the connection should not
+cross an untrusted network.
+.It Ic listen Oo Ar address Oc Ar port
+Simulate a radio channel for programs such as Xastir, which connect to
+.Ar address ,
+as above, and TCP
+.Ar port
+as they would to a TNC.
+A frame sent by a client is heard on the port, and by the other clients
+connected to it.
+.It Ic kiss-port Ar number
+With
+.Ic connect ,
+the channel to use of a TNC with several, each of which has its own KISS
+port number from 0 to 15.
+Frames from the others are ignored.
+The default is 0.
+.It Ic callsign Ar callsign
+The callsign of this port, by default
+.Ic mycall .
+The station's position and status are sent from it, and it is the callsign
+that a digipeated packet carries.
+Everything else, including objects, items, messages and the APRS-IS login,
+uses
+.Ic mycall .
+.It Ic receive-only
+Never transmit on this port.
+It may not have a
+.Ic callsign ,
+.Ic batch ,
+.Ic gap ,
+.Ic queue ,
+.Ic net-time ,
+.Ic transmit via ,
+.Ic digipeat
+or
+.Ic gate from aprsis .
+.It Ic batch Ar number
+Send at most this many packets in each
+.Ic gap ,
+from 1 to 16.
+A TNC sends packets queued together in one transmission.
+This saves time at 1200 baud, but use 1 on a channel where a digipeater must
+repeat each packet before it can hear another, such as LoRa.
+The default is 4.
+.It Ic gap Ar time
+The shortest time from the start of one batch to the start of the next, up
+to 10 minutes.
+With 0, packets are sent at once and
+.Ic batch
+has no effect.
+The default is 15 seconds.
+.It Ic queue Ar number
+How many packets may wait to be sent, from 0 to 64.
+When the queue is full, new packets are dropped and that is logged.
+The station's own beacons, objects and items do not use the queue.
+The default is 8.
+.It Ic net-time Ar time
+How often to send each beacon, object and item on this port, from 5 minutes
+to 24 hours.
+This is also the longest that a station that has just started to listen
+should wait to hear them all.
+They are spread evenly over this time, in as few groups as
+.Ic batch
+allows.
+It is an error if there are more than
+.Ic batch
+and
+.Ic gap
+leave time for.
+.Pp
+The default depends on the
+.Ic transmit via
+path: 10 minutes for one hop or none, 20 minutes for two and 30 minutes for
+more.
+.It Ic transmit via Ar path | Ic none
+The digipeater path of the beacons, objects, items and replies to queries
+sent on this port, such as
+.Qq WIDE2-1
+or
+.Qq WIDE1-1,WIDE2-1 .
+The default is
+.Ic none .
+.It Xo
+.Ic gate from aprsis
+.Op Ic via Ar path | Ic via none
+.Xc
+Send messages from APRS-IS on this port, for stations that are local to it.
+They are sent through
+.Ar path ,
+which by default is the
+.Ic transmit via
+path of the port.
+An
+.Ic aprsis
+block with a passcode is required.
+See
+.Sx Gating messages .
+.It Ic digipeat Op Ic from Ar port | Brq Ar port ...
+Digipeat packets that have the port's own
+.Ic callsign
+in their path.
+This and the other forms of
+.Ic digipeat
+are described in
+.Sx Digipeating .
+.It Xo
+.Ic digipeat alias Ar name
+.Op Ic from Ar port | Brq Ar port ...
+.Op Ic preempt
+.Xc
+Digipeat packets with the alias
+.Ar name ,
+such as
+.Dq LORA ,
+in their path.
+.It Xo
+.Ic digipeat wide
+.Op Ic max-hops Ar number
+.Op Ic from Ar port | Brq Ar port ...
+.Xc
+Digipeat packets with WIDEn-N or TRACEn-N in their path, where n is no more
+than
+.Ar number ,
+from 1 to 7.
+The default is 1, which answers only WIDE1-1 and TRACE1-1, as a fill-in
+digipeater does.
+RELAY is also answered, and WIDE and TRACE if
+.Ar number
+is more than 1.
+.El
+.Ss Digipeating
+A packet carries the path that its sender asks for, and each
+.Ic digipeat
+line names a kind of hop that a port answers.
+A port with no such line does not digipeat.
+.Pp
+The line goes in the port that sends the packet, and
+.Ic from
+lists the ports that the packet may be heard on.
+There,
+.Ic self
+is the port that the line is in, and it is the default.
+.Bd -literal -offset indent
+mycall N0CALL-10
+
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+	digipeat from { self, lora0 }
+	digipeat wide max-hops 2
+	digipeat wide from lora0
+}
+
+port lora0 {
+	callsign N0CALL-11
+	protocol kiss-tcp
+	connect 8002
+	digipeat from { self, vhf0 }
+	digipeat alias LORA from vhf0 preempt
+}
+.Ed
+.Pp
+A port may have more than one
+.Ic digipeat wide
+line, but not for the same port in
+.Ic from .
+A port that digipeats from another needs a different callsign from it, unless
+the other is
+.Ic receive-only .
+.Pp
+A port answers the next hop in the path that has not been used.
+It answers a later one only if that is its own callsign, or an alias with
+.Ic preempt ;
+the unused hops before it are then removed from the path.
+Above, a packet heard on vhf0 with the path WIDE1-1,LORA goes out on vhf0 as
+N0CALL-10*,LORA and on lora0 as N0CALL-11*.
+.Pp
+The hop is replaced by the
+.Ic callsign
+of the port that sends the packet, marked as used.
+A WIDEn-N or TRACEn-N with hops left stays after it, one lower.
+If that would make the path longer than eight hops, the packet is not
+digipeated.
+.Pp
+A packet is sent on each port at most once in 30 seconds, however many
+copies of it are heard.
+Packets from
+.Ic mycall
+and from the callsign of any port are not digipeated.
+.Ss Gating messages
+A port with
+.Ic gate from aprsis
+sends a message from APRS-IS when:
+.Pp
+.Bl -bullet -compact
+.It
+its addressee is local to the port;
+.It
+its sender has not been heard on RF within three times the port's
+.Ic net-time ;
+.It
+its path has no NOGATE, RFONLY or TCPXX; and
+.It
+it is not to or from
+.Ic mycall
+or the callsign of a port.
+.El
+.Pp
+A station is local to a port if, within three times the port's
+.Ic net-time ,
+it was heard there through no more digipeaters than there are hops in the
+path for messages, and was not heard via the Internet.
+An IGate that is heard sending packets from the Internet counts as heard that
+way.
+WIDEn-N and TRACEn-N count as N hops, and anything else as one.
+With no path, only stations heard directly are local, so most two-way IGates
+need
+.Ic transmit via
+or
+.Ic via .
+.Pp
+If the addressee is local to several ports, the message goes to the one that
+heard it through the fewest digipeaters, or if that is equal, to the one that
+heard it last.
+If the sender repeats a numbered message and no acknowledgement or rejection
+has been heard, it goes to all of them.
+.Pp
+A message is sent from
+.Ic mycall
+as a third-party packet,
+.Dq }SENDER>DEST,TCPIP,MYCALL*:message .
+The sender's last position from APRS-IS is sent after it, at most every 30
+minutes, so that stations on RF can see where the sender is.
+At most 10 packets a minute are gated to each port, and none that was sent
+there in the last 30 seconds.
+.Pp
+When a message for a station that has been heard on RF is not sent, the
+reason is logged.
+.Ss APRS-IS
+An
+.Ic aprsis
+block connects
+.Xr aprsd 8
+to the APRS Internet Service.
+With
+.Ic gate from
+the station is a receive-only IGate, and with
+.Ic gate from aprsis
+in a port as well it is a two-way one.
+.Bd -literal -offset indent
+aprsis {
+	server "rotate.aprs2.net" port 14580
+	passcode 12345
+	filter "m/50"
+	gate from { vhf0, lora0 }
+}
+.Ed
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Ic server Ar host Op Ic port Ar port
+The APRS-IS server to connect to.
+The default is rotate.aprs2.net port 14580.
+If the server sends nothing for 45 seconds,
+.Xr aprsd 8
+connects again, waiting longer after each failed attempt, up to five
+minutes.
+.It Ic passcode Ar number
+The passcode for
+.Ic mycall .
+Without a correct passcode the server ignores uploads; if so, this is logged
+at login.
+.It Ic filter Ar filter
+Ask the server for more than it sends to an IGate by itself.
+For example,
+.Qq m/50
+adds what is within 50 km of the station's last position on APRS-IS, for
+.Xr aprsctl 8
+to show.
+The filters are described in
+.Lk http://www.aprs-is.net/javAPRSFilter.aspx "Server-side Filter Commands" .
+Messages can be gated without one.
+.It Ic net-time Ar time
+How often to upload each of the station's beacons, objects and items, from 5
+minutes to 24 hours.
+The default is 10 minutes.
+.It Xo
+.Ic gate from Ar port | Brq Ar port ...
+.Op Ic delay Ar time
+.Xc
+Upload what is heard on these ports.
+A passcode is required.
+Packets with NOGATE, RFONLY, TCPIP or TCPXX in their path, general queries
+and malformed third-party packets are not uploaded.
+.Pp
+With
+.Ic delay ,
+a packet heard directly from its sender is held for
+.Ar time ,
+from 1 to 30 seconds.
+If a copy from a digipeater is heard and uploaded meanwhile, the one held is
+dropped, so APRS-IS shows that the digipeater was heard.
+This suits a port that listens to a digipeater such as the one on the
+International Space Station.
+.El
+.Ss Filters
+Rules in a
+.Ic filter
+block stop packets from being sent on a port or to APRS-IS, whether they are
+digipeated, gated or the station's own.
+.Bd -literal -offset indent
+filter {
+	# Keep VHF objects, and anything far away, off a slow channel.
+	block from vhf0 to lora0 type object
+	block to lora0 distance over 50km
+	# Do not send our own objects and items on HF.
+	block from engine to hf0 type { object, item }
+	# Do not upload anything from this callsign.
+	block source "N0CALL-7" to aprsis
+}
+.Ed
+.Pp
+Each rule is
+.Ic block
+and one or more of these, in any order.
+A packet is blocked if it matches all of them in any one rule.
+.Bl -tag -width Ds
+.It Ic from Ar port | Brq Ar port ...
+The packet came from one of these ports.
+They may include
+.Ic aprsis ,
+and
+.Ic engine ,
+which is
+.Xr aprsd 8
+itself.
+Without
+.Ic from ,
+the rule covers packets from anywhere, including the station's own.
+.It Ic to Ar port | Brq Ar port ...
+The packet is to be sent on one of these ports, which may include
+.Ic aprsis .
+Without
+.Ic to ,
+the rule covers them all.
+.It Ic type Ar type | Brq Ar type ...
+The packet is one of these:
+.Ic position ,
+.Ic object ,
+.Ic item ,
+.Ic message ,
+.Ic query ,
+.Ic status ,
+.Ic telemetry
+or
+.Ic weather .
+Acknowledgements and bulletins are messages, and a weather station's
+position is both a position and weather.
+A third-party packet has the type and position of the packet it carries.
+.It Ic source Ar callsign
+The packet is from
+.Ar callsign ,
+with its SSID, or carries a third-party packet from it.
+A
+.Sq *
+at the end matches any ending.
+.It Ic path Ar callsign
+The path that the packet is about to be sent with includes
+.Ar callsign ,
+used or not.
+It may end in
+.Sq *
+too, as in
+.Qq WIDE* .
+.It Ic distance over Ar number Ns km
+The packet has a position more than this many kilometres from the one in the
+.Ic beacon
+block.
+This does not match a packet with no position of its own, such as a message.
+.It Ic direct
+The packet was heard from its sender, and not through a digipeater.
+.It Ic digipeated
+The packet was heard through a digipeater.
+A rule cannot have both.
+.El
+.Pp
+There may be 64 rules.
+A blocked packet is logged, with the line number of a rule that blocks it.
+.Ss Beacons
+.Xr aprsd 8
+can send the station's position and status, and objects and items, on
+its ports, and to APRS-IS when there is an
+.Ic aprsis
+block.
+Each is sent once in the
+.Ic net-time
+of each port and of APRS-IS.
+There may be 64 of them in all.
+.Pp
+The position and status are sent from the
+.Ic callsign
+of each port.
+They are uploaded to APRS-IS from
+.Ic mycall
+and from each other callsign that a port has, so that each shows on maps.
+.Bl -tag -width Ds
+.It Ic transmit on Ar port | Brq Ar port ... | Ic none
+The ports that beacons, objects and items are sent on, unless their block
+says otherwise.
+Those added with
+.Xr aprsctl 8
+always use these.
+The ports may not be
+.Ic receive-only .
+With
+.Ic none ,
+they go to APRS-IS only.
+The default is every port that is not receive-only.
+.It Ic beacon Brq ...
+The station's own beacons.
+It needs a
+.Ic position ,
+a
+.Ic status ,
+or both, and takes:
+.Bl -tag -width Ds
+.It Ic position Ar lat lon Ic symbol Ar symbol
+The position in decimal degrees with up to six places, each followed by
+its hemisphere, as in
+.Ic position 57.1795N 2.1106W ,
+and the symbol table and code, such as
+.Qq /&
+for a gateway.
+.It Ic comment Ar text
+Sent with the position: up to 43 printable characters other than
+.Sq |
+and
+.Sq ~ .
+.It Ic status Ar text
+A status report of up to 62 such characters.
+.It Ic transmit on Ar port | Brq Ar port ... | Ic none
+As above, for this block only.
+.El
+.It Ic object Ar name Brq ...
+An object, named with 1 to 9 printable characters, the last of which is not a
+space.
+It needs a
+.Ic position
+and takes a
+.Ic comment
+and
+.Ic transmit on .
+.It Ic item Ar name Brq ...
+An item, named with 3 to 9 printable characters other than
+.Sq \&!
+and
+.Sq _ ,
+and otherwise like an object.
+An object and an item may not have the same name.
+.El
+.Pp
+Objects and items can also be added, replaced and killed with
+.Xr aprsctl 8 .
+Such a change is sent at once and repeated at growing intervals, starting at
+a 32nd of the port's
+.Ic net-time
+or at its
+.Ic gap ,
+whichever is longer, until they reach the
+.Ic net-time .
+It is uploaded to APRS-IS once.
+.Pp
+If another station sends or kills an object or item with the same name as one
+of this station's, on RF or on APRS-IS, it has taken the name over.
+This station then stops sending its own, and logs that.
+To take the name back, add it again with
+.Xr aprsctl 8 .
+One that is in
+.Nm
+is also sent again after a restart, until the other is next heard.
+.Sh FILES
+.Bl -tag -width "/etc/aprsd.conf" -compact
+.It Pa /etc/aprsd.conf
+Default configuration file.
+.El
+.Sh EXAMPLES
+A simulated channel for programs on the same machine, with no radio:
+.Bd -literal -offset indent
+mycall N0CALL-10
+
+port sim0 {
+	protocol kiss-tcp
+	listen 8001
+}
+.Ed
+.Pp
+A receive-only IGate that listens to a radio through Dire Wolf on the same
+machine, and shows on maps:
+.Bd -literal -offset indent
+mycall N0CALL-10
+
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+	receive-only
+}
+
+aprsis {
+	passcode 12345
+	gate from vhf0
+}
+
+beacon {
+	position 57.1795N 2.1106W symbol "/&"
+	status "Receive-only IGate"
+}
+.Ed
+.Pp
+A two-way IGate that is also a fill-in digipeater:
+.Bd -literal -offset indent
+mycall N0CALL-10
+
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+	transmit via "WIDE1-1"
+	digipeat
+	digipeat wide
+	gate from aprsis
+}
+
+aprsis {
+	passcode 12345
+	gate from vhf0
+}
+
+beacon {
+	position 57.1795N 2.1106W symbol "/&"
+	comment "IGate and fill-in digipeater"
+}
+.Ed
+.Pp
+A port for a LoRa modem, which sends packets one at a time with room for a
+digipeater to repeat each:
+.Bd -literal -offset indent
+port lora0 {
+	protocol kiss-tcp
+	connect 192.0.2.2 8001
+	batch 1
+	gap 10s
+	net-time 30m
+}
+.Ed
+.Pp
+Two objects, the second sent to APRS-IS only, and an item:
+.Bd -literal -offset indent
+object "PARK" {
+	position 57.1303N 2.1039W symbol "\e;"
+	comment "Duthie Park"
+}
+
+object "EGPD" {
+	position 57.2025N 2.1981W symbol "AD"
+	comment "Aberdeen Airport"
+	transmit on none
+}
+
+item "MARISCHAL" {
+	position 57.1495N 2.0964W symbol "Gz"
+	comment "Marischal College"
+}
+.Ed
+.Sh SEE ALSO
+.Xr aprsctl 8 ,
+.Xr aprsd 8

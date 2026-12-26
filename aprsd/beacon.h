@@ -1,0 +1,99 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef BEACON_H
+#define BEACON_H
+
+#include <sys/types.h>
+#include <sys/queue.h>
+
+#include <stdint.h>
+#include <time.h>
+
+#include "aprs.h"
+#include "nettime.h"
+#include "shared.h"
+
+struct engine_port;
+struct port_conf;
+
+#define BEACON_MAX		64	/* beacons, objects and items at once */
+#define BEACON_START_DELAY	5	/* seconds; first group after startup */
+
+/* What to send, as set in aprsd.conf or with aprsctl. */
+struct beacon_conf {
+	TAILQ_ENTRY(beacon_conf) entry;		/* used by the parser only */
+	enum beacon_type	 type;
+	char			 name[APRS_NAME_MAX + 1]; /* objects, items */
+	long			 lat;		/* microdegrees */
+	long			 lon;		/* microdegrees */
+	char			 symtable;
+	char			 symcode;
+	char			 text[APRS_STATUS_MAX + 1]; /* the comment, or
+						   the status if that is
+						   the type */
+	uint32_t		 ports;		/* 1 << id of each port */
+};
+TAILQ_HEAD(beacon_conf_head, beacon_conf);
+
+/* A beacon has a slot for each port, by the port's id, and one for APRS-IS. */
+#define BEACON_SLOT_IS		APRSD_MAX_PORTS
+#define BEACON_NSLOTS		(APRSD_MAX_PORTS + 1)
+
+/* A beacon and when to send it. Times are from getmonotime(). */
+struct beacon {
+	TAILQ_ENTRY(beacon)	 entry;
+	struct beacon_conf	 conf;
+	struct net_slot		 slots[BEACON_NSLOTS];
+
+	/*
+	 * Set when an object or item is killed. It is sent as killed a few
+	 * times, and then this structure is freed.
+	 */
+	int			 killed;
+
+	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
+	time_t			 last;
+
+	/*
+	 * When it is next due on any port that is up, or to APRS-IS if that
+	 * is up. 0 if everywhere it goes is down.
+	 */
+	time_t			 next;
+
+	/* The last beacon_run() to send it, so that each run does so once. */
+	unsigned int		 tick;
+};
+
+int			 beacon_conf_check(const struct beacon_conf *,
+			    char *, size_t);
+int			 beacon_net_fits(const struct port_conf *, int, char *,
+			    size_t);
+void			 beacon_link(int);
+void			 beacon_run(void);
+void			 beacon_init(void);
+int			 beacon_add(const struct beacon_conf *, int, char *,
+			    size_t);
+int			 beacon_kill(enum beacon_type, const char *);
+void			 beacon_taken(const char *, const char *, int);
+struct beacon		*beacon_first(void);
+struct beacon		*beacon_next(struct beacon *);
+struct beacon		*beacon_find(enum beacon_type, const char *);
+void			 beacon_send_now(struct beacon *, struct engine_port *);
+int			 beacon_objects(const struct engine_port *);
+void			 beacon_objects_now(struct engine_port *);
+
+#endif /* BEACON_H */

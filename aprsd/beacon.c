@@ -1,0 +1,726 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/queue.h>
+#include <sys/time.h>
+
+#include <event.h>
+#include <imsg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+
+#include <ham/ax25.h>
+
+#include "aprs.h"
+#include "aprsd.h"
+#include "log.h"
+
+/*
+ * The engine's beacons: the station's own position and status, and its
+ * objects and items. Each is sent on its ports, and to APRS-IS when there
+ * is an aprsis block, once in the net time of each. nettime.c works out
+ * when; this keeps the list, and the timer that does the sending. The list
+ * starts as aprsd.conf has it, and aprsctl can change it. It is kept in
+ * memory only.
+ *
+ * A change to an object or item is repeated on each port so that it
+ * spreads, and one that is killed is forgotten after that: nettime.c has the
+ * schedule. APRS-IS is a TCP connection, not a radio channel where packets
+ * are often lost, so a change is uploaded once.
+ *
+ * When another station sends an object or item with the name of one of
+ * ours, alive or killed, ours is forgotten.
+ *
+ * While a port or APRS-IS is down, what is due there waits until it is
+ * back, so a change or a kill is not missed.
+ *
+ * Every key-up of a transmitter costs its TXDELAY and a fresh wait for
+ * the channel, so beacons that are due together are sent together: one
+ * timer sends everything due at once, and a TNC sends frames queued
+ * together in one transmission. The port decides how many go in a batch
+ * and how far apart batches are. A beacon is never queued: it is made when
+ * the port can take it, longest due first, and its next turn is counted
+ * from then. So it is always up to date, and has no copies waiting.
+ */
+
+static TAILQ_HEAD(, beacon)	 beacons = TAILQ_HEAD_INITIALIZER(beacons);
+static int			 nbeacons;
+static int			 started;
+static time_t			 start;		/* of sending */
+static struct net		 nets[BEACON_NSLOTS];
+static struct event		 ev_sched;
+
+static void	 beacon_tick(int, short, void *);
+static void	 beacon_slots(struct beacon *);
+static void	 beacon_changed(struct beacon *);
+static void	 beacon_spread(int);
+static int	 beacon_slot_up(int);
+static int	 beacon_fits(const struct beacon_conf *, const struct beacon *,
+		    char *, size_t);
+static int	 beacon_make_room(void);
+static int	 beacon_is_object(const struct beacon *,
+		    const struct engine_port *);
+static void	 beacon_earliest(struct beacon *);
+static void	 beacon_send(struct beacon *, time_t);
+static void	 beacon_forget(struct beacon *);
+static void	 beacon_rearm(int);
+static ssize_t	 beacon_compose(const struct beacon *, char *, size_t);
+static const struct ax25_addr *beacon_src(const struct beacon *,
+		    const struct engine_port *);
+static int	 beacon_upload(const struct beacon *, const char *, size_t);
+static const char *beacon_what(const struct beacon_conf *);
+
+static const char *
+beacon_what(const struct beacon_conf *bc)
+{
+	switch (bc->type) {
+	case BEACON_POSITION:
+		return "position";
+	case BEACON_STATUS:
+		return "status";
+	case BEACON_OBJECT:
+		return "object";
+	case BEACON_ITEM:
+		return "item";
+	}
+	return "beacon";
+}
+
+/*
+ * Check a beacon before it is kept. Returns 0, or -1 with the reason in
+ * err. The parser uses this as well as the engine.
+ */
+int
+beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
+{
+	struct aprs_position p;
+	size_t max;
+
+	switch (bc->type) {
+	case BEACON_POSITION:
+	case BEACON_STATUS:
+		if (bc->name[0] != '\0') {
+			snprintf(err, errlen, "%s has no name",
+			    beacon_what(bc));
+			return -1;
+		}
+		break;
+	case BEACON_OBJECT:
+		if (memchr(bc->name, '\0', sizeof(bc->name)) == NULL ||
+		    !aprs_object_name_valid(bc->name)) {
+			snprintf(err, errlen, "object names are 1 to 9 "
+			    "printable characters, and do not end in a space");
+			return -1;
+		}
+		break;
+	case BEACON_ITEM:
+		if (memchr(bc->name, '\0', sizeof(bc->name)) == NULL ||
+		    !aprs_item_name_valid(bc->name)) {
+			snprintf(err, errlen, "item names are 3 to 9 "
+			    "printable characters, without ! or _, and do not "
+			    "end in a space");
+			return -1;
+		}
+		break;
+	default:
+		snprintf(err, errlen, "unknown beacon type");
+		return -1;
+	}
+
+	max = (bc->type == BEACON_STATUS) ? APRS_STATUS_MAX : APRS_COMMENT_MAX;
+	if (memchr(bc->text, '\0', sizeof(bc->text)) == NULL ||
+	    !aprs_text_valid(bc->text, max)) {
+		snprintf(err, errlen, "%s must be at most %zu printable "
+		    "characters, without | or ~",
+		    bc->type == BEACON_STATUS ? "status" : "comment", max);
+		return -1;
+	}
+
+	if (bc->type != BEACON_STATUS) {
+		memset(&p, 0, sizeof(p));
+		p.lat = bc->lat;
+		p.lon = bc->lon;
+		p.symtable = bc->symtable;
+		p.symcode = bc->symcode;
+		if (!aprs_position_valid(&p)) {
+			snprintf(err, errlen, "invalid position or symbol");
+			return -1;
+		}
+	}
+
+	if (APRSD_MAX_PORTS < 32 && (bc->ports >> APRSD_MAX_PORTS) != 0) {
+		snprintf(err, errlen, "invalid ports");
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Do n reports fit in the net time of a port? Returns 1, or 0 with the
+ * reason in err. The parser uses this as well.
+ */
+int
+beacon_net_fits(const struct port_conf *pc, int n, char *err, size_t errlen)
+{
+	struct net net;
+
+	net_init(&net, pc->net_time, pc->batch, pc->gap);
+	if (n <= net_max(&net))
+		return 1;
+	snprintf(err, errlen, "port %s: more reports than fit in its net-time "
+	    "(at most %d with this batch and gap)", pc->name, net_max(&net));
+	return 0;
+}
+
+/* Start sending, once the configuration is complete. */
+void
+beacon_init(void)
+{
+	struct engine_port *ep;
+	struct beacon *b;
+	int i;
+
+	started = 1;
+	start = getmonotime() + BEACON_START_DELAY;
+	evtimer_set(&ev_sched, beacon_tick, NULL);
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		net_init(&nets[ep->conf.id], ep->conf.net_time, ep->conf.batch,
+		    ep->conf.gap);
+	/* APRS-IS is not a shared channel: everything goes together. */
+	if (engine_aprsis_net_time() != 0)
+		net_init(&nets[BEACON_SLOT_IS], engine_aprsis_net_time(), 0, 0);
+	TAILQ_FOREACH(b, &beacons, entry) {
+		beacon_slots(b);
+		for (i = 0; i < BEACON_NSLOTS; i++)
+			b->slots[i].steady = 1;
+	}
+	for (i = 0; i < BEACON_NSLOTS; i++)
+		beacon_spread(i);
+	TAILQ_FOREACH(b, &beacons, entry)
+		beacon_earliest(b);
+	beacon_rearm(0);
+}
+
+/* A port, or APRS-IS, has come up or gone down. */
+void
+beacon_link(int slot)
+{
+	struct beacon *b;
+
+	if (!started)
+		return;
+	if (beacon_slot_up(slot))
+		beacon_spread(slot);
+	TAILQ_FOREACH(b, &beacons, entry)
+		beacon_earliest(b);
+	beacon_rearm(0);
+}
+
+static int
+beacon_slot_up(int slot)
+{
+	struct engine_port *ep;
+
+	if (slot == BEACON_SLOT_IS)
+		return engine_aprsis_up();
+	return (ep = engine_port_find(slot)) != NULL && ep->up;
+}
+
+/* Give beacons that have no time to go out yet, or missed it, their turns. */
+static void
+beacon_spread(int slot)
+{
+	struct net_slot *v[BEACON_MAX];
+	struct beacon *b;
+	time_t now;
+	int n = 0;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->slots[slot].active && b->slots[slot].steady)
+			v[n++] = &b->slots[slot];
+	now = getmonotime();
+	net_spread(&nets[slot], v, n, now < start ? start : now);
+}
+
+/*
+ * Does a beacon fit in the net time of each of its ports? old is the beacon
+ * it replaces, or NULL. Returns 1, or 0 with the reason in err.
+ */
+static int
+beacon_fits(const struct beacon_conf *bc, const struct beacon *old, char *err,
+    size_t errlen)
+{
+	struct engine_port *ep;
+	struct beacon *b;
+	int n;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		if (!(bc->ports & (1U << ep->conf.id)))
+			continue;
+		n = 1;
+		TAILQ_FOREACH(b, &beacons, entry)
+			if (b != old && !b->killed &&
+			    b->slots[ep->conf.id].active)
+				n++;
+		if (!beacon_net_fits(&ep->conf, n, err, errlen))
+			return 0;
+	}
+	return 1;
+}
+
+/*
+ * Make room for one more beacon, if need be by forgetting a killed one:
+ * one that is still waiting for a port to come up, or else one that has
+ * been sent killed several times and has only its last turns left. Returns
+ * 1, or 0 if there is no room.
+ */
+static int
+beacon_make_room(void)
+{
+	struct beacon *b;
+	int i;
+
+	if (nbeacons < BEACON_MAX)
+		return 1;
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->killed && b->next == 0) {
+			beacon_forget(b);
+			return 1;
+		}
+	TAILQ_FOREACH(b, &beacons, entry) {
+		if (!b->killed)
+			continue;
+		for (i = 0; i < BEACON_NSLOTS; i++)
+			if (b->slots[i].active && !b->slots[i].steady)
+				break;
+		if (i == BEACON_NSLOTS) {
+			beacon_forget(b);
+			return 1;
+		}
+	}
+	return 0;
+}
+
+/*
+ * Add a beacon, or replace the one of the same type and name. Objects and
+ * items share names, as maps key on the name, so either replaces the
+ * other. A runtime change is sent at once. Returns 0, or -1 with the reason
+ * in err.
+ */
+int
+beacon_add(const struct beacon_conf *bc, int runtime, char *err,
+    size_t errlen)
+{
+	struct beacon *b;
+
+	if (beacon_conf_check(bc, err, errlen) == -1)
+		return -1;
+	b = beacon_find(bc->type, bc->name);
+	if (b == NULL && bc->type == BEACON_OBJECT)
+		b = beacon_find(BEACON_ITEM, bc->name);
+	else if (b == NULL && bc->type == BEACON_ITEM)
+		b = beacon_find(BEACON_OBJECT, bc->name);
+	if (started && !beacon_fits(bc, b, err, errlen))
+		return -1;
+	if (b == NULL) {
+		if (!beacon_make_room()) {
+			snprintf(err, errlen, "too many beacons (at most %d)",
+			    BEACON_MAX);
+			return -1;
+		}
+		if ((b = calloc(1, sizeof(*b))) == NULL) {
+			snprintf(err, errlen, "out of memory");
+			return -1;
+		}
+		TAILQ_INSERT_TAIL(&beacons, b, entry);
+		nbeacons++;
+	}
+	b->conf = *bc;
+	b->killed = 0;
+	if (runtime)
+		log_info("%s %s set", beacon_what(bc), bc->name);
+	if (started) {
+		beacon_slots(b);
+		beacon_changed(b);
+		beacon_rearm(0);
+	}
+	return 0;
+}
+
+/* Note where a beacon goes: its ports, and APRS-IS. */
+static void
+beacon_slots(struct beacon *b)
+{
+	struct engine_port *ep;
+
+	memset(b->slots, 0, sizeof(b->slots));
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		if ((b->conf.ports & (1U << ep->conf.id)) && !ep->conf.rxonly)
+			b->slots[ep->conf.id].active = 1;
+	if (engine_aprsis_net_time() != 0)
+		b->slots[BEACON_SLOT_IS].active = 1;
+}
+
+/* A beacon is new, changed or killed: tell everyone, from now. */
+static void
+beacon_changed(struct beacon *b)
+{
+	struct engine_port *ep;
+	time_t now;
+
+	now = getmonotime();
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		net_changed(&b->slots[ep->conf.id],
+		    net_wait(&nets[ep->conf.id]), now);
+	net_changed(&b->slots[BEACON_SLOT_IS], 0, now);
+	beacon_earliest(b);
+}
+
+/* Note when a beacon is next due anywhere that is up, or 0 for never. */
+static void
+beacon_earliest(struct beacon *b)
+{
+	int i;
+
+	b->next = 0;
+	for (i = 0; i < BEACON_NSLOTS; i++)
+		if (b->slots[i].active && beacon_slot_up(i) &&
+		    (b->next == 0 || b->slots[i].next < b->next))
+			b->next = b->slots[i].next;
+}
+
+static void
+beacon_forget(struct beacon *b)
+{
+	TAILQ_REMOVE(&beacons, b, entry);
+	nbeacons--;
+	free(b);
+}
+
+/*
+ * Kill an object or item: send it killed a few times, then forget it.
+ * The caller may not know which of the two it is, so the other type is
+ * tried when there is no live one of the type given. Returns 0, or -1 if
+ * there is no such object or item alive.
+ */
+int
+beacon_kill(enum beacon_type type, const char *name)
+{
+	struct beacon *b;
+	enum beacon_type other;
+	int i, left = 0;
+
+	if (type != BEACON_OBJECT && type != BEACON_ITEM)
+		return -1;
+	other = (type == BEACON_OBJECT) ? BEACON_ITEM : BEACON_OBJECT;
+	if (((b = beacon_find(type, name)) == NULL || b->killed) &&
+	    ((b = beacon_find(other, name)) == NULL || b->killed))
+		return -1;
+	log_info("%s %s killed", beacon_what(&b->conf), name);
+	b->killed = 1;
+	beacon_changed(b);
+	for (i = 0; i < BEACON_NSLOTS; i++) {
+		b->slots[i].killed = 1;
+		if (b->slots[i].active)
+			left = 1;
+	}
+	if (!left)
+		beacon_forget(b);
+	beacon_rearm(0);
+	return 0;
+}
+
+/*
+ * An object or item was heard from src, alive or killed. If it has the name
+ * of one of ours, and src is not a callsign of this station, src has taken
+ * the name over and ours is not sent any more, as APRS101 says. Nor is it
+ * sent killed, even if it was being killed already: that would take src's
+ * off the map.
+ */
+void
+beacon_taken(const char *src, const char *name, int alive)
+{
+	struct beacon *b;
+
+	if (((b = beacon_find(BEACON_OBJECT, name)) == NULL &&
+	    (b = beacon_find(BEACON_ITEM, name)) == NULL) ||
+	    engine_own_call(src))
+		return;
+	log_info("%s %s %s by %s, not sent any more", beacon_what(&b->conf),
+	    name, alive ? "taken over" : "killed", src);
+	beacon_forget(b);
+	if (started)
+		beacon_rearm(0);
+}
+
+struct beacon *
+beacon_first(void)
+{
+	return TAILQ_FIRST(&beacons);
+}
+
+struct beacon *
+beacon_next(struct beacon *b)
+{
+	return TAILQ_NEXT(b, entry);
+}
+
+struct beacon *
+beacon_find(enum beacon_type type, const char *name)
+{
+	struct beacon *b;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->conf.type == type &&
+		    strncmp(b->conf.name, name, sizeof(b->conf.name)) == 0)
+			return b;
+	return NULL;
+}
+
+/* Set the timer for the next beacon due, at least min seconds away. */
+static void
+beacon_rearm(int min)
+{
+	struct timeval tv = { 0, 0 };
+	struct beacon *b;
+	time_t first = 0, now;
+
+	evtimer_del(&ev_sched);
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->next != 0 && (first == 0 || b->next < first))
+			first = b->next;
+	if (first == 0)
+		return;
+	now = getmonotime();
+	tv.tv_sec = (first > now) ? first - now : 0;
+	if (tv.tv_sec < min)
+		tv.tv_sec = min;
+	evtimer_add(&ev_sched, &tv);
+}
+
+static ssize_t
+beacon_compose(const struct beacon *b, char *buf, size_t len)
+{
+	struct aprs_position p;
+	const struct beacon_conf *bc = &b->conf;
+
+	memset(&p, 0, sizeof(p));
+	p.lat = bc->lat;
+	p.lon = bc->lon;
+	p.symtable = bc->symtable;
+	p.symcode = bc->symcode;
+	p.comment = bc->text;
+
+	switch (bc->type) {
+	case BEACON_POSITION:
+		return aprs_compose_position(buf, len, &p);
+	case BEACON_STATUS:
+		return aprs_compose_status(buf, len, bc->text);
+	case BEACON_OBJECT:
+		return aprs_compose_object(buf, len, bc->name, !b->killed,
+		    time(NULL), &p);
+	case BEACON_ITEM:
+		return aprs_compose_item(buf, len, bc->name, !b->killed,
+		    &p);
+	}
+	return -1;
+}
+
+/*
+ * The callsign a beacon is sent from on a port: the port's own for the
+ * station's position and status, as each port may be a station on the map,
+ * but mycall for objects and items, which must have one owner.
+ */
+static const struct ax25_addr *
+beacon_src(const struct beacon *b, const struct engine_port *ep)
+{
+	if (b->conf.type == BEACON_POSITION || b->conf.type == BEACON_STATUS)
+		return &ep->conf.callsign;
+	return engine_mycall();
+}
+
+/*
+ * Upload a beacon to APRS-IS: objects and items once, and the position and
+ * status once from each callsign in use. Returns 0 if any was uploaded, or
+ * -1.
+ */
+static int
+beacon_upload(const struct beacon *b, const char *info, size_t len)
+{
+	const struct ax25_addr *src;
+	struct engine_port *ep, *o;
+	int r;
+
+	/* A filter may block some of them. */
+	r = engine_upload(engine_mycall(), info, len);
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		src = beacon_src(b, ep);
+		if (ax25_addr_eq(src, engine_mycall()))
+			continue;
+		for (o = engine_port_first(); o != ep; o = engine_port_next(o))
+			if (ax25_addr_eq(src, &o->conf.callsign))
+				break;
+		if (o == ep && engine_upload(src, info, len) == 0)
+			r = 0;
+	}
+	return r;
+}
+
+/*
+ * Send a beacon on one port only, as a reply to a query. Everyone hears it,
+ * so it counts as the beacon's turn there.
+ */
+void
+beacon_send_now(struct beacon *b, struct engine_port *ep)
+{
+	struct net_slot *s = &b->slots[ep->conf.id];
+	char info[APRS_MAX_INFO];
+	ssize_t n;
+	time_t now;
+
+	now = getmonotime();
+	if ((n = beacon_compose(b, info, sizeof(info))) == -1 ||
+	    engine_tx(ep, beacon_src(b, ep), ep->conf.path, ep->conf.npath,
+	    info, n) == -1)
+		return;
+	b->last = now;
+	if (s->active && s->steady) {
+		net_sent(&nets[ep->conf.id], s, now);
+		beacon_earliest(b);
+		beacon_rearm(0);
+	}
+}
+
+/* Is a beacon an object or item, not killed, that a port sends? */
+static int
+beacon_is_object(const struct beacon *b, const struct engine_port *ep)
+{
+	return b->conf.name[0] != '\0' && !b->killed &&
+	    b->slots[ep->conf.id].active;
+}
+
+/* How many objects and items does a port send? */
+int
+beacon_objects(const struct engine_port *ep)
+{
+	struct beacon *b;
+	int n = 0;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (beacon_is_object(b, ep))
+			n++;
+	return n;
+}
+
+/*
+ * Send the objects and items of a port as a reply to a query. They go out
+ * as if they were all due, so that they do not flood the channel.
+ */
+void
+beacon_objects_now(struct engine_port *ep)
+{
+	struct beacon *b;
+	time_t now;
+
+	now = getmonotime();
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (beacon_is_object(b, ep)) {
+			b->slots[ep->conf.id].next = now;
+			beacon_earliest(b);
+		}
+	beacon_run();
+}
+
+/*
+ * Send everything that is due, longest due first, so that when a port is
+ * busy every beacon gets its turn. What a busy port could not take stays
+ * due, and is tried again in a second.
+ */
+void
+beacon_run(void)
+{
+	struct beacon *b, *o;
+	time_t now;
+	static unsigned int tick;
+	int i;
+
+	now = getmonotime();
+	tick++;
+	for (;;) {
+		b = NULL;
+		TAILQ_FOREACH(o, &beacons, entry)
+			if (o->tick != tick && o->next != 0 &&
+			    o->next <= now && (b == NULL || o->next < b->next))
+				b = o;
+		if (b == NULL)
+			break;
+		b->tick = tick;
+		beacon_send(b, now);
+		beacon_earliest(b);
+		for (i = 0; i < BEACON_NSLOTS; i++)
+			if (b->slots[i].active)
+				break;
+		if (b->killed && i == BEACON_NSLOTS)
+			beacon_forget(b);
+	}
+	beacon_rearm(1);
+}
+
+static void
+beacon_tick(int fd, short event, void *arg)
+{
+	beacon_run();
+}
+
+/* Send a beacon wherever it is due, unless that is down or busy. */
+static void
+beacon_send(struct beacon *b, time_t now)
+{
+	struct engine_port *ep;
+	struct net_slot *s;
+	char info[APRS_MAX_INFO];
+	ssize_t n;
+	int i, r, sent = 0;
+
+	/* Checked when added, so this should not fail. */
+	if ((n = beacon_compose(b, info, sizeof(info))) == -1)
+		log_warnx("%s %s: cannot compose", beacon_what(&b->conf),
+		    b->conf.name);
+
+	for (i = 0; i < BEACON_NSLOTS; i++) {
+		s = &b->slots[i];
+		if (!s->active || s->next > now || !beacon_slot_up(i))
+			continue;
+		ep = (i == BEACON_SLOT_IS) ? NULL : engine_port_find(i);
+		if (ep != NULL && !engine_tx_open(ep))
+			continue;
+		if (n == -1)
+			r = -1;
+		else if (ep != NULL)
+			r = engine_tx(ep, beacon_src(b, ep), ep->conf.path,
+			    ep->conf.npath, info, n);
+		else
+			r = beacon_upload(b, info, n);
+		if (r == 0)
+			sent = 1;
+		net_sent(&nets[i], s, now);
+	}
+	if (sent)
+		b->last = now;
+}

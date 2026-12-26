@@ -1,0 +1,480 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/*
+ * What the engine sends when it hears something. It is linked with all the
+ * code that it calls, except for the log and what talks to the other
+ * processes. engine.c is included, to get at its ports and timers.
+ */
+
+#include "engine.c"
+
+#include "fake.h"
+#include "mkframe.h"
+#include "test.h"
+
+static time_t		 now = 1000;	/* the clock, moved by the tests */
+static char		 out[8192];	/* packets sent, one on each line */
+static struct imsgev	 to_port, to_aprsis;
+static struct engine_port *vhf, *lora;
+
+time_t
+getmonotime(void)
+{
+	return now;
+}
+
+/* Note what is sent, as "port: packet" or "aprsis: packet". */
+int
+imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
+    int fd, const void *data, size_t len)
+{
+	struct ax25_frame f;
+	char line[TNC2_STRLEN];
+	size_t used = strlen(out);
+
+	if (type == IMSG_FRAME_TX) {
+		CHECK(iev == &to_port);
+		CHECK(ax25_parse(data, len, &f) == 0 &&
+		    tnc2_format(&f, line, sizeof(line)) != -1);
+		snprintf(out + used, sizeof(out) - used, "%s: %s\n",
+		    engine_port_find(id)->conf.name, line);
+	} else {
+		CHECK(iev == &to_aprsis);
+		CHECK(type == IMSG_RF_HEARD || type == IMSG_OWN_TX);
+		snprintf(out + used, sizeof(out) - used, "aprsis: %.*s\n",
+		    (int)len, (const char *)data);
+	}
+	return 1;
+}
+
+void
+imsgev_init(struct imsgev *iev, int fd, void (*handler)(int, short, void *))
+{
+}
+
+void
+imsg_event_add(struct imsgev *iev)
+{
+}
+
+int
+imsgev_read(struct imsgev *iev, short event, const char *who)
+{
+	return -1;
+}
+
+void
+aprsd_drop_privs(struct passwd *pw, const char *title, int dochroot)
+{
+}
+
+void
+control_init(int fd)
+{
+}
+
+void
+control_frame(const char *port, const char *line, size_t len, time_t when)
+{
+}
+
+static struct engine_port *
+mkport(int id, const char *name, const char *call, const char *path)
+{
+	struct engine_port *ep;
+
+	if ((ep = calloc(1, sizeof(*ep))) == NULL)
+		fatal(NULL);
+	ep->conf.id = id;
+	strlcpy(ep->conf.name, name, sizeof(ep->conf.name));
+	CHECK(ax25_aton(call, &ep->conf.callsign));
+	if (path != NULL) {
+		CHECK(ax25_aton(path, &ep->conf.path[0]));
+		ep->conf.gate_path[0] = ep->conf.path[0];
+		ep->conf.npath = ep->conf.gate_npath = 1;
+	}
+	ep->conf.net_time = NET_TIME_DEFAULT;
+	ep->conf.batch = PORT_BATCH_DEFAULT;
+	ep->conf.queue = PORT_QUEUE_DEFAULT;
+	ep->conf.gate_rf_to_is = ep->conf.gate_is_to_rf = 1;
+	ep->up = 1;
+	TAILQ_INIT(&ep->txq);
+	evtimer_set(&ep->ev_gap, engine_tx_next, ep);
+	TAILQ_INSERT_TAIL(&eports, ep, entry);
+	return ep;
+}
+
+static void
+mkbeacon(enum beacon_type type, const char *name, const char *text)
+{
+	struct beacon_conf bc;
+	char err[128];
+
+	memset(&bc, 0, sizeof(bc));
+	bc.type = type;
+	strlcpy(bc.name, name, sizeof(bc.name));
+	strlcpy(bc.text, text, sizeof(bc.text));
+	bc.lat = 57150000;
+	bc.lon = -2100000;
+	bc.symtable = '/';
+	bc.symcode = '&';
+	bc.ports = 1 << vhf->conf.id;
+	CHECK(beacon_add(&bc, 0, err, sizeof(err)) == 0);
+}
+
+/* Hear a packet on a port. */
+static void
+rf(struct engine_port *ep, const char *src, const char *path,
+    const char *info, size_t len)
+{
+	struct ax25_frame f;
+	uint8_t frame[AX25_MAX_FRAME];
+	ssize_t n;
+
+	mkframe(&f, src, "APRS", path, info, len);
+	CHECK((n = ax25_encode(&f, frame, sizeof(frame))) != -1);
+	engine_rx_frame(ep, frame, n);
+}
+
+/* Hear a line from APRS-IS. */
+static void
+is(const char *line)
+{
+	engine_is_rx(line, strlen(line));
+}
+
+/* Check what was sent since the last check. */
+#define SENT(want) do {							\
+	CHECK_STR(out, want);						\
+	out[0] = '\0';							\
+} while (0)
+
+/* Which packets heard on RF are uploaded, and with which q construct. */
+static void
+test_gate_rf(void)
+{
+	rf(vhf, "G4AAA", "WIDE1-1", S(">one"));
+	SENT("aprsis: G4AAA>APRS,WIDE1-1,qAR,N0CALL-10:>one\n");
+	rf(vhf, "N0CALL-10", "DIGI*", S(">me"));
+	SENT("aprsis: N0CALL-10>APRS,DIGI*,qAR,N0CALL-10:>me\n");
+	rf(vhf, "G4AAA", "NOGATE", S(">two"));
+	SENT("");
+	CHECK(strstr(fake_logged, "path forbids gating") != NULL);
+
+	/* A port that does not gate from APRS-IS is receive-only to it. */
+	lora->conf.gate_is_to_rf = 0;
+	rf(lora, "G4AAA", NULL, S(">three"));
+	SENT("aprsis: G4AAA>APRS,qAO,N0CALL-10:>three\n");
+	lora->conf.gate_rf_to_is = 0;
+	rf(lora, "G4AAA", NULL, S(">four"));
+	SENT("");
+	lora->conf.gate_is_to_rf = lora->conf.gate_rf_to_is = 1;
+}
+
+/* With a delay, the copy from a digipeater is uploaded instead. */
+static void
+test_gate_delay(void)
+{
+	vhf->conf.gate_delay = 10;
+	rf(vhf, "G4AAA", "WIDE1-1", S(">held"));
+	SENT("");
+	now += 5;
+	rf(vhf, "G4AAA", "DIGI*", S(">held"));
+	SENT("aprsis: G4AAA>APRS,DIGI*,qAR,N0CALL-10:>held\n");
+
+	/* With no other copy it goes when the delay is over. */
+	rf(vhf, "G4AAA", NULL, S(">alone"));
+	now += 9;
+	engine_held_due(-1, 0, NULL);
+	SENT("");
+	now++;
+	engine_held_due(-1, 0, NULL);
+	SENT("aprsis: G4AAA>APRS,qAR,N0CALL-10:>alone\n");
+	CHECK(TAILQ_EMPTY(&held));
+	vhf->conf.gate_delay = 0;
+}
+
+/* Messages for stations heard here lately go to RF. */
+static void
+test_gate_msg(void)
+{
+	char line[128];
+	int i;
+
+	/* Not if it was never heard, or not for too long. */
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :hello{1");
+	SENT("");
+	rf(vhf, "G4BBB", NULL, S(">here"));
+	out[0] = '\0';
+	now += GATE_WITHIN_NETS * NET_TIME_DEFAULT + 1;
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :hello{2");
+	SENT("");
+	CHECK(strstr(fake_logged, "G4BBB last heard on RF") != NULL);
+
+	/* The sender's position goes with the first message. */
+	rf(vhf, "G4BBB", NULL, S(">back"));
+	out[0] = '\0';
+	is("M0AAA>APRS,TCPIP*,qAC,T2:!5130.00N/00007.00W-");
+	SENT("");
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :hello{3");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:}M0AAA>APRS,TCPIP,N0CALL-10*:"
+	    ":G4BBB    :hello{3\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:}M0AAA>APRS,TCPIP,N0CALL-10*:"
+	    "!5130.00N/00007.00W-\n");
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :hello{4");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:}M0AAA>APRS,TCPIP,N0CALL-10*:"
+	    ":G4BBB    :hello{4\n");
+
+	/* Not if the path forbids it, or for one of our own callsigns. */
+	is("M0AAA>APRS,TCPXX*,qAX,T2::G4BBB    :hello{5");
+	SENT("");
+	CHECK(strstr(fake_logged, "TCPXX* in its path") != NULL);
+	is("M0AAA>APRS,TCPIP*,qAC,T2::N0CALL-11:hello{6");
+	SENT("");
+
+	/* Nor if its sender is on RF here too. */
+	rf(vhf, "M0AAA", NULL, S(">near"));
+	out[0] = '\0';
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :hello{7");
+	SENT("");
+	CHECK(strstr(fake_logged, "M0AAA heard on RF 0 seconds ago") != NULL);
+
+	/* A retry with no ack goes out on every port that may work. */
+	now += SENT_WINDOW;
+	rf(vhf, "G4CCC", "DIGI*", S(">both"));
+	rf(lora, "G4CCC", NULL, S(">both"));
+	lora->conf.gate_path[0] = vhf->conf.gate_path[0];
+	lora->conf.gate_npath = 1;
+	out[0] = '\0';
+	is("M0BBB>APRS,TCPIP*,qAC,T2::G4CCC    :hello{1");
+	SENT("lora: N0CALL-10>APBSDD,WIDE1-1:}M0BBB>APRS,TCPIP,N0CALL-10*:"
+	    ":G4CCC    :hello{1\n");
+	now += SENT_WINDOW;
+	is("M0BBB>APRS,TCPIP*,qAC,T2::G4CCC    :hello{1");
+	SENT("lora: N0CALL-10>APBSDD,WIDE1-1:}M0BBB>APRS,TCPIP,N0CALL-10*:"
+	    ":G4CCC    :hello{1\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:}M0BBB>APRS,TCPIP,N0CALL-10*:"
+	    ":G4CCC    :hello{1\n");
+	lora->conf.gate_npath = 0;
+
+	/* No more go out in a minute than GATE_RATE. */
+	now += 60;
+	for (i = 0; i < GATE_RATE; i++) {
+		snprintf(line, sizeof(line),
+		    "G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :many{%d", i);
+		is(line);
+		CHECK(out[0] != '\0');
+		out[0] = '\0';
+	}
+	is("G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :many{x");
+	SENT("");
+	CHECK(strstr(fake_logged, "gating more than") != NULL);
+	now += 60;
+}
+
+/* Each reply needs the holdoff of the last to be over. */
+static void
+ask(struct engine_port *ep, const char *src, const char *path,
+    const char *info, size_t len)
+{
+	now += APRSD_QUERY_HOLDOFF;
+	rf(ep, src, path, info, len);
+}
+
+static void
+test_queries(void)
+{
+	/* The position and status, but only by the port that heard it. */
+	ask(vhf, "G4AAA", NULL, S("?APRS?"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:!5709.00N/00206.00W&here\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+
+	/* A second one is answered once the holdoff is over. */
+	now += APRSD_QUERY_HOLDOFF - 1;
+	rf(vhf, "G4AAA", NULL, S("?APRS?"));
+	SENT("");
+	now++;
+	rf(vhf, "G4AAA", NULL, S("?APRS?"));
+	CHECK(out[0] != '\0');
+	out[0] = '\0';
+
+	/* ?APRST and ?PING? to any of our callsigns get the path heard. */
+	ask(vhf, "G4AAA", "DIGI*,WIDE2-1", S(":N0CALL-10:?APRST"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4AAA    :"
+	    "G4AAA>APRS,DIGI*,WIDE2-1:\n"
+	    "aprsis: G4AAA>APRS,DIGI*,WIDE2-1,qAR,N0CALL-10::N0CALL-10:"
+	    "?APRST\n");
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-11:?PING?"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4AAA    :G4AAA>APRS:\n"
+	    "aprsis: G4AAA>APRS,qAR,N0CALL-10::N0CALL-11:?PING?\n");
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-12:?PING?"));
+	SENT("aprsis: G4AAA>APRS,qAR,N0CALL-10::N0CALL-12:?PING?\n");
+
+	ask(vhf, "G4AAA", NULL, S("?IGATE?"));
+	CHECK(strncmp(out, S("vhf: N0CALL-10>APBSDD,WIDE1-1:"
+	    "<IGATE,MSG_CNT=")) == 0);
+	out[0] = '\0';
+
+	/* NOGATE in the path, or a CR at the end, makes no difference. */
+	ask(vhf, "G4AAA", "NOGATE", S("?IGATE?\r"));
+	CHECK(out[0] != '\0');
+	out[0] = '\0';
+	/* Only ports that gate to APRS-IS answer ?IGATE?. */
+	vhf->conf.gate_rf_to_is = 0;
+	ask(vhf, "G4AAA", NULL, S("?IGATE?"));
+	SENT("");
+	vhf->conf.gate_rf_to_is = 1;
+	/* Our own queries, back from a digipeater, are not answered. */
+	ask(vhf, "N0CALL-10", "DIGI*", S("?IGATE?"));
+	ask(vhf, "N0CALL-11", "DIGI*", S("?APRS?"));
+	SENT("");
+
+	/* One for an area is answered if we are in it. 10 miles is 16 km. */
+	ask(vhf, "G4AAA", NULL, S("?APRS? 57.15,-2.10,0010"));
+	CHECK(out[0] != '\0');
+	out[0] = '\0';
+	ask(vhf, "G4AAA", NULL, S("?APRS? 57.30,-2.10,0010"));
+	SENT("");
+	ask(vhf, "G4AAA", NULL, S("?APRS? 57.28,-2.10,0010"));
+	CHECK(out[0] != '\0');
+	out[0] = '\0';
+
+	/* A query sent to us as a message asks for one thing. */
+	vhf->conf.gate_rf_to_is = 0;
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSP"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:!5709.00N/00206.00W&here\n");
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSS\r"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+	/* With no objects there is no reply, and the next need not wait. */
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
+	SENT("");
+	rf(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSS"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+	mkbeacon(BEACON_ITEM, "CAR", "");
+	mkbeacon(BEACON_ITEM, "VAN", "");
+	beacon_run();
+	out[0] = '\0';
+	ask(lora, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
+	CHECK(strstr(out, "lora") == NULL);
+	out[0] = '\0';
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:)CAR!5709.00N/00206.00W&\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:)VAN!5709.00N/00206.00W&\n");
+	beacon_taken("G4AAA", "CAR", 1);
+	beacon_taken("G4AAA", "VAN", 1);
+	/* Others are ignored. */
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSD"));
+	ask(vhf, "G4AAA", NULL, S("?WX?"));
+	ask(vhf, "G4AAA", NULL, S("?APRSP?"));
+	SENT("");
+	vhf->conf.gate_rf_to_is = 1;
+
+	/* Never on a port that is receive-only. */
+	vhf->conf.rxonly = 1;
+	ask(vhf, "G4AAA", NULL, S("?APRS?"));
+	SENT("");
+	vhf->conf.rxonly = 0;
+}
+
+/* No more than a batch goes out in a gap, and the rest wait in order. */
+static void
+test_queue(void)
+{
+	struct ax25_addr path[1];
+
+	vhf->conf.gap = 15;
+	vhf->conf.batch = 2;
+	vhf->conf.queue = 2;
+	engine_tx(vhf, &mycall, path, 0, S(">1"));
+	engine_tx(vhf, &mycall, path, 0, S(">2"));
+	SENT("vhf: N0CALL-10>APBSDD:>1\nvhf: N0CALL-10>APBSDD:>2\n");
+	CHECK(engine_tx(vhf, &mycall, path, 0, S(">3")) == 0);
+	CHECK(engine_tx(vhf, &mycall, path, 0, S(">4")) == 0);
+	/* A copy of one that waits is dropped, and a new one is refused. */
+	CHECK(engine_tx(vhf, &mycall, path, 0, S(">3")) == 0);
+	CHECK(engine_tx(vhf, &mycall, path, 0, S(">5")) == -1);
+	SENT("");
+	evtimer_del(&vhf->ev_gap);
+	engine_tx_next(-1, 0, vhf);
+	SENT("vhf: N0CALL-10>APBSDD:>3\nvhf: N0CALL-10>APBSDD:>4\n");
+	evtimer_del(&vhf->ev_gap);
+	engine_tx_next(-1, 0, vhf);
+	SENT("");
+
+	/* What waits when the port goes down is not sent late. */
+	engine_tx(vhf, &mycall, path, 0, S(">6"));
+	engine_tx(vhf, &mycall, path, 0, S(">7"));
+	engine_tx(vhf, &mycall, path, 0, S(">8"));
+	out[0] = '\0';
+	vhf->up = 0;
+	evtimer_del(&vhf->ev_gap);
+	engine_tx_next(-1, 0, vhf);
+	SENT("");
+	CHECK(vhf->txqlen == 0);
+	vhf->up = 1;
+	vhf->conf.gap = 0;
+}
+
+/* A frame is repeated once, by the ports with a rule for its path. */
+static void
+test_digipeat(void)
+{
+	struct digi_rule *r = &vhf->conf.digi[0];
+
+	memset(r, 0, sizeof(*r));
+	r->from = ~0U;
+	r->type = DIGI_WIDE;
+	r->max_hops = 2;
+	vhf->conf.ndigi = 1;
+	vhf->conf.gate_rf_to_is = 0;
+	rf(vhf, "G4AAA", "WIDE1-1", S(">digi"));
+	SENT("vhf: G4AAA>APRS,N0CALL-10*:>digi\n");
+	rf(vhf, "G4AAA", "OTHER*,WIDE2-1", S(">digi"));
+	SENT("");
+	/* Our own is not, however it comes back. */
+	rf(vhf, "N0CALL-11", "OTHER*,WIDE2-1", S(">mine"));
+	SENT("");
+	vhf->conf.ndigi = 0;
+	vhf->conf.gate_rf_to_is = 1;
+}
+
+int
+main(void)
+{
+	event_init();
+	CHECK(ax25_aton("N0CALL-10", &mycall));
+	iev_port = &to_port;
+	iev_aprsis = &to_aprsis;
+	aprsis_net_time = NET_TIME_DEFAULT;
+	aprsis_up = 1;
+	vhf = mkport(0, "vhf", "N0CALL-10", "WIDE1-1");
+	lora = mkport(1, "lora", "N0CALL-11", NULL);
+	state_init(&mycall, 0);
+	evtimer_set(&ev_held, engine_held_due, NULL);
+	mkbeacon(BEACON_POSITION, "", "here");
+	mkbeacon(BEACON_STATUS, "", "up");
+	beacon_init();
+
+	test_gate_rf();
+	test_gate_delay();
+	test_gate_msg();
+	test_queries();
+	test_queue();
+	test_digipeat();
+
+	TEST_DONE();
+}

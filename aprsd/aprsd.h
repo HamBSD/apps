@@ -1,0 +1,247 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ * Copyright (c) 2004 Esben Norby <norby@openbsd.org>
+ * Copyright (c) 2003, 2004 Henning Brauer <henning@openbsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef APRSD_H
+#define APRSD_H
+
+#include <sys/types.h>
+#include <sys/queue.h>
+#include <sys/socket.h>
+
+#include <event.h>
+#include <imsg.h>
+#include <stdint.h>
+#include <time.h>
+
+#include <ham/ax25.h>
+
+#include "beacon.h"
+#include "digi.h"
+#include "filter.h"
+#include "nettime.h"
+#include "shared.h"
+
+struct passwd;
+
+#define APRSD_CONF		"/etc/aprsd.conf"
+#define APRSD_USER		"_aprsd"
+#define APRSD_VERSION		"0.0-dev"
+#define APRSD_TOCALL		"APBSDD"	/* destination of our packets */
+#define APRSD_QUERY_HOLDOFF	60	/* seconds between query replies */
+
+#define APRSD_MAX_CLIENTS	16	/* per listening port */
+#define APRSD_CLIENT_BUFMAX	(64 * 1024)	/* queued output per client */
+
+#define KISSTCP_PORT_MAX	15	/* KISS has four bits of port */
+#define KISSTCP_TIMEOUT		15	/* seconds for a connection attempt */
+#define KISSTCP_BACKOFF_MIN	5	/* seconds before the first reconnect */
+#define KISSTCP_BACKOFF_MAX	60
+
+#define APRSIS_SERVER		"rotate.aprs2.net"
+#define APRSIS_PORT		"14580"
+#define APRSIS_HOST_MAX		256
+#define APRSIS_FILTER_MAX	256
+#define APRSIS_TIMEOUT		45	/* seconds without data */
+#define APRSIS_BACKOFF_MIN	10	/* seconds before the first reconnect */
+#define APRSIS_BACKOFF_MAX	300
+#define APRSIS_BUFMAX		(64 * 1024)	/* output queued */
+
+enum port_type {
+	PORT_KISS_TCP_LISTEN,		/* a simulated channel */
+	PORT_KISS_TCP_CONNECT		/* a TNC or modem on the network */
+};
+
+/*
+ * Sending: at most "batch" packets go out in each "gap", and up to "queue"
+ * more wait their turn. The defaults suit 1200 baud, where a TNC sends
+ * packets queued together in one transmission.
+ */
+#define PORT_BATCH_DEFAULT	4
+#define PORT_BATCH_MAX		16
+#define PORT_GAP_DEFAULT	15	/* seconds */
+#define PORT_GAP_MAX		600
+#define PORT_QUEUE_DEFAULT	8
+#define PORT_QUEUE_MAX		64
+
+struct port_conf {
+	TAILQ_ENTRY(port_conf)	 entry;
+	char			 name[APRSD_PORT_NAME_MAX];
+	int			 id;
+	enum port_type		 type;
+	struct ax25_addr	 callsign;	/* mycall unless set */
+	int			 rxonly;
+	int			 gate_rf_to_is;	/* upload what it hears */
+	int			 gate_delay;	/* seconds, if heard direct */
+	int			 gate_is_to_rf;	/* send messages for locals */
+	struct sockaddr_storage	 ss;	/* listen on, or connect to */
+	int			 kiss_port;	/* channel of a TNC */
+	int			 batch;		/* packets */
+	int			 gap;		/* seconds, 0 for none */
+	int			 queue;		/* packets */
+	int			 net_time;	/* seconds */
+	struct ax25_addr	 path[AX25_MAX_DIGIS];	/* of our reports */
+	int			 npath;
+	int			 reports;	/* by default, sent here */
+	struct ax25_addr	 gate_path[AX25_MAX_DIGIS]; /* of messages */
+	int			 gate_npath;
+	struct digi_rule	 digi[DIGI_RULES_MAX];	/* its digipeat lines */
+	int			 ndigi;
+};
+TAILQ_HEAD(port_conf_head, port_conf);
+
+/*
+ * Gating from APRS-IS to RF: a message may be sent on a port if its
+ * addressee was heard there within GATE_WITHIN_NETS net times, through no
+ * more digipeaters than the message's own path has hops, as the IGate rules
+ * of aprs-is.net describe. A station not heard in that many net times has
+ * most likely gone, and one further away would not hear the message.
+ */
+#define GATE_WITHIN_NETS	3
+#define GATE_RATE		10	/* packets a minute on each port */
+#define GATE_POSIT_EVERY	1800	/* seconds between courtesy positions */
+
+/*
+ * Uploads of packets heard directly on a port may be held, so that a copy
+ * from a digipeater is uploaded first. APRS-IS drops copies for only 30
+ * seconds, so waiting longer would add duplicates.
+ */
+#define GATE_DELAY_MAX		30	/* seconds */
+#define GATE_HELD_MAX		64	/* packets */
+
+struct aprsis_conf {
+	char			 login[AX25_ADDRSTRLEN]; /* mycall */
+	char			 server[APRSIS_HOST_MAX];
+	char			 port[6];
+	int			 passcode;
+	char			 filter[APRSIS_FILTER_MAX]; /* or "" */
+	int			 net_time;	/* seconds */
+};
+
+struct aprsd_conf {
+	struct ax25_addr	 mycall;
+	int			 mycall_set;
+	struct port_conf_head	 ports;
+	int			 nports;
+	int			 aprsis_set;
+	struct aprsis_conf	 aprsis;
+	struct beacon_conf_head	 beacons;
+	struct filter_rule	 filters[FILTER_MAX];
+	int			 nfilters;
+};
+
+/*
+ * Messages between the processes. The parent sends configuration to the
+ * children. Frames flow directly between the port process and the engine,
+ * and lines for APRS-IS from the engine to the APRS-IS process.
+ */
+enum imsg_type {
+	IMSG_NONE,
+	IMSG_SOCKET_APRSIS,	/* parent -> engine: fd to the APRS-IS process,
+				   int net time */
+	IMSG_CONF_MYCALL,	/* parent -> engine: struct ax25_addr */
+	IMSG_CONF_PORT,		/* parent -> children: struct port_conf */
+	IMSG_CONF_LISTEN,	/* parent -> port: id = port, socket */
+	IMSG_CONF_APRSIS,	/* parent -> APRS-IS: struct aprsis_conf */
+	IMSG_CONF_CONTROL,	/* parent -> engine: control socket */
+	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
+	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
+	IMSG_CONF_END,		/* parent -> children: configuration done */
+	IMSG_ENGINE_READY,	/* engine -> port: configured, start ports */
+	IMSG_PORT_STATE,	/* port -> engine: id = port, int up */
+	IMSG_FRAME_RX,		/* port -> engine: id = port, AX.25 frame */
+	IMSG_FRAME_BAD,		/* port -> engine: id = port, one not valid */
+	IMSG_FRAME_TX,		/* engine -> port: id = port, AX.25 frame */
+	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
+	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
+	IMSG_IS_STATE,		/* APRS-IS -> engine: int, uploads accepted */
+	IMSG_IS_LINE,		/* APRS-IS -> engine: a line, no CR/LF */
+	IMSG_IS_DROPPED		/* APRS-IS -> engine: a line was not sent */
+};
+
+/* An imsgbuf with a libevent event, as in other OpenBSD daemons. */
+struct imsgev {
+	struct imsgbuf		 ibuf;
+	void			(*handler)(int, short, void *);
+	struct event		 ev;
+	short			 events;
+};
+
+/* aprsd.c */
+void	 imsgev_init(struct imsgev *, int,
+	    void (*)(int, short, void *));
+void	 imsg_event_add(struct imsgev *);
+int	 imsg_compose_event(struct imsgev *, uint32_t, uint32_t, pid_t, int,
+	    const void *, size_t);
+int	 imsgev_read(struct imsgev *, short, const char *);
+time_t	 getmonotime(void);
+void	 aprsd_drop_privs(struct passwd *, const char *, int);
+
+/* parse.y */
+struct aprsd_conf	*parse_config(const char *);
+void			 free_config(struct aprsd_conf *);
+
+/* port.c */
+__dead void	 port_main(int, int, struct passwd *);
+
+/* engine.c */
+struct engine_txq;
+
+struct engine_port {
+	TAILQ_ENTRY(engine_port) entry;
+	struct port_conf	 conf;
+	int			 up;		/* can send and hear */
+	TAILQ_HEAD(, engine_txq) txq;		/* waiting to be sent */
+	int			 txqlen;
+	int			 batched;	/* sent since the gap began */
+	int			 yield;		/* next gap is for a report */
+	struct event		 ev_gap;	/* pending during a gap */
+	unsigned long		 rx_frames;
+	unsigned long		 rx_errors;	/* invalid frames */
+	unsigned long		 tx_frames;
+	time_t			 last_query_reply;
+	time_t			 gate_minute;	/* for the gating rate */
+	int			 gate_count;
+	unsigned long		 gated_msgs;	/* messages gated to RF */
+};
+
+__dead void		 engine_main(int, int, struct passwd *);
+struct engine_port	*engine_port_find(int);
+struct engine_port	*engine_port_first(void);
+struct engine_port	*engine_port_next(struct engine_port *);
+int			 engine_tx_open(struct engine_port *);
+int			 engine_tx(struct engine_port *,
+			    const struct ax25_addr *, const struct ax25_addr *,
+			    int, const char *, size_t);
+int			 engine_aprsis_net_time(void);
+int			 engine_aprsis_up(void);
+void			 engine_aprsis_counts(unsigned long *,
+			    unsigned long *, unsigned long *);
+const struct ax25_addr	*engine_mycall(void);
+int			 engine_own(const struct ax25_addr *);
+int			 engine_own_call(const char *);
+int			 engine_upload(const struct ax25_addr *, const char *,
+			    size_t);
+
+/* control.c */
+void	 control_init(int);
+void	 control_frame(const char *, const char *, size_t, time_t);
+
+/* aprsis.c */
+__dead void	 aprsis_main(int, int, struct passwd *);
+
+#endif /* APRSD_H */

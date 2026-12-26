@@ -1,0 +1,612 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/socket.h>
+#include <sys/un.h>
+
+#include <err.h>
+#include <imsg.h>
+#include <locale.h>
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+#include <wchar.h>
+
+#include "aprs.h"
+#include "control.h"
+#include "util.h"
+
+/*
+ * aprsctl: show what a running aprsd(8) has heard and sends, and change the
+ * objects and items it sends, over its control socket.
+ */
+
+static uint32_t			 request;	/* enum ctl_imsg_type */
+static struct ctl_beacon_req	 breq;
+static int			 list_type = -1;	/* or -1 for all */
+
+static __dead void	 usage(void);
+static void		 parse_args(int, char *[], struct ctl_filter *);
+static int		 show(struct imsg *, time_t, int *);
+static void		 show_station(const struct ctl_station *, time_t);
+static void		 show_station_long(const struct ctl_station *, time_t);
+static void		 show_msg(const struct ctl_msg *, time_t);
+static void		 add_flag(char *, size_t, int, const char *);
+static void		 show_port(const struct ctl_port *);
+static void		 show_frame(struct imsg *);
+static void		 show_beacon(const struct ctl_beacon *, time_t);
+static void		 parse_beacon(int, char *[]);
+static void		 show_text(const char *);
+static const char	*fmt_age(time_t, time_t);
+static const char	*fmt_coord(long, char, char);
+
+static __dead void
+usage(void)
+{
+	extern char *__progname;
+
+	fprintf(stderr, "usage: %s [-s socket] command [argument ...]\n"
+	    "commands:\n"
+	    "\tstation list [port]\n"
+	    "\tstation show name\n"
+	    "\tmsg list [-a] [port]\n"
+	    "\tport list\n"
+	    "\tmonitor [port]\n"
+	    "\tbeacon list\n"
+	    "\tobject | item list\n"
+	    "\tobject | item add name lat lon symbol [comment ...]\n"
+	    "\tobject | item kill name\n", __progname);
+	exit(1);
+}
+
+int
+main(int argc, char *argv[])
+{
+	struct sockaddr_un sun;
+	struct ctl_filter flt;
+	struct imsgbuf ibuf;
+	struct imsg imsg;
+	const char *sockname = APRSD_SOCKET;
+	int ch, done = 0, fd, header = 0, n;
+
+	setlocale(LC_CTYPE, "");
+
+	while ((ch = getopt(argc, argv, "s:")) != -1) {
+		switch (ch) {
+		case 's':
+			sockname = optarg;
+			break;
+		default:
+			usage();
+		}
+	}
+	argc -= optind;
+	argv += optind;
+	parse_args(argc, argv, &flt);
+
+	if (pledge("stdio unix", NULL) == -1)
+		err(1, "pledge");
+
+	memset(&sun, 0, sizeof(sun));
+	sun.sun_family = AF_UNIX;
+	if (strlcpy(sun.sun_path, sockname, sizeof(sun.sun_path)) >=
+	    sizeof(sun.sun_path))
+		errx(1, "socket name too long");
+	if ((fd = socket(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC, 0)) == -1)
+		err(1, "socket");
+	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1)
+		err(1, "connect: %s", sockname);
+
+	if (pledge("stdio", NULL) == -1)
+		err(1, "pledge");
+
+	if (imsgbuf_init(&ibuf, fd) == -1)
+		err(1, "imsgbuf_init");
+	if (request == IMSG_CTL_BEACON_SET || request == IMSG_CTL_BEACON_KILL)
+		n = imsg_compose(&ibuf, request, 0, 0, -1, &breq,
+		    sizeof(breq));
+	else
+		n = imsg_compose(&ibuf, request, 0, 0, -1, &flt, sizeof(flt));
+	if (n == -1 || imsgbuf_flush(&ibuf) == -1)
+		err(1, "send request");
+
+	while (!done) {
+		if ((n = imsgbuf_read(&ibuf)) == -1)
+			err(1, "read");
+		if (n == 0)
+			errx(1, "aprsd closed the connection");
+		for (;;) {
+			if ((n = imsgbuf_get(&ibuf, &imsg)) == -1)
+				err(1, "imsgbuf_get");
+			if (n == 0)
+				break;
+			done = show(&imsg, time(NULL), &header);
+			imsg_free(&imsg);
+			if (done)
+				break;
+		}
+	}
+	imsgbuf_clear(&ibuf);
+	close(fd);
+	return done == 2;
+}
+
+static void
+parse_args(int argc, char *argv[], struct ctl_filter *flt)
+{
+	int i;
+
+	memset(flt, 0, sizeof(*flt));
+	if (argc < 1)
+		usage();
+
+	if (strcmp(argv[0], "station") == 0 && argc >= 2) {
+		if (strcmp(argv[1], "list") == 0 && argc <= 3) {
+			request = IMSG_CTL_STATION_LIST;
+			if (argc == 3)
+				i = 2;
+			else
+				return;
+		} else if (strcmp(argv[1], "show") == 0 && argc == 3) {
+			request = IMSG_CTL_STATION_SHOW;
+			if (strlcpy(flt->call, argv[2], sizeof(flt->call)) >=
+			    sizeof(flt->call))
+				errx(1, "invalid name: %s", argv[2]);
+			return;
+		} else
+			usage();
+	} else if (strcmp(argv[0], "msg") == 0 && argc >= 2 &&
+	    strcmp(argv[1], "list") == 0 && argc <= 4) {
+		request = IMSG_CTL_MSG_LIST;
+		i = 2;
+		if (i < argc && strcmp(argv[i], "-a") == 0) {
+			flt->all = 1;
+			i++;
+		}
+		if (i == argc)
+			return;
+		if (i != argc - 1)
+			usage();
+	} else if (strcmp(argv[0], "port") == 0 && argc == 2 &&
+	    strcmp(argv[1], "list") == 0) {
+		request = IMSG_CTL_PORT_LIST;
+		return;
+	} else if (strcmp(argv[0], "beacon") == 0 && argc == 2 &&
+	    strcmp(argv[1], "list") == 0) {
+		request = IMSG_CTL_BEACON_LIST;
+		return;
+	} else if (strcmp(argv[0], "object") == 0 ||
+	    strcmp(argv[0], "item") == 0) {
+		parse_beacon(argc, argv);
+		return;
+	} else if (strcmp(argv[0], "monitor") == 0 && argc <= 2) {
+		request = IMSG_CTL_MONITOR;
+		if (argc == 1)
+			return;
+		i = 1;
+	} else
+		usage();
+
+	if (strlcpy(flt->port, argv[i], sizeof(flt->port)) >=
+	    sizeof(flt->port))
+		errx(1, "invalid port: %s", argv[i]);
+}
+
+/* Parse the arguments of the object and item commands into breq. */
+static void
+parse_beacon(int argc, char *argv[])
+{
+	const char *what = argv[0];
+	size_t len;
+	int i, valid;
+
+	memset(&breq, 0, sizeof(breq));
+	breq.type = (strcmp(what, "object") == 0) ? BEACON_OBJECT :
+	    BEACON_ITEM;
+	if (argc == 2 && strcmp(argv[1], "list") == 0) {
+		request = IMSG_CTL_BEACON_LIST;
+		list_type = breq.type;
+		return;
+	}
+	if (argc == 3 && strcmp(argv[1], "kill") == 0)
+		request = IMSG_CTL_BEACON_KILL;
+	else if (argc >= 6 && strcmp(argv[1], "add") == 0)
+		request = IMSG_CTL_BEACON_SET;
+	else
+		usage();
+
+	/* kill looks for both types, and an item name is an object name. */
+	if (breq.type == BEACON_ITEM && request == IMSG_CTL_BEACON_SET)
+		valid = aprs_item_name_valid(argv[2]);
+	else
+		valid = aprs_object_name_valid(argv[2]);
+	if (!valid)
+		errx(1, "invalid %s name: %s", what, argv[2]);
+	strlcpy(breq.name, argv[2], sizeof(breq.name));
+	if (request == IMSG_CTL_BEACON_KILL)
+		return;
+
+	if (aprs_parse_coord(argv[3], 1, &breq.lat) == -1)
+		errx(1, "invalid latitude: %s", argv[3]);
+	if (aprs_parse_coord(argv[4], 0, &breq.lon) == -1)
+		errx(1, "invalid longitude: %s", argv[4]);
+	if (aprs_parse_symbol(argv[5], &breq.symtable, &breq.symcode) == -1)
+		errx(1, "invalid symbol: %s", argv[5]);
+	for (i = 6; i < argc; i++) {
+		if (i > 6)
+			strlcat(breq.text, " ", sizeof(breq.text));
+		len = strlcat(breq.text, argv[i], sizeof(breq.text));
+		if (len >= sizeof(breq.text))
+			break;
+	}
+	if (!aprs_text_valid(breq.text, APRS_COMMENT_MAX))
+		errx(1, "comment must be at most %d printable characters, "
+		    "without | or ~", APRS_COMMENT_MAX);
+}
+
+/*
+ * Print one message of the reply. header counts the lines printed, so that
+ * the first has a heading. Returns 0 if there is more to come, 1 if the
+ * reply is complete, or 2 if aprsd sent an error.
+ */
+static int
+show(struct imsg *imsg, time_t now, int *header)
+{
+	struct ctl_station cs;
+	struct ctl_msg cm;
+	struct ctl_port cp;
+	struct ctl_beacon cb;
+	char msg[256];
+	size_t len;
+
+	switch (imsg_get_type(imsg)) {
+	case IMSG_CTL_STATION:
+		if (imsg_get_data(imsg, &cs, sizeof(cs)) == -1)
+			errx(1, "bad reply");
+		cs.call[sizeof(cs.call) - 1] = '\0';
+		cs.owner[sizeof(cs.owner) - 1] = '\0';
+		cs.port[sizeof(cs.port) - 1] = '\0';
+		cs.rf_port[sizeof(cs.rf_port) - 1] = '\0';
+		cs.path[sizeof(cs.path) - 1] = '\0';
+		cs.comment[sizeof(cs.comment) - 1] = '\0';
+		cs.status[sizeof(cs.status) - 1] = '\0';
+		if (request == IMSG_CTL_STATION_SHOW)
+			show_station_long(&cs, now);
+		else {
+			if (!(*header)++)
+				printf("%-10s %-7s %-10s %9s %6s  %s\n",
+				    "NAME", "KIND", "PORT", "LAST", "PKTS",
+				    "PATH");
+			show_station(&cs, now);
+		}
+		return 0;
+	case IMSG_CTL_MSG:
+		if (imsg_get_data(imsg, &cm, sizeof(cm)) == -1)
+			errx(1, "bad reply");
+		cm.port[sizeof(cm.port) - 1] = '\0';
+		cm.src[sizeof(cm.src) - 1] = '\0';
+		cm.addressee[sizeof(cm.addressee) - 1] = '\0';
+		cm.text[sizeof(cm.text) - 1] = '\0';
+		cm.msgno[sizeof(cm.msgno) - 1] = '\0';
+		if (!(*header)++)
+			printf("%-9s %-10s %-10s %-10s %-5s %-3s %s\n", "AGE",
+			    "PORT", "FROM", "TO", "NUM", "ACK", "TEXT");
+		show_msg(&cm, now);
+		return 0;
+	case IMSG_CTL_PORT:
+		if (imsg_get_data(imsg, &cp, sizeof(cp)) == -1)
+			errx(1, "bad reply");
+		cp.name[sizeof(cp.name) - 1] = '\0';
+		cp.type[sizeof(cp.type) - 1] = '\0';
+		cp.addr[sizeof(cp.addr) - 1] = '\0';
+		cp.path[sizeof(cp.path) - 1] = '\0';
+		cp.callsign[sizeof(cp.callsign) - 1] = '\0';
+		if (!(*header)++)
+			printf("%-10s %-9s %-16s %-24s %-19s %7s %7s %5s %8s  "
+			    "%s\n", "NAME", "CALLSIGN", "TYPE", "ADDRESS",
+			    "FLAGS", "HEARD", "SENT", "LOST", "NET-TIME",
+			    "PATH");
+		show_port(&cp);
+		return 0;
+	case IMSG_CTL_FRAME:
+		show_frame(imsg);
+		return 0;
+	case IMSG_CTL_BEACON:
+		if (imsg_get_data(imsg, &cb, sizeof(cb)) == -1)
+			errx(1, "bad reply");
+		cb.name[sizeof(cb.name) - 1] = '\0';
+		cb.text[sizeof(cb.text) - 1] = '\0';
+		cb.ports[sizeof(cb.ports) - 1] = '\0';
+		if (list_type != -1 && cb.type != list_type)
+			return 0;
+		if (!(*header)++)
+			printf("%-8s %-9s %-21s %-2s %9s %9s  %s\n",
+			    "TYPE", "NAME", "POSITION", "SY", "LAST", "NEXT",
+			    "PORTS");
+		show_beacon(&cb, now);
+		return 0;
+	case IMSG_CTL_END:
+		return 1;
+	case IMSG_CTL_ERROR:
+		len = imsg_get_len(imsg);
+		if (len == 0 || len > sizeof(msg) ||
+		    imsg_get_data(imsg, msg, len) == -1)
+			errx(1, "bad reply");
+		msg[len - 1] = '\0';
+		warnx("%s", msg);
+		return 2;
+	default:
+		errx(1, "unexpected reply %u", imsg_get_type(imsg));
+	}
+}
+
+static void
+show_station(const struct ctl_station *cs, time_t now)
+{
+	static const char *kinds[] = { "station", "object", "item" };
+	char path[STATION_PATH_MAX + 16];
+
+	if (cs->kind != STATION_STATION)
+		snprintf(path, sizeof(path), "from %s", cs->owner);
+	else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 && cs->direct)
+		strlcpy(path, "direct", sizeof(path));
+	else
+		strlcpy(path, cs->path, sizeof(path));
+	printf("%-10s %-7s %-10s %9s %6u  %s\n", cs->call,
+	    (cs->kind >= 0 && cs->kind < 3) ? kinds[cs->kind] : "?",
+	    cs->port, fmt_age(cs->last, now), cs->count, path);
+}
+
+static void
+show_station_long(const struct ctl_station *cs, time_t now)
+{
+	int rf;
+
+	rf = strcmp(cs->port, APRSD_PORT_APRSIS) != 0;
+	if (cs->kind == STATION_OBJECT)
+		printf("Object %s, from %s\n", cs->call, cs->owner);
+	else if (cs->kind == STATION_ITEM)
+		printf("Item %s, from %s\n", cs->call, cs->owner);
+	else
+		printf("Station %s\n", cs->call);
+	printf("  Heard on %s, %u packet%s, last %s ago", cs->port,
+	    cs->count, cs->count == 1 ? "" : "s", fmt_age(cs->last, now));
+	printf(", first %s ago\n", fmt_age(cs->first, now));
+	printf("  Path: %s\n", cs->path[0] != '\0' ? cs->path : "(none)");
+	if (rf)
+		printf("  Heard %s\n", cs->direct ? "direct" :
+		    "via digipeater");
+	if (cs->kind == STATION_STATION && cs->rf_last != 0 && !rf)
+		printf("  Last heard on RF: %s, %s ago\n", cs->rf_port,
+		    fmt_age(cs->rf_last, now));
+	if (cs->kind == STATION_STATION && cs->rf_last != 0)
+		printf("  Digipeater hops on RF: %d\n", cs->rf_hops);
+	if (cs->is_last != 0)
+		printf("  Last heard via the Internet: %s ago\n",
+		    fmt_age(cs->is_last, now));
+	if (cs->has_pos) {
+		printf("  Position: %s", fmt_coord(cs->lat, 'N', 'S'));
+		printf(" %s, symbol %c%c", fmt_coord(cs->lon, 'E', 'W'),
+		    cs->symtable, cs->symcode);
+		if (cs->ambiguity > 0)
+			printf(", ambiguity %d", cs->ambiguity);
+		printf(", %s ago\n", fmt_age(cs->pos_time, now));
+		if (cs->has_cs) {
+			printf("  Course: ");
+			if (cs->course == 0)
+				printf("unknown");
+			else
+				printf("%d", cs->course);
+			printf(", speed %d.%d km/h\n", cs->speed / 10,
+			    cs->speed % 10);
+		}
+		if (cs->comment[0] != '\0') {
+			printf("  Comment: ");
+			show_text(cs->comment);
+			printf("\n");
+		}
+	}
+	if (cs->status_time != 0) {
+		printf("  Status: ");
+		show_text(cs->status);
+		printf(" (%s ago)\n", fmt_age(cs->status_time, now));
+	}
+}
+
+static void
+show_msg(const struct ctl_msg *cm, time_t now)
+{
+	const char *ack;
+
+	if (cm->msgno[0] == '\0')
+		ack = "-";
+	else if (cm->rejected)
+		ack = "rej";
+	else
+		ack = cm->acked ? "yes" : "no";
+	printf("%-9s %-10s %-10s %-10s %-5s %-3s ", fmt_age(cm->time, now),
+	    cm->port, cm->src, cm->addressee,
+	    cm->msgno[0] != '\0' ? cm->msgno : "-", ack);
+	show_text(cm->text);
+	printf("\n");
+}
+
+/* If set, add a flag to a list separated by commas. */
+static void
+add_flag(char *flags, size_t len, int set, const char *name)
+{
+	if (!set)
+		return;
+	if (flags[0] != '\0')
+		strlcat(flags, ",", len);
+	strlcat(flags, name, len);
+}
+
+static void
+show_port(const struct ctl_port *cp)
+{
+	char flags[32], net[16];
+
+	flags[0] = '\0';
+	add_flag(flags, sizeof(flags), cp->down, "down");
+	add_flag(flags, sizeof(flags), cp->digi, "digi");
+	add_flag(flags, sizeof(flags), cp->gate, "gate");
+	add_flag(flags, sizeof(flags), cp->msgs, "msgs");
+	add_flag(flags, sizeof(flags), cp->rxonly, "rx-only");
+	if (cp->rxonly)
+		strlcpy(net, "-", sizeof(net));
+	else if (cp->net_time % 3600 == 0)
+		snprintf(net, sizeof(net), "%dh", cp->net_time / 3600);
+	else if (cp->net_time % 60 == 0)
+		snprintf(net, sizeof(net), "%dm", cp->net_time / 60);
+	else
+		snprintf(net, sizeof(net), "%ds", cp->net_time);
+	printf("%-10s %-9s %-16s %-24s %-19s %7lu %7lu %5lu %8s  %s\n",
+	    cp->name, cp->rxonly ? "-" : cp->callsign, cp->type, cp->addr,
+	    flags[0] != '\0' ? flags : "-", cp->rx, cp->tx, cp->lost, net,
+	    cp->rxonly ? "-" : cp->path[0] != '\0' ? cp->path : "direct");
+}
+
+static void
+show_frame(struct imsg *imsg)
+{
+	struct ctl_frame cf;
+	struct ibuf ib;
+	char line[1024], tbuf[16], vline[UTIL_VIS_SIZE(sizeof(line))];
+	size_t len;
+
+	if (imsg_get_ibuf(imsg, &ib) == -1 ||
+	    ibuf_get(&ib, &cf, sizeof(cf)) == -1)
+		errx(1, "bad frame");
+	len = ibuf_size(&ib);
+	if (len > sizeof(line))
+		len = sizeof(line);
+	if (ibuf_get(&ib, line, len) == -1)
+		errx(1, "bad frame");
+	cf.port[sizeof(cf.port) - 1] = '\0';
+
+	/* Frames are as heard: escape anything that is not printable. */
+	util_vis(vline, line, len);
+	strftime(tbuf, sizeof(tbuf), "%H:%M:%S", localtime(&cf.time));
+	printf("%s %s: %s\n", tbuf, cf.port, vline);
+	fflush(stdout);
+}
+
+/*
+ * Print text that another station sent, which should be UTF-8. What is not,
+ * or cannot be shown in this locale, is shown as '?'. A character cut short
+ * at the end is left out.
+ */
+static void
+show_text(const char *s)
+{
+	mbstate_t mbs;
+	wchar_t wc;
+	size_t left, len;
+
+	memset(&mbs, 0, sizeof(mbs));
+	for (left = strlen(s); left > 0; left -= len, s += len) {
+		len = mbrtowc(&wc, s, left, &mbs);
+		if (len == (size_t)-2)
+			break;
+		if (len == (size_t)-1) {
+			memset(&mbs, 0, sizeof(mbs));
+			len = 1;
+			putchar('?');
+		} else if (wcwidth(wc) == -1)
+			putchar('?');
+		else
+			fwrite(s, 1, len, stdout);
+	}
+}
+
+/*
+ * The age of something that happened at t, as "hh:mm:ss", or "NdNNhNNm" from
+ * a day. It is in a static buffer, which the next call overwrites.
+ */
+static const char *
+fmt_age(time_t t, time_t now)
+{
+	static char buf[32];
+	long long day, hour, min, sec;
+
+	sec = (t > now) ? 0 : (long long)(now - t);
+	min = sec / 60;
+	hour = min / 60;
+	day = hour / 24;
+	sec %= 60;
+	min %= 60;
+	if (day > 0)
+		snprintf(buf, sizeof(buf), "%lldd%02lldh%02lldm", day,
+		    hour % 24, min);
+	else
+		snprintf(buf, sizeof(buf), "%02lld:%02lld:%02lld", hour, min,
+		    sec);
+	return buf;
+}
+
+static void
+show_beacon(const struct ctl_beacon *cb, time_t now)
+{
+	static const char *types[] = { "position", "status", "object",
+	    "item" };
+	char next[32], pos[48], text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
+
+	if (cb->type == BEACON_STATUS)
+		strlcpy(pos, "-", sizeof(pos));
+	else {
+		strlcpy(pos, fmt_coord(cb->lat, 'N', 'S'), sizeof(pos));
+		strlcat(pos, " ", sizeof(pos));
+		strlcat(pos, fmt_coord(cb->lon, 'E', 'W'), sizeof(pos));
+	}
+	/* The time until it is due, in the same form as an age. */
+	if (cb->next == 0)
+		strlcpy(next, "-", sizeof(next));
+	else
+		strlcpy(next, fmt_age(now, cb->next > now ? cb->next : now),
+		    sizeof(next));
+	printf("%-8s %-9s %-21s %c%c %9s %9s  %s\n",
+	    (cb->type >= 0 && cb->type < 4) ? types[cb->type] : "?",
+	    cb->name[0] != '\0' ? cb->name : "-", pos,
+	    cb->type == BEACON_STATUS ? ' ' : cb->symtable,
+	    cb->type == BEACON_STATUS ? '-' : cb->symcode,
+	    cb->last != 0 ? fmt_age(cb->last, now) : "never", next,
+	    cb->ports[0] != '\0' ? cb->ports : APRSD_PORT_APRSIS " only");
+	if (cb->text[0] != '\0' || cb->killed) {
+		util_vis(text, cb->text, strlen(cb->text));
+		printf("%-8s %s%s%s\n", "", cb->killed ? "(killed)" : "",
+		    cb->killed && text[0] != '\0' ? " " : "", text);
+	}
+}
+
+/*
+ * Microdegrees as decimal degrees with a hemisphere letter, in a static
+ * buffer, which the next call overwrites.
+ */
+static const char *
+fmt_coord(long udeg, char pos, char neg)
+{
+	static char buf[32];
+
+	snprintf(buf, sizeof(buf), "%ld.%06ld%c",
+	    (udeg < 0 ? -udeg : udeg) / 1000000,
+	    (udeg < 0 ? -udeg : udeg) % 1000000, udeg < 0 ? neg : pos);
+	return buf;
+}

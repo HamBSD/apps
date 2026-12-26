@@ -1,0 +1,204 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 24 2026 $
+.Dt KISS_DECODE 3
+.Os
+.Sh NAME
+.Nm kiss_decoder_new ,
+.Nm kiss_decoder_free ,
+.Nm kiss_decode ,
+.Nm kiss_decoder_frames ,
+.Nm kiss_decoder_errors ,
+.Nm kiss_encode ,
+.Nm KISS_PORT ,
+.Nm KISS_TYPE ,
+.Nm KISS_MKCMD
+.Nd exchange frames with a KISS TNC
+.Sh SYNOPSIS
+.In ham/kiss.h
+.Ft typedef void
+.Fn (*kiss_frame_cb) "void *arg" "uint8_t cmd" "const uint8_t *data" "size_t len"
+.Ft struct kiss_decoder *
+.Fn kiss_decoder_new void
+.Ft void
+.Fn kiss_decoder_free "struct kiss_decoder *decoder"
+.Ft void
+.Fn kiss_decode "struct kiss_decoder *decoder" "const uint8_t *in" "size_t inlen" "kiss_frame_cb cb" "void *arg"
+.Ft unsigned long
+.Fn kiss_decoder_frames "const struct kiss_decoder *decoder"
+.Ft unsigned long
+.Fn kiss_decoder_errors "const struct kiss_decoder *decoder"
+.Ft ssize_t
+.Fn kiss_encode "uint8_t cmd" "const uint8_t *data" "size_t len" "uint8_t *out" "size_t outlen"
+.Fn KISS_PORT cmd
+.Fn KISS_TYPE cmd
+.Fn KISS_MKCMD port type
+.Sh DESCRIPTION
+KISS is a protocol for exchanging frames with a terminal node controller
+(TNC) or a software modem over a stream, such as a serial line or a TCP
+connection.
+Each KISS frame is a command byte followed by data.
+These functions do no input or output of their own.
+.Pp
+Programs that use these functions must be linked with
+.Fl lham .
+.Pp
+.Fn kiss_decoder_new
+allocates a decoder.
+Each stream needs its own, as a decoder holds a frame until all of it has
+been read.
+.Fn kiss_decoder_free
+frees it.
+If
+.Fa decoder
+is
+.Dv NULL ,
+it does nothing.
+.Pp
+.Fn kiss_decode
+takes the next
+.Fa inlen
+bytes read from a stream, which can start and end anywhere in a frame.
+It calls
+.Fa cb
+for each frame completed, with
+.Fa arg ,
+the command byte in
+.Fa cmd ,
+and the
+.Fa len
+bytes that follow it in
+.Fa data .
+.Fa data
+can be used only until
+.Fa cb
+returns, and
+.Fa cb
+must not free the decoder.
+Anything before the start of the first frame is ignored, and so are empty
+frames.
+A frame with a bad escape sequence, or longer than
+.Dv KISS_MAX_FRAME
+bytes with its command byte, is dropped.
+.Pp
+.Fn kiss_decoder_frames
+returns how many frames have been passed to
+.Fa cb ,
+and
+.Fn kiss_decoder_errors
+how many were dropped.
+.Pp
+.Fn kiss_encode
+writes a KISS frame to
+.Fa out ,
+which is
+.Fa outlen
+bytes long, with the command byte
+.Fa cmd
+and the
+.Fa len
+bytes in
+.Fa data .
+.Dv KISS_MAX_ENCODED
+bytes are always enough.
+.Pp
+The command byte holds a type and the number of a port, from 0 to 15, for
+TNCs that have several.
+.Fn KISS_PORT
+and
+.Fn KISS_TYPE
+take them from the command byte
+.Fa cmd ,
+and
+.Fn KISS_MKCMD
+makes a command byte from them.
+The types are:
+.Pp
+.Bl -tag -width KISS_CMD_FULLDUPLEX -compact -offset indent
+.It Dv KISS_CMD_DATA
+A frame to send, or one that was received.
+.It Dv KISS_CMD_TXDELAY
+How long to wait between keying the transmitter and sending, in units of
+10 milliseconds.
+.It Dv KISS_CMD_PERSIST
+The persistence parameter.
+.It Dv KISS_CMD_SLOTTIME
+The slot time, in units of 10 milliseconds.
+.It Dv KISS_CMD_TXTAIL
+How long to keep transmitting after a frame, in units of 10 milliseconds.
+.It Dv KISS_CMD_FULLDUPLEX
+Full duplex if the data is not 0.
+.It Dv KISS_CMD_SETHW
+Settings specific to the TNC.
+.El
+.Pp
+.Dv KISS_CMD_RETURN
+is a whole command byte and not a type.
+It tells a TNC to leave KISS mode.
+.Sh RETURN VALUES
+.Fn kiss_decoder_new
+returns a decoder, or
+.Dv NULL
+with
+.Va errno
+set if there is not enough memory.
+.Pp
+.Fn kiss_encode
+returns the number of bytes written, or \-1 if the frame does not fit in
+.Fa out
+or is longer than
+.Dv KISS_MAX_FRAME
+bytes with its command byte.
+It does not set
+.Va errno .
+.Sh EXAMPLES
+Print the source of each AX.25 frame read from
+.Va fd :
+.Bd -literal -offset indent
+static void
+heard(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
+{
+	struct ax25_frame f;
+	char src[AX25_ADDRSTRLEN];
+
+	if (cmd == KISS_CMD_RETURN || KISS_TYPE(cmd) != KISS_CMD_DATA)
+		return;
+	if (ax25_parse(data, len, &f) == -1 ||
+	    ax25_ntop(&f.src, src, sizeof(src)) == NULL)
+		return;
+	printf("port %d: %s\en", KISS_PORT(cmd), src);
+}
+
+\&...
+	struct kiss_decoder *d;
+	uint8_t buf[1024];
+	ssize_t n;
+
+	if ((d = kiss_decoder_new()) == NULL)
+		err(1, NULL);
+	while ((n = read(fd, buf, sizeof(buf))) > 0)
+		kiss_decode(d, buf, n, heard, NULL);
+	kiss_decoder_free(d);
+.Ed
+.Sh SEE ALSO
+.Xr ax25_parse 3
+.Sh STANDARDS
+.Rs
+.%A Mike Chepponis
+.%A Phil Karn
+.%T The KISS TNC: A simple Host-to-TNC communications protocol
+.%D 1987
+.Re

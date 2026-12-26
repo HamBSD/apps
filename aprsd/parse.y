@@ -1,0 +1,2075 @@
+%{
+/*
+ * Copyright (c) 2019, 2026 Iain R. Learmonth <irl@hambsd.org>
+ * Copyright (c) 2002, 2003, 2004 Henning Brauer <henning@openbsd.org>
+ * Copyright (c) 2001 Markus Friedl.  All rights reserved.
+ * Copyright (c) 2001 Daniel Hartmeier.  All rights reserved.
+ * Copyright (c) 2001 Theo de Raadt.  All rights reserved.
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+/* The macros and the lexer are based on OpenBSD's usr.sbin/bgpd/parse.y. */
+
+#include <sys/types.h>
+#include <sys/queue.h>
+#include <sys/socket.h>
+#include <sys/stat.h>
+
+#include <netinet/in.h>
+
+#include <ctype.h>
+#include <err.h>
+#include <errno.h>
+#include <limits.h>
+#include <netdb.h>
+#include <stdarg.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#include <ham/ax25.h>
+
+#include "aprsd.h"
+#include "log.h"
+
+static struct file {
+	FILE		*stream;
+	const char	*name;
+	int		 lineno;
+	int		 errors;
+	char		*ungetbuf;	/* characters pushed back */
+	size_t		 ungetpos;
+	size_t		 ungetsize;
+	int		 eof_reached;
+} *file;
+
+static struct aprsd_conf	*conf;
+static const char		*file_name;
+
+TAILQ_HEAD(symhead, sym)	 symhead = TAILQ_HEAD_INITIALIZER(symhead);
+struct sym {
+	TAILQ_ENTRY(sym)	 entry;
+	int			 used;
+	char			*nam;
+	char			*val;
+};
+
+int		 yyerror(const char *, ...)
+		    __attribute__((__format__ (printf, 1, 2)));
+int		 yyparse(void);
+static int	 yylex(void);
+static int	 kw_cmp(const void *, const void *);
+static int	 lookup(char *);
+static int	 lgetc(int);
+static int	 igetc(void);
+static void	 lungetc(int);
+static int	 findeol(void);
+static int	 allowed_in_string(int);
+static int	 symset(const char *, const char *);
+static char	*symget(const char *);
+static int	 port_begin(const char *);
+static int	 port_opt(int, const char *);
+static int	 port_addr(enum port_type, const char *, long long);
+static int	 port_end(void);
+static int	 add_digi(enum digi_type, const char *, long long);
+static void	 finish_ports(void);
+static int	 finish_digis(void);
+static int	 filter_end(void);
+static int	 filter_name(const char *, const char *, char *);
+static int	 add_type(const char *);
+static int	 finish_filters(void);
+static int	 add_port(const char *);
+static long long parse_time(const char *);
+static int	 check_text(const char *, const char *, size_t);
+static int	 aprsis_opt(int, const char *);
+static int	 finish_aprsis(void);
+static void	 block_begin(int, const char *);
+static void	 block_copy(char *, const char *, size_t);
+static int	 block_text(int, const char *, const char *, char *, size_t);
+static int	 block_check(enum beacon_type);
+static int	 block_end(void);
+static int	 parse_path(const char *, struct ax25_addr *, int *);
+static int	 finish_beacons(void);
+static int	 finish_net_times(void);
+struct plist;
+static int	 resolve_ports(const struct plist *, int, int,
+		    const struct port_conf *, uint32_t *);
+struct pblock;
+static struct beacon_conf block_conf(const struct pblock *, enum beacon_type);
+static int	 add_beacon(struct pblock *, enum beacon_type, int *);
+static int	 aprsis_passcode(const struct ax25_addr *);
+
+/* The port block being parsed, and what it has given so far. */
+#define P_PROTOCOL	0x01
+#define P_ADDR		0x02
+#define P_KISSPORT	0x04
+#define P_BATCH		0x08
+#define P_GAP		0x10
+#define P_QUEUE		0x20
+#define P_NETTIME	0x40
+#define P_PATH		0x80
+#define P_CALLSIGN	0x100
+#define P_GATE		0x200
+#define P_GATEVIA	0x400		/* with a path of its own */
+#define P_RXONLY	0x800
+
+static struct port_conf	*curport;
+static int		 port_set;
+
+/* A list of port names, resolved once all ports are known. */
+#define PLIST_MAX	(APRSD_MAX_PORTS + 2)	/* and aprsis and engine */
+struct plist {
+	char			 names[PLIST_MAX][APRSD_PORT_NAME_MAX];
+	int			 n;
+};
+static struct plist	 plist;		/* the last one parsed */
+
+/*
+ * The digipeat lines of all ports. rule.from is worked out once all ports
+ * are known.
+ */
+struct pdigi {
+	TAILQ_ENTRY(pdigi)	 entry;
+	struct port_conf	*port;
+	struct digi_rule	 rule;
+	struct plist		 from;		/* empty for the port itself */
+	int			 lineno;
+};
+static TAILQ_HEAD(, pdigi)	 pdigis = TAILQ_HEAD_INITIALIZER(pdigis);
+
+/* The rules of the filter block, whose ports are also worked out later. */
+struct pfilter {
+	struct plist		 from;		/* empty for any */
+	struct plist		 to;
+	struct filter_rule	 rule;
+};
+static struct pfilter	 pfilters[FILTER_MAX];
+static int		 npfilters;
+static struct pfilter	 pf;			/* being parsed */
+
+/* What a list of ports may name, for resolve_ports(). */
+#define PL_ANY		0x00
+#define PL_TX		0x01		/* only ports we can send on */
+#define PL_APRSIS	0x02		/* also aprsis */
+#define PL_ENGINE	0x04		/* also engine */
+
+/* "gate from", which may be given for some ports at a time. */
+static struct pgate {
+	struct plist		 ports;
+	int			 delay;		/* seconds */
+	int			 lineno;
+} gates[APRSD_MAX_PORTS];
+static int		 ngates;
+static int		 passcode_please;
+
+/* What the aprsis block has given so far. */
+#define I_SERVER	0x01
+#define I_PASSCODE	0x02
+#define I_FILTER	0x04
+#define I_NETTIME	0x08
+static int		 aprsis_opts;
+
+/*
+ * Beacon blocks as parsed: port names are resolved, and the ports of the
+ * top-level transmit line applied, once the whole file is read.
+ */
+#define BLK_TRANSMIT	0		/* the top-level transmit line */
+#define BLK_BEACON	1
+#define BLK_OBJECT	2
+#define BLK_ITEM	3
+
+#define B_POSITION	0x01
+#define B_COMMENT	0x02
+#define B_STATUS	0x04
+#define B_ON		0x08
+
+struct pblock {
+	TAILQ_ENTRY(pblock)	 entry;
+	int			 kind;		/* BLK_* */
+	struct beacon_conf	 bc;		/* position, comment, ports */
+	char			 status[APRS_STATUS_MAX + 1];
+	int			 set;		/* B_* given */
+	int			 lineno;
+	struct plist		 ports;		/* empty with B_ON: "on none" */
+};
+static TAILQ_HEAD(, pblock)	 pblocks = TAILQ_HEAD_INITIALIZER(pblocks);
+static struct pblock		*pb;
+
+/* The path of the last "via". */
+static struct ax25_addr	 via_path[AX25_MAX_DIGIS];
+static int		 via_npath;
+
+typedef struct {
+	union {
+		long long	 number;
+		char		*string;
+	} v;
+	int lineno;
+} YYSTYPE;
+
+%}
+
+%token	MYCALL PORT KISSTCP LISTEN PROTOCOL CONNECT KISSPORT RECEIVEONLY
+%token	CALLSIGN BATCH GAP QUEUE NETTIME
+%token	DIGIPEAT ALIAS WIDE MAXHOPS PREEMPT
+%token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
+%token	APRSIS SERVER PASSCODE FILTER GATE FROM
+%token	TRANSMIT ON VIA NONE
+%token	BEACON OBJECT ITEM POSITION SYMBOL COMMENT STATUS
+%token	ERROR
+%token	<v.string>	STRING
+%token	<v.number>	NUMBER
+%type	<v.string>	string optaddr
+%type	<v.number>	optdelay optisport optmaxhops optpreempt
+%type	<v.number>	time nettime heard
+
+%%
+
+grammar		: /* empty */
+		| grammar '\n'
+		| grammar main '\n'
+		| grammar varset '\n'
+		| grammar error '\n'		{ file->errors++; }
+		;
+
+string		: string STRING {
+			if (asprintf(&$$, "%s %s", $1, $2) == -1)
+				fatal("string: asprintf");
+			free($1);
+			free($2);
+		}
+		| STRING
+		;
+
+varset		: STRING '=' string {
+			char *s;
+
+			for (s = $1; *s != '\0'; s++)
+				if (!isalnum((unsigned char)*s) && *s != '_') {
+					yyerror("macro name cannot contain "
+					    "non-alphanumerics");
+					free($1);
+					free($3);
+					YYERROR;
+				}
+			if (symset($1, $3) == -1)
+				fatal("cannot store variable");
+			free($1);
+			free($3);
+		}
+		;
+
+main		: MYCALL STRING {
+			if (conf->mycall_set) {
+				yyerror("mycall already set");
+				free($2);
+				YYERROR;
+			}
+			if (!ax25_aton($2, &conf->mycall)) {
+				yyerror("invalid callsign: %s", $2);
+				free($2);
+				YYERROR;
+			}
+			conf->mycall_set = 1;
+			free($2);
+		}
+		| PORT STRING {
+			int r;
+
+			r = port_begin($2);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		} '{' optnl portopts_l '}' {
+			if (port_end() == -1)
+				YYERROR;
+		}
+		| APRSIS {
+			if (conf->aprsis_set) {
+				yyerror("aprsis block already defined");
+				YYERROR;
+			}
+			conf->aprsis_set = 1;
+			strlcpy(conf->aprsis.server, APRSIS_SERVER,
+			    sizeof(conf->aprsis.server));
+			strlcpy(conf->aprsis.port, APRSIS_PORT,
+			    sizeof(conf->aprsis.port));
+			conf->aprsis.passcode = -1;
+			conf->aprsis.net_time = NET_TIME_DEFAULT;
+		} '{' optnl aprsisopts_l '}'
+		| FILTER '{' optnl filterrules_l '}'
+		| TRANSMIT {
+			block_begin(BLK_TRANSMIT, NULL);
+		} transmiton {
+			if (block_end() == -1)
+				YYERROR;
+		}
+		| BEACON {
+			block_begin(BLK_BEACON, NULL);
+		} '{' optnl blockopts_l '}' {
+			if (block_end() == -1)
+				YYERROR;
+		}
+		| OBJECT STRING {
+			block_begin(BLK_OBJECT, $2);
+			free($2);
+		} '{' optnl blockopts_l '}' {
+			if (block_end() == -1)
+				YYERROR;
+		}
+		| ITEM STRING {
+			block_begin(BLK_ITEM, $2);
+			free($2);
+		} '{' optnl blockopts_l '}' {
+			if (block_end() == -1)
+				YYERROR;
+		}
+		;
+
+portopts_l	: portopts_l portopt nl
+		| portopt optnl
+		;
+
+portopt		: PROTOCOL KISSTCP {
+			if (port_opt(P_PROTOCOL, "protocol") == -1)
+				YYERROR;
+		}
+		| CONNECT optaddr NUMBER {
+			int r;
+
+			r = port_addr(PORT_KISS_TCP_CONNECT, $2, $3);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| LISTEN optaddr NUMBER {
+			int r;
+
+			r = port_addr(PORT_KISS_TCP_LISTEN, $2, $3);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| CALLSIGN STRING {
+			if (port_opt(P_CALLSIGN, "callsign") == -1) {
+				free($2);
+				YYERROR;
+			}
+			if (!ax25_aton($2, &curport->callsign)) {
+				yyerror("invalid callsign: %s", $2);
+				free($2);
+				YYERROR;
+			}
+			free($2);
+		}
+		| KISSPORT NUMBER {
+			if (port_opt(P_KISSPORT, "kiss-port") == -1)
+				YYERROR;
+			if ($2 < 0 || $2 > KISSTCP_PORT_MAX) {
+				yyerror("kiss-port must be from 0 to %d",
+				    KISSTCP_PORT_MAX);
+				YYERROR;
+			}
+			curport->kiss_port = $2;
+		}
+		| RECEIVEONLY {
+			if (port_opt(P_RXONLY, "receive-only") == -1)
+				YYERROR;
+			curport->rxonly = 1;
+		}
+		| BATCH NUMBER {
+			if (port_opt(P_BATCH, "batch") == -1)
+				YYERROR;
+			if ($2 < 1 || $2 > PORT_BATCH_MAX) {
+				yyerror("batch must be from 1 to %d",
+				    PORT_BATCH_MAX);
+				YYERROR;
+			}
+			curport->batch = $2;
+		}
+		| GAP time {
+			if (port_opt(P_GAP, "gap") == -1)
+				YYERROR;
+			if ($2 > PORT_GAP_MAX) {
+				yyerror("gap must be from 0 to %dm",
+				    PORT_GAP_MAX / 60);
+				YYERROR;
+			}
+			curport->gap = $2;
+		}
+		| QUEUE NUMBER {
+			if (port_opt(P_QUEUE, "queue") == -1)
+				YYERROR;
+			if ($2 < 0 || $2 > PORT_QUEUE_MAX) {
+				yyerror("queue must be from 0 to %d",
+				    PORT_QUEUE_MAX);
+				YYERROR;
+			}
+			curport->queue = $2;
+		}
+		| NETTIME nettime {
+			if (port_opt(P_NETTIME, "net-time") == -1)
+				YYERROR;
+			curport->net_time = $2;
+		}
+		| TRANSMIT via {
+			if (port_opt(P_PATH, "transmit via") == -1)
+				YYERROR;
+			memcpy(curport->path, via_path, sizeof(curport->path));
+			curport->npath = via_npath;
+		}
+		| GATE FROM APRSIS optgatevia {
+			if (port_opt(P_GATE, "gate from aprsis") == -1)
+				YYERROR;
+			curport->gate_is_to_rf = 1;
+		}
+		| DIGIPEAT optfrom optpreempt {
+			if ($3) {
+				yyerror("preempt is only for an alias: a port "
+				    "always answers its own callsign");
+				YYERROR;
+			}
+			if (add_digi(DIGI_OWN, NULL, 0) == -1)
+				YYERROR;
+		}
+		| DIGIPEAT ALIAS STRING optfrom optpreempt {
+			int r;
+
+			r = add_digi(DIGI_ALIAS, $3, $5);
+			free($3);
+			if (r == -1)
+				YYERROR;
+		}
+		| DIGIPEAT WIDE optmaxhops optfrom optpreempt {
+			if ($5) {
+				yyerror("preempt is only for an alias: "
+				    "a wide hop is for whoever is next");
+				YYERROR;
+			}
+			if (add_digi(DIGI_WIDE, NULL, $3) == -1)
+				YYERROR;
+		}
+		;
+
+optfrom		: /* empty */		{ plist.n = 0; }
+		| FROM portlist
+		;
+
+optpreempt	: /* empty */		{ $$ = 0; }
+		| PREEMPT		{ $$ = 1; }
+		;
+
+optmaxhops	: /* empty */		{ $$ = 1; }
+		| MAXHOPS NUMBER {
+			if ($2 < 1 || $2 > APRS_WIDE_MAX) {
+				yyerror("max-hops must be from 1 to %d",
+				    APRS_WIDE_MAX);
+				YYERROR;
+			}
+			$$ = $2;
+		}
+		;
+
+optgatevia	: /* empty */
+		| via {
+			memcpy(curport->gate_path, via_path,
+			    sizeof(curport->gate_path));
+			curport->gate_npath = via_npath;
+			port_set |= P_GATEVIA;
+		}
+		;
+
+nettime		: time {
+			if ($1 < NET_TIME_MIN || $1 > NET_TIME_MAX) {
+				yyerror("net-time must be from %dm to %dh",
+				    NET_TIME_MIN / 60, NET_TIME_MAX / 3600);
+				YYERROR;
+			}
+			$$ = $1;
+		}
+		;
+
+via		: VIA NONE {
+			via_npath = 0;
+		}
+		| VIA STRING {
+			int r;
+
+			r = parse_path($2, via_path, &via_npath);
+			if (r == -1)
+				yyerror("invalid path: %s", $2);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		;
+
+time		: NUMBER {
+			if ($1 < 0 || $1 > 86400) {
+				yyerror("invalid time: %lld", $1);
+				YYERROR;
+			}
+			$$ = $1;
+		}
+		| STRING {
+			$$ = parse_time($1);
+			if ($$ == -1)
+				yyerror("invalid time: %s", $1);
+			free($1);
+			if ($$ == -1)
+				YYERROR;
+		}
+		;
+
+filterrules_l	: filterrules_l filterrule nl
+		| filterrule optnl
+		;
+
+filterrule	: BLOCK {
+			memset(&pf, 0, sizeof(pf));
+			pf.rule.lineno = yylval.lineno;
+		} filtermatches {
+			if (filter_end() == -1)
+				YYERROR;
+		}
+		;
+
+filtermatches	: /* empty */
+		| filtermatches filtermatch
+		;
+
+filtermatch	: FROM portlist {
+			if (pf.from.n > 0) {
+				yyerror("from given twice");
+				YYERROR;
+			}
+			pf.from = plist;
+		}
+		| TO portlist {
+			if (pf.to.n > 0) {
+				yyerror("to given twice");
+				YYERROR;
+			}
+			pf.to = plist;
+		}
+		| TYPE type
+		| TYPE '{' types_l '}'
+		| SOURCE STRING {
+			int r;
+
+			r = filter_name("source", $2, pf.rule.source);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| PATH STRING {
+			int r;
+
+			r = filter_name("path", $2, pf.rule.path);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| DISTANCE OVER STRING {
+			const char *errstr = "no km";
+			size_t len;
+
+			if (pf.rule.over_km != 0) {
+				yyerror("distance given twice");
+				free($3);
+				YYERROR;
+			}
+			len = strlen($3);
+			if (len > 2 && strcmp($3 + len - 2, "km") == 0) {
+				$3[len - 2] = '\0';
+				pf.rule.over_km = strtonum($3, 1,
+				    FILTER_KM_MAX, &errstr);
+			}
+			free($3);
+			if (errstr != NULL) {
+				yyerror("distance must be from 1km to %dkm",
+				    FILTER_KM_MAX);
+				YYERROR;
+			}
+		}
+		| heard {
+			if (pf.rule.heard != HEARD_NOT) {
+				yyerror("direct or digipeated given twice");
+				YYERROR;
+			}
+			pf.rule.heard = $1;
+		}
+		;
+
+heard		: DIRECT		{ $$ = HEARD_DIRECT; }
+		| DIGIPEATED		{ $$ = HEARD_DIGIPEATED; }
+		;
+
+types_l		: type
+		| types_l optcomma type
+		;
+
+type		: STRING {
+			int r;
+
+			r = add_type($1);
+			free($1);
+			if (r == -1)
+				YYERROR;
+		}
+		| POSITION		{ pf.rule.types |= FILTER_POSITION; }
+		| OBJECT		{ pf.rule.types |= FILTER_OBJECT; }
+		| ITEM			{ pf.rule.types |= FILTER_ITEM; }
+		| STATUS		{ pf.rule.types |= FILTER_STATUS; }
+		;
+
+blockopts_l	: blockopts_l blockopt nl
+		| blockopt optnl
+		;
+
+blockopt	: POSITION STRING STRING SYMBOL STRING {
+			int r = 0;
+
+			if (aprs_parse_coord($2, 1, &pb->bc.lat) == -1) {
+				yyerror("invalid latitude: %s", $2);
+				r = -1;
+			} else if (aprs_parse_coord($3, 0, &pb->bc.lon) == -1) {
+				yyerror("invalid longitude: %s", $3);
+				r = -1;
+			} else if (aprs_parse_symbol($5, &pb->bc.symtable,
+			    &pb->bc.symcode) == -1) {
+				yyerror("invalid symbol: %s", $5);
+				r = -1;
+			}
+			free($2);
+			free($3);
+			free($5);
+			if (r == -1)
+				YYERROR;
+			if (pb->set & B_POSITION) {
+				yyerror("position given twice");
+				YYERROR;
+			}
+			pb->set |= B_POSITION;
+		}
+		| COMMENT STRING {
+			int r;
+
+			r = block_text(B_COMMENT, "comment", $2, pb->bc.text,
+			    sizeof(pb->bc.text));
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| STATUS STRING {
+			int r;
+
+			r = block_text(B_STATUS, "status", $2, pb->status,
+			    sizeof(pb->status));
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| TRANSMIT transmiton
+		;
+
+transmiton	: ON {
+			if (pb->set & B_ON) {
+				yyerror("transmit on given twice");
+				YYERROR;
+			}
+			pb->set |= B_ON;
+		} transmitports
+		;
+
+transmitports	: NONE
+		| portlist		{ pb->ports = plist; }
+		;
+
+aprsisopts_l	: aprsisopts_l aprsisopt nl
+		| aprsisopt optnl
+		;
+
+aprsisopt	: SERVER STRING optisport {
+			if (aprsis_opt(I_SERVER, "server") == -1) {
+				free($2);
+				YYERROR;
+			}
+			if (check_text("server", $2,
+			    sizeof(conf->aprsis.server)) == -1 ||
+			    strchr($2, ' ') != NULL) {
+				if (strchr($2, ' ') != NULL)
+					yyerror("invalid server: %s", $2);
+				free($2);
+				YYERROR;
+			}
+			strlcpy(conf->aprsis.server, $2,
+			    sizeof(conf->aprsis.server));
+			free($2);
+			if ($3 != 0)
+				snprintf(conf->aprsis.port,
+				    sizeof(conf->aprsis.port), "%lld", $3);
+		}
+		| PASSCODE NUMBER {
+			if (aprsis_opt(I_PASSCODE, "passcode") == -1)
+				YYERROR;
+			if ($2 < 0 || $2 > 32767) {
+				yyerror("invalid passcode");
+				YYERROR;
+			}
+			conf->aprsis.passcode = $2;
+		}
+		| PASSCODE STRING {
+			/* Undocumented. */
+			if (aprsis_opt(I_PASSCODE, "passcode") == -1) {
+				free($2);
+				YYERROR;
+			}
+			if (strcmp($2, "please") != 0) {
+				yyerror("invalid passcode");
+				free($2);
+				YYERROR;
+			}
+			free($2);
+			passcode_please = 1;
+		}
+		| FILTER STRING {
+			if (aprsis_opt(I_FILTER, "filter") == -1 ||
+			    check_text("filter", $2,
+			    sizeof(conf->aprsis.filter)) == -1) {
+				free($2);
+				YYERROR;
+			}
+			strlcpy(conf->aprsis.filter, $2,
+			    sizeof(conf->aprsis.filter));
+			free($2);
+		}
+		| NETTIME nettime {
+			if (aprsis_opt(I_NETTIME, "net-time") == -1)
+				YYERROR;
+			conf->aprsis.net_time = $2;
+		}
+		| GATE FROM portlist optdelay {
+			if (ngates == APRSD_MAX_PORTS) {
+				yyerror("too many gate from lines");
+				YYERROR;
+			}
+			gates[ngates].ports = plist;
+			gates[ngates].delay = $4;
+			gates[ngates++].lineno = yylval.lineno;
+		}
+		;
+
+optdelay	: /* empty */		{ $$ = 0; }
+		| DELAY time {
+			if ($2 < 1 || $2 > GATE_DELAY_MAX) {
+				yyerror("delay must be from 1s to %ds",
+				    GATE_DELAY_MAX);
+				YYERROR;
+			}
+			$$ = $2;
+		}
+		;
+
+optisport	: /* empty */		{ $$ = 0; }
+		| PORT NUMBER {
+			if ($2 < 1 || $2 > 65535) {
+				yyerror("invalid TCP port %lld", $2);
+				YYERROR;
+			}
+			$$ = $2;
+		}
+		;
+
+portlist	: { plist.n = 0; } portnames
+		;
+
+portnames	: portname
+		| '{' portnames_l '}'
+		;
+
+portnames_l	: portname
+		| portnames_l optcomma portname
+		;
+
+optcomma	: ','
+		| /* empty */
+		;
+
+portname	: STRING {
+			int r;
+
+			r = add_port($1);
+			free($1);
+			if (r == -1)
+				YYERROR;
+		}
+		| APRSIS {
+			if (add_port("aprsis") == -1)
+				YYERROR;
+		}
+		;
+
+optnl		: '\n' optnl
+		| /* empty */
+		;
+
+nl		: '\n' optnl
+		;
+
+optaddr		: /* empty */		{ $$ = NULL; }
+		| STRING		{ $$ = $1; }
+		;
+
+%%
+
+struct keywords {
+	const char	*k_name;
+	int		 k_val;
+};
+
+int
+yyerror(const char *fmt, ...)
+{
+	va_list		 ap;
+	char		*msg;
+
+	file->errors++;
+	va_start(ap, fmt);
+	if (vasprintf(&msg, fmt, ap) == -1)
+		fatalx("yyerror vasprintf");
+	va_end(ap);
+	log_warnx("%s:%d: %s", file->name, yylval.lineno, msg);
+	free(msg);
+	return 0;
+}
+
+static int
+kw_cmp(const void *k, const void *e)
+{
+	return strcmp(k, ((const struct keywords *)e)->k_name);
+}
+
+static int
+lookup(char *s)
+{
+	/* this has to be sorted always */
+	static const struct keywords keywords[] = {
+		{ "alias",		ALIAS },
+		{ "aprsis",		APRSIS },
+		{ "batch",		BATCH },
+		{ "beacon",		BEACON },
+		{ "block",		BLOCK },
+		{ "callsign",		CALLSIGN },
+		{ "comment",		COMMENT },
+		{ "connect",		CONNECT },
+		{ "delay",		DELAY },
+		{ "digipeat",		DIGIPEAT },
+		{ "digipeated",		DIGIPEATED },
+		{ "direct",		DIRECT },
+		{ "distance",		DISTANCE },
+		{ "filter",		FILTER },
+		{ "from",		FROM },
+		{ "gap",		GAP },
+		{ "gate",		GATE },
+		{ "item",		ITEM },
+		{ "kiss-port",		KISSPORT },
+		{ "kiss-tcp",		KISSTCP },
+		{ "listen",		LISTEN },
+		{ "max-hops",		MAXHOPS },
+		{ "mycall",		MYCALL },
+		{ "net-time",		NETTIME },
+		{ "none",		NONE },
+		{ "object",		OBJECT },
+		{ "on",			ON },
+		{ "over",		OVER },
+		{ "passcode",		PASSCODE },
+		{ "path",		PATH },
+		{ "port",		PORT },
+		{ "position",		POSITION },
+		{ "preempt",		PREEMPT },
+		{ "protocol",		PROTOCOL },
+		{ "queue",		QUEUE },
+		{ "receive-only",	RECEIVEONLY },
+		{ "server",		SERVER },
+		{ "source",		SOURCE },
+		{ "status",		STATUS },
+		{ "symbol",		SYMBOL },
+		{ "to",			TO },
+		{ "transmit",		TRANSMIT },
+		{ "type",		TYPE },
+		{ "via",		VIA },
+		{ "wide",		WIDE },
+	};
+	const struct keywords *p;
+
+	p = bsearch(s, keywords, sizeof(keywords) / sizeof(keywords[0]),
+	    sizeof(keywords[0]), kw_cmp);
+	return (p != NULL) ? p->k_val : STRING;
+}
+
+/* These mark the start and end of a macro's text among the pushed back. */
+#define START_EXPAND	1
+#define DONE_EXPAND	2
+
+static int	 expanding;
+
+/* Read a character, from what was pushed back first. */
+static int
+igetc(void)
+{
+	int c;
+
+	for (;;) {
+		if (file->ungetpos > 0)
+			c = (unsigned char)file->ungetbuf[--file->ungetpos];
+		else
+			c = getc(file->stream);
+
+		if (c == START_EXPAND)
+			expanding = 1;
+		else if (c == DONE_EXPAND)
+			expanding = 0;
+		else
+			break;
+	}
+	return c;
+}
+
+static int
+lgetc(int quotec)
+{
+	int c, next;
+
+	if (quotec) {
+		if ((c = igetc()) == EOF) {
+			yyerror("reached end of file while parsing "
+			    "quoted string");
+			return EOF;
+		}
+		return c;
+	}
+
+	if ((c = igetc()) == '\\') {
+		next = igetc();
+		if (next != '\n') {
+			lungetc(next);
+			return c;
+		}
+		yylval.lineno = file->lineno;
+		file->lineno++;
+		/* A line continuation is a space. */
+		return ' ';
+	}
+	if (c == EOF && !file->eof_reached) {
+		/* The last line may lack a newline, so supply one. */
+		file->eof_reached = 1;
+		return '\n';
+	}
+	return c;
+}
+
+static void
+lungetc(int c)
+{
+	char *p;
+
+	if (c == EOF)
+		return;
+	if (file->ungetpos >= file->ungetsize) {
+		p = reallocarray(file->ungetbuf, file->ungetsize, 2);
+		if (p == NULL)
+			fatal("lungetc");
+		file->ungetbuf = p;
+		file->ungetsize *= 2;
+	}
+	file->ungetbuf[file->ungetpos++] = c;
+}
+
+static int
+findeol(void)
+{
+	int c;
+
+	for (;;) {
+		c = lgetc(0);
+		if (c == '\n') {
+			file->lineno++;
+			break;
+		}
+		if (c == EOF)
+			break;
+	}
+	return ERROR;
+}
+
+static int
+allowed_in_string(int x)
+{
+	if (isalnum(x))
+		return 1;
+	switch (x) {
+	case '-':
+	case '.':
+	case ':':
+	case '_':
+	case '/':
+		return 1;
+	}
+	return 0;
+}
+
+static int
+yylex(void)
+{
+	char buf[8096], *p, *val;
+	int quotec, next, c;
+	int token;
+
+top:
+	p = buf;
+	while ((c = lgetc(0)) == ' ' || c == '\t')
+		;
+
+	yylval.lineno = file->lineno;
+	if (c == '#')
+		while ((c = lgetc(0)) != '\n' && c != EOF)
+			;
+	if (c == '$' && !expanding) {
+		for (;;) {
+			if ((c = lgetc(0)) == EOF)
+				return 0;
+			if (p + 1 >= buf + sizeof(buf) - 1) {
+				yyerror("string too long");
+				return findeol();
+			}
+			if (isalnum(c) || c == '_') {
+				*p++ = c;
+				continue;
+			}
+			*p = '\0';
+			lungetc(c);
+			break;
+		}
+		val = symget(buf);
+		if (val == NULL) {
+			yyerror("macro '%s' not defined", buf);
+			return findeol();
+		}
+		p = val + strlen(val) - 1;
+		lungetc(DONE_EXPAND);
+		while (p >= val) {
+			lungetc((unsigned char)*p);
+			p--;
+		}
+		lungetc(START_EXPAND);
+		goto top;
+	}
+
+	switch (c) {
+	case '\'':
+	case '"':
+		quotec = c;
+		for (;;) {
+			if ((c = lgetc(quotec)) == EOF)
+				return 0;
+			if (c == '\n') {
+				file->lineno++;
+				continue;
+			} else if (c == '\\') {
+				if ((next = lgetc(quotec)) == EOF)
+					return 0;
+				if (next == quotec || next == ' ' ||
+				    next == '\t')
+					c = next;
+				else if (next == '\n') {
+					file->lineno++;
+					continue;
+				} else
+					lungetc(next);
+			} else if (c == quotec) {
+				*p = '\0';
+				break;
+			} else if (c == '\0') {
+				yyerror("syntax error");
+				return findeol();
+			}
+			if (p + 1 >= buf + sizeof(buf) - 1) {
+				yyerror("string too long");
+				return findeol();
+			}
+			*p++ = c;
+		}
+		yylval.v.string = strdup(buf);
+		if (yylval.v.string == NULL)
+			fatal("yylex: strdup");
+		return STRING;
+	}
+
+#define allowed_to_end_number(x) \
+	(isspace(x) || x == ')' || x == ',' || x == '/' || x == '}' || x == '=')
+
+	if (c == '-' || isdigit(c)) {
+		do {
+			*p++ = c;
+			if ((size_t)(p - buf) >= sizeof(buf)) {
+				yyerror("string too long");
+				return findeol();
+			}
+		} while ((c = lgetc(0)) != EOF && isdigit(c));
+		lungetc(c);
+		if (p == buf + 1 && buf[0] == '-')
+			goto nodigits;
+		if (c == EOF || allowed_to_end_number(c)) {
+			const char *errstr = NULL;
+
+			*p = '\0';
+			yylval.v.number = strtonum(buf, LLONG_MIN,
+			    LLONG_MAX, &errstr);
+			if (errstr) {
+				yyerror("\"%s\" invalid number: %s",
+				    buf, errstr);
+				return findeol();
+			}
+			return NUMBER;
+		} else {
+nodigits:
+			while (p > buf + 1)
+				lungetc((unsigned char)*--p);
+			c = (unsigned char)*--p;
+			if (c == '-')
+				return c;
+		}
+	}
+
+	if (allowed_in_string(c)) {
+		do {
+			*p++ = c;
+			if ((size_t)(p - buf) >= sizeof(buf)) {
+				yyerror("string too long");
+				return findeol();
+			}
+		} while ((c = lgetc(0)) != EOF && (allowed_in_string(c)));
+		lungetc(c);
+		*p = '\0';
+		if ((token = lookup(buf)) == STRING)
+			if ((yylval.v.string = strdup(buf)) == NULL)
+				fatal("yylex: strdup");
+		return token;
+	}
+	if (c == '\n') {
+		yylval.lineno = file->lineno;
+		file->lineno++;
+	}
+	if (c == EOF)
+		return 0;
+	return c;
+}
+
+static int
+port_begin(const char *name)
+{
+	struct port_conf *pc;
+
+	if (*name == '\0' || strlen(name) >= APRSD_PORT_NAME_MAX) {
+		yyerror("port names are 1 to %d characters",
+		    APRSD_PORT_NAME_MAX - 1);
+		return -1;
+	}
+	if (strcmp(name, "self") == 0 || strcmp(name, "engine") == 0 ||
+	    strcmp(name, "aprsis") == 0) {
+		yyerror("a port cannot be named %s", name);
+		return -1;
+	}
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		if (strcmp(pc->name, name) == 0) {
+			yyerror("port %s defined twice", name);
+			return -1;
+		}
+	if (conf->nports == APRSD_MAX_PORTS) {
+		yyerror("too many ports (at most %d)", APRSD_MAX_PORTS);
+		return -1;
+	}
+
+	if ((pc = calloc(1, sizeof(*pc))) == NULL)
+		fatal("port_begin");
+	strlcpy(pc->name, name, sizeof(pc->name));
+	pc->id = conf->nports++;
+	pc->batch = PORT_BATCH_DEFAULT;
+	pc->gap = PORT_GAP_DEFAULT;
+	pc->queue = PORT_QUEUE_DEFAULT;
+	TAILQ_INSERT_TAIL(&conf->ports, pc, entry);
+	curport = pc;
+	port_set = 0;
+	return 0;
+}
+
+/* Note an option of the port block, which may be given only once. */
+static int
+port_opt(int opt, const char *what)
+{
+	if (port_set & opt) {
+		yyerror("port %s: %s given twice", curport->name, what);
+		return -1;
+	}
+	port_set |= opt;
+	return 0;
+}
+
+static int
+port_addr(enum port_type type, const char *addr, long long portnum)
+{
+	struct addrinfo hints, *res;
+	char serv[16];
+	int error;
+
+	if (port_opt(P_ADDR, "connect or listen") == -1)
+		return -1;
+	if (portnum < 1 || portnum > 65535) {
+		yyerror("invalid TCP port %lld", portnum);
+		return -1;
+	}
+
+	memset(&hints, 0, sizeof(hints));
+	hints.ai_family = AF_UNSPEC;
+	hints.ai_socktype = SOCK_STREAM;
+	hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
+	if (type == PORT_KISS_TCP_LISTEN)
+		hints.ai_flags |= AI_PASSIVE;
+	snprintf(serv, sizeof(serv), "%lld", portnum);
+	if (addr == NULL)
+		addr = "127.0.0.1";
+	if ((error = getaddrinfo(addr, serv, &hints, &res)) != 0) {
+		yyerror("invalid %s address %s: %s",
+		    type == PORT_KISS_TCP_LISTEN ? "listen" : "connect",
+		    addr, gai_strerror(error));
+		return -1;
+	}
+	curport->type = type;
+	memcpy(&curport->ss, res->ai_addr, res->ai_addrlen);
+	freeaddrinfo(res);
+	return 0;
+}
+
+/* Add a digipeat line to the port, with the last list of ports parsed. */
+static int
+add_digi(enum digi_type type, const char *alias, long long val)
+{
+	struct pdigi *d;
+	struct digi_rule rule;
+	int left, n;
+
+	memset(&rule, 0, sizeof(rule));
+	rule.type = type;
+	if (type == DIGI_WIDE)
+		rule.max_hops = val;
+	if (type == DIGI_ALIAS) {
+		rule.preempt = val;
+		if (!ax25_aton(alias, &rule.alias)) {
+			yyerror("invalid alias: %s", alias);
+			return -1;
+		}
+		if (digi_is_wide(&rule.alias, &n, &left)) {
+			yyerror("%s is not an alias: use \"digipeat wide\"",
+			    alias);
+			return -1;
+		}
+	}
+	if (curport->ndigi == DIGI_RULES_MAX) {
+		yyerror("port %s: too many digipeat lines (at most %d)",
+		    curport->name, DIGI_RULES_MAX);
+		return -1;
+	}
+	curport->ndigi++;
+	if ((d = calloc(1, sizeof(*d))) == NULL)
+		fatal("add_digi");
+	d->port = curport;
+	d->rule = rule;
+	d->from = plist;
+	d->lineno = yylval.lineno;
+	TAILQ_INSERT_TAIL(&pdigis, d, entry);
+	return 0;
+}
+
+/* Checks on a whole port block. */
+static int
+port_end(void)
+{
+	const char *what = NULL;
+
+	if (!(port_set & P_PROTOCOL)) {
+		yyerror("port %s needs a protocol", curport->name);
+		return -1;
+	}
+	if (!(port_set & P_ADDR)) {
+		yyerror("port %s needs connect or listen", curport->name);
+		return -1;
+	}
+	if ((port_set & P_KISSPORT) &&
+	    curport->type != PORT_KISS_TCP_CONNECT) {
+		yyerror("port %s: kiss-port is only for connect",
+		    curport->name);
+		return -1;
+	}
+	if (curport->rxonly) {
+		if (port_set & P_BATCH)
+			what = "batch";
+		else if (port_set & P_GAP)
+			what = "gap";
+		else if (port_set & P_QUEUE)
+			what = "queue";
+		else if (port_set & P_NETTIME)
+			what = "net-time";
+		else if (port_set & P_PATH)
+			what = "transmit via";
+		else if (port_set & P_CALLSIGN)
+			what = "callsign";
+		else if (port_set & P_GATE)
+			what = "gate from aprsis";
+		else if (curport->ndigi > 0)
+			what = "digipeat";
+		if (what != NULL) {
+			yyerror("port %s is receive-only: it has no use for "
+			    "%s", curport->name, what);
+			return -1;
+		}
+	}
+	if (!(port_set & P_NETTIME))
+		curport->net_time = net_time_default(curport->path,
+		    curport->npath);
+	if (!(port_set & P_GATEVIA)) {
+		memcpy(curport->gate_path, curport->path,
+		    sizeof(curport->gate_path));
+		curport->gate_npath = curport->npath;
+	}
+	return 0;
+}
+
+/* A port without a callsign uses mycall, which may come after it. */
+static void
+finish_ports(void)
+{
+	struct port_conf *pc;
+
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		if (!ax25_addr_valid(&pc->callsign))
+			pc->callsign = conf->mycall;
+}
+
+/* Fill in the digipeat lines of each port, now that all ports are known. */
+static int
+finish_digis(void)
+{
+	struct port_conf *o, *pc;
+	struct pdigi *d;
+	uint32_t wide;
+	int i;
+
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		pc->ndigi = 0;
+	TAILQ_FOREACH(d, &pdigis, entry) {
+		pc = d->port;
+		if (d->from.n == 0)
+			d->rule.from = 1U << pc->id;
+		else if (resolve_ports(&d->from, d->lineno, PL_ANY,
+		    pc, &d->rule.from) == -1)
+			return -1;
+
+		wide = 0;
+		for (i = 0; i < pc->ndigi; i++)
+			if (pc->digi[i].type == DIGI_WIDE)
+				wide |= pc->digi[i].from;
+		TAILQ_FOREACH(o, &conf->ports, entry) {
+			if (!(d->rule.from & (1U << o->id)))
+				continue;
+			if (d->rule.type == DIGI_WIDE &&
+			    (wide & (1U << o->id))) {
+				log_warnx("%s:%d: port %s has two digipeat "
+				    "wide lines for port %s", file_name,
+				    d->lineno, pc->name, o->name);
+				return -1;
+			}
+			/* A path must say which of the two it means. */
+			if (o != pc && !o->rxonly &&
+			    ax25_addr_eq(&o->callsign, &pc->callsign)) {
+				log_warnx("%s:%d: ports %s and %s need "
+				    "different callsigns to digipeat between "
+				    "them", file_name, d->lineno, o->name,
+				    pc->name);
+				return -1;
+			}
+		}
+		pc->digi[pc->ndigi++] = d->rule;
+	}
+	return 0;
+}
+
+/* Add a name to the list of ports being parsed. */
+static int
+add_port(const char *name)
+{
+	int i;
+
+	for (i = 0; i < plist.n; i++)
+		if (strcmp(plist.names[i], name) == 0) {
+			yyerror("port %s listed twice", name);
+			return -1;
+		}
+	if (plist.n == PLIST_MAX ||
+	    strlen(name) >= sizeof(plist.names[0])) {
+		yyerror("invalid port %s", name);
+		return -1;
+	}
+	strlcpy(plist.names[plist.n++], name, sizeof(plist.names[0]));
+	return 0;
+}
+
+/*
+ * Resolve port names, now that all ports are known. flags is what may be
+ * named besides a port, or PL_TX. In a port block, self is that port.
+ */
+static int
+resolve_ports(const struct plist *l, int lineno, int flags,
+    const struct port_conf *self, uint32_t *ports)
+{
+	const struct port_conf *pc;
+	int i;
+
+	*ports = 0;
+	for (i = 0; i < l->n; i++) {
+		if (self != NULL && strcmp(l->names[i], "self") == 0) {
+			*ports |= 1U << self->id;
+			continue;
+		}
+		if ((flags & PL_ENGINE) && strcmp(l->names[i], "engine") == 0) {
+			*ports |= 1U << FILTER_ENGINE;
+			continue;
+		}
+		if ((flags & PL_APRSIS) && strcmp(l->names[i], "aprsis") == 0) {
+			if (!conf->aprsis_set) {
+				log_warnx("%s:%d: no aprsis block", file_name,
+				    lineno);
+				return -1;
+			}
+			*ports |= 1U << FILTER_APRSIS;
+			continue;
+		}
+		TAILQ_FOREACH(pc, &conf->ports, entry)
+			if (strcmp(pc->name, l->names[i]) == 0)
+				break;
+		if (pc == NULL) {
+			log_warnx("%s:%d: no port %s", file_name, lineno,
+			    l->names[i]);
+			return -1;
+		}
+		if ((flags & PL_TX) && pc->rxonly) {
+			log_warnx("%s:%d: port %s is receive-only", file_name,
+			    lineno, l->names[i]);
+			return -1;
+		}
+		*ports |= 1U << pc->id;
+	}
+	return 0;
+}
+
+/* Keep a rule of the filter block, once it has been read in full. */
+static int
+filter_end(void)
+{
+	if (pf.from.n == 0 && pf.to.n == 0 && pf.rule.types == 0 &&
+	    pf.rule.source[0] == '\0' && pf.rule.path[0] == '\0' &&
+	    pf.rule.heard == HEARD_NOT && pf.rule.over_km == 0) {
+		yyerror("block needs something to match");
+		return -1;
+	}
+	if (npfilters == FILTER_MAX) {
+		yyerror("too many filter rules (at most %d)", FILTER_MAX);
+		return -1;
+	}
+	pfilters[npfilters++] = pf;
+	return 0;
+}
+
+static int
+filter_name(const char *what, const char *s, char *buf)
+{
+	if (buf[0] != '\0') {
+		yyerror("%s given twice", what);
+		return -1;
+	}
+	if (filter_call(s, buf, FILTER_CALL_MAX) == -1) {
+		yyerror("invalid %s: %s", what, s);
+		return -1;
+	}
+	return 0;
+}
+
+static int
+add_type(const char *name)
+{
+	unsigned int type;
+
+	if ((type = filter_type(name)) == 0) {
+		yyerror("unknown packet type: %s", name);
+		return -1;
+	}
+	pf.rule.types |= type;
+	return 0;
+}
+
+static int
+finish_filters(void)
+{
+	struct filter_rule *r;
+	struct beacon_conf *bc;
+	int has_pos = 0, i;
+
+	TAILQ_FOREACH(bc, &conf->beacons, entry)
+		if (bc->type == BEACON_POSITION)
+			has_pos = 1;
+	for (i = 0; i < npfilters; i++) {
+		r = &pfilters[i].rule;
+		if (resolve_ports(&pfilters[i].from, r->lineno,
+		    PL_APRSIS | PL_ENGINE, NULL, &r->from) == -1 ||
+		    resolve_ports(&pfilters[i].to, r->lineno,
+		    PL_APRSIS | PL_TX, NULL, &r->to) == -1)
+			return -1;
+		if (r->over_km != 0 && !has_pos)
+			log_warnx("%s:%d: warning: distance has no effect "
+			    "without a position in the beacon block",
+			    file_name, r->lineno);
+		conf->filters[conf->nfilters++] = *r;
+	}
+	return 0;
+}
+
+/* A time such as 90s, 30m or 24h, in seconds, or -1 if not one up to 24h. */
+static long long
+parse_time(const char *s)
+{
+	const char *errstr;
+	char buf[16];
+	size_t len;
+	long long n;
+	int mult;
+
+	len = strlen(s);
+	if (len < 2 || len >= sizeof(buf))
+		return -1;
+	switch (s[len - 1]) {
+	case 's':
+		mult = 1;
+		break;
+	case 'm':
+		mult = 60;
+		break;
+	case 'h':
+		mult = 3600;
+		break;
+	default:
+		return -1;
+	}
+	memcpy(buf, s, len - 1);
+	buf[len - 1] = '\0';
+	n = strtonum(buf, 0, 86400 / mult, &errstr);
+	return (errstr != NULL) ? -1 : n * mult;
+}
+
+/* Note an option of the aprsis block, which may be given once. */
+static int
+aprsis_opt(int opt, const char *what)
+{
+	if (aprsis_opts & opt) {
+		yyerror("aprsis: %s given twice", what);
+		return -1;
+	}
+	aprsis_opts |= opt;
+	return 0;
+}
+
+/* Text that goes into the APRS-IS login line must be printable ASCII. */
+static int
+check_text(const char *what, const char *s, size_t size)
+{
+	const char *p;
+
+	if (*s == '\0' || strlen(s) >= size) {
+		yyerror("invalid %s", what);
+		return -1;
+	}
+	for (p = s; *p != '\0'; p++)
+		if (*p < ' ' || *p > '~') {
+			yyerror("invalid character in %s", what);
+			return -1;
+		}
+	return 0;
+}
+
+/* Checks that need the whole file: ports and mycall may come later. */
+static int
+finish_aprsis(void)
+{
+	struct port_conf *pc;
+	uint32_t from = 0, ports;
+	int i, to = 0;
+
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		if (pc->gate_is_to_rf)
+			to = 1;
+	if (!conf->aprsis_set) {
+		if (to) {
+			log_warnx("%s: gate from aprsis needs an aprsis block",
+			    file_name);
+			return -1;
+		}
+		return 0;
+	}
+
+	for (i = 0; i < ngates; i++) {
+		if (resolve_ports(&gates[i].ports, gates[i].lineno,
+		    PL_ANY, NULL, &ports) == -1)
+			return -1;
+		if (from & ports) {
+			log_warnx("%s:%d: port listed twice in gate from",
+			    file_name, gates[i].lineno);
+			return -1;
+		}
+		from |= ports;
+		TAILQ_FOREACH(pc, &conf->ports, entry)
+			if (ports & (1U << pc->id))
+				pc->gate_delay = gates[i].delay;
+	}
+	if ((from != 0 || to) && !(aprsis_opts & I_PASSCODE)) {
+		log_warnx("%s: gate from needs a passcode", file_name);
+		return -1;
+	}
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		pc->gate_rf_to_is = (from & (1U << pc->id)) != 0;
+
+	if (ax25_ntop(&conf->mycall, conf->aprsis.login,
+	    sizeof(conf->aprsis.login)) == NULL)
+		fatalx("finish_aprsis: mycall");
+	if (passcode_please)
+		conf->aprsis.passcode = aprsis_passcode(&conf->mycall);
+	return 0;
+}
+
+/*
+ * Copy a string into a beacon. One that is too long fills it with no NUL at
+ * the end, for beacon_conf_check() to report.
+ */
+static void
+block_copy(char *dst, const char *src, size_t size)
+{
+	if (strlcpy(dst, src, size) >= size)
+		memset(dst, 'x', size);
+}
+
+static void
+block_begin(int kind, const char *name)
+{
+	free(pb);	/* one that an error cut short */
+	if ((pb = calloc(1, sizeof(*pb))) == NULL)
+		fatal("block_begin");
+	pb->kind = kind;
+	pb->lineno = file->lineno;
+	if (name != NULL)
+		block_copy(pb->bc.name, name, sizeof(pb->bc.name));
+}
+
+/* The comment or status of a block, which may be given once. */
+static int
+block_text(int opt, const char *what, const char *s, char *buf, size_t size)
+{
+	if (pb->set & opt) {
+		yyerror("%s given twice", what);
+		return -1;
+	}
+	pb->set |= opt;
+	block_copy(buf, s, size);
+	return 0;
+}
+
+/* The configuration of one of the beacons that a block stands for. */
+static struct beacon_conf
+block_conf(const struct pblock *p, enum beacon_type type)
+{
+	struct beacon_conf bc;
+
+	bc = p->bc;
+	bc.type = type;
+	if (type == BEACON_STATUS)
+		memcpy(bc.text, p->status, sizeof(bc.text));
+	return bc;
+}
+
+/* Check one of the beacons that the block being parsed stands for. */
+static int
+block_check(enum beacon_type type)
+{
+	struct beacon_conf bc;
+	char err[128];
+
+	bc = block_conf(pb, type);
+	if (beacon_conf_check(&bc, err, sizeof(err)) == -1) {
+		yyerror("%s", err);
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Checks on a block that do not need the rest of the file. It is kept only
+ * if it passes them.
+ */
+static int
+block_end(void)
+{
+	struct pblock *o;
+
+	switch (pb->kind) {
+	case BLK_BEACON:
+		if (!(pb->set & (B_POSITION | B_STATUS))) {
+			yyerror("beacon needs a position or a status");
+			return -1;
+		}
+		if ((pb->set & B_COMMENT) && !(pb->set & B_POSITION)) {
+			yyerror("beacon comment needs a position");
+			return -1;
+		}
+		if (((pb->set & B_POSITION) &&
+		    block_check(BEACON_POSITION) == -1) ||
+		    ((pb->set & B_STATUS) && block_check(BEACON_STATUS) == -1))
+			return -1;
+		break;
+	case BLK_OBJECT:
+	case BLK_ITEM:
+		if (!(pb->set & B_POSITION)) {
+			yyerror("%s needs a position",
+			    pb->kind == BLK_OBJECT ? "object" : "item");
+			return -1;
+		}
+		if (pb->set & B_STATUS) {
+			yyerror("only the beacon block has a status");
+			return -1;
+		}
+		if (block_check(pb->kind == BLK_OBJECT ? BEACON_OBJECT :
+		    BEACON_ITEM) == -1)
+			return -1;
+		break;
+	}
+	TAILQ_FOREACH(o, &pblocks, entry) {
+		/* Objects and items share their names: maps key on them. */
+		if ((o->kind != pb->kind && !((o->kind == BLK_OBJECT ||
+		    o->kind == BLK_ITEM) && (pb->kind == BLK_OBJECT ||
+		    pb->kind == BLK_ITEM))) ||
+		    strcmp(o->bc.name, pb->bc.name) != 0)
+			continue;
+		switch (pb->kind) {
+		case BLK_TRANSMIT:
+			yyerror("transmit given twice");
+			break;
+		case BLK_BEACON:
+			yyerror("beacon defined twice");
+			break;
+		default:
+			yyerror("%s already used by an %s", pb->bc.name,
+			    o->kind == BLK_OBJECT ? "object" : "item");
+			break;
+		}
+		return -1;
+	}
+	TAILQ_INSERT_TAIL(&pblocks, pb, entry);
+	pb = NULL;
+	return 0;
+}
+
+/* A path such as "WIDE1-1,WIDE2-1", or "" for none. */
+static int
+parse_path(const char *s, struct ax25_addr *path, int *npath)
+{
+	char buf[AX25_MAX_DIGIS * AX25_ADDRSTRLEN], *call, *p;
+	int n = 0;
+
+	if (strlcpy(buf, s, sizeof(buf)) >= sizeof(buf))
+		return -1;
+	p = buf;
+	if (*p != '\0') {
+		while ((call = strsep(&p, ",")) != NULL) {
+			if (n == AX25_MAX_DIGIS ||
+			    !ax25_aton(call, &path[n]))
+				return -1;
+			n++;
+		}
+	}
+	*npath = n;
+	return 0;
+}
+
+static int
+add_beacon(struct pblock *p, enum beacon_type type, int *n)
+{
+	struct beacon_conf *bc;
+
+	if ((bc = malloc(sizeof(*bc))) == NULL)
+		fatal("add_beacon");
+	*bc = block_conf(p, type);
+	if (++*n > BEACON_MAX) {
+		log_warnx("%s: too many objects and items (at most %d)",
+		    file_name, BEACON_MAX);
+		free(bc);
+		return -1;
+	}
+	TAILQ_INSERT_TAIL(&conf->beacons, bc, entry);
+	return 0;
+}
+
+/* Apply the top-level transmit line and build the beacons. */
+static int
+finish_beacons(void)
+{
+	struct pblock *def = NULL, *p;
+	struct port_conf *pc;
+	int n = 0;
+
+	TAILQ_FOREACH(p, &pblocks, entry)
+		if (p->kind == BLK_TRANSMIT)
+			def = p;
+	if (def == NULL) {
+		if ((def = calloc(1, sizeof(*def))) == NULL)
+			fatal("finish_beacons");
+		def->kind = BLK_TRANSMIT;
+		TAILQ_INSERT_HEAD(&pblocks, def, entry);
+	}
+	if (def->set & B_ON) {
+		if (resolve_ports(&def->ports, def->lineno, PL_TX,
+		    NULL, &def->bc.ports) == -1)
+			return -1;
+	} else
+		TAILQ_FOREACH(pc, &conf->ports, entry)
+			if (!pc->rxonly)
+				def->bc.ports |= 1U << pc->id;
+
+	TAILQ_FOREACH(p, &pblocks, entry) {
+		if (p->kind == BLK_TRANSMIT)
+			continue;
+		if (!(p->set & B_ON))
+			p->bc.ports = def->bc.ports;
+		else if (resolve_ports(&p->ports, p->lineno, PL_TX,
+		    NULL, &p->bc.ports) == -1)
+			return -1;
+		switch (p->kind) {
+		case BLK_BEACON:
+			if ((p->set & B_POSITION) &&
+			    add_beacon(p, BEACON_POSITION, &n) == -1)
+				return -1;
+			if ((p->set & B_STATUS) &&
+			    add_beacon(p, BEACON_STATUS, &n) == -1)
+				return -1;
+			break;
+		case BLK_OBJECT:
+			if (add_beacon(p, BEACON_OBJECT, &n) == -1)
+				return -1;
+			break;
+		case BLK_ITEM:
+			if (add_beacon(p, BEACON_ITEM, &n) == -1)
+				return -1;
+			break;
+		}
+	}
+	/* For objects and items added with aprsctl. */
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		pc->reports = (def->bc.ports & (1U << pc->id)) != 0;
+	return 0;
+}
+
+/* Can each port send its beacons, objects and items in its net time? */
+static int
+finish_net_times(void)
+{
+	struct port_conf *pc;
+	struct beacon_conf *bc;
+	char err[128];
+	int n;
+
+	TAILQ_FOREACH(pc, &conf->ports, entry) {
+		n = 0;
+		TAILQ_FOREACH(bc, &conf->beacons, entry)
+			if (bc->ports & (1U << pc->id))
+				n++;
+		if (!beacon_net_fits(pc, n, err, sizeof(err))) {
+			log_warnx("%s: %s", file_name, err);
+			return -1;
+		}
+	}
+	return 0;
+}
+
+/* The APRS-IS passcode: a hash of the callsign without its SSID. */
+static int
+aprsis_passcode(const struct ax25_addr *a)
+{
+	char call[AX25_ADDRSTRLEN], *p;
+	unsigned int hash = 0x73e2;
+
+	if (ax25_ntop(a, call, sizeof(call)) == NULL)
+		fatalx("aprsis_passcode");
+	if ((p = strchr(call, '-')) != NULL)
+		*p = '\0';
+	for (p = call; *p != '\0'; p += 2) {
+		hash ^= toupper((unsigned char)p[0]) << 8;
+		if (p[1] == '\0')
+			break;
+		hash ^= toupper((unsigned char)p[1]);
+	}
+	return hash & 0x7fff;
+}
+
+struct aprsd_conf *
+parse_config(const char *filename)
+{
+	struct file f;
+	struct pdigi *d;
+	struct sym *next, *sym;
+	int errors;
+
+	if ((conf = calloc(1, sizeof(*conf))) == NULL)
+		fatal(NULL);
+	TAILQ_INIT(&conf->ports);
+	TAILQ_INIT(&conf->beacons);
+	ngates = 0;
+	npfilters = 0;
+	aprsis_opts = passcode_please = 0;
+
+	memset(&f, 0, sizeof(f));
+	f.name = filename;
+	f.lineno = 1;
+	if ((f.stream = fopen(filename, "r")) == NULL) {
+		log_warn("%s", filename);
+		free(conf);
+		return NULL;
+	}
+	f.ungetsize = 16;
+	if ((f.ungetbuf = malloc(f.ungetsize)) == NULL)
+		fatal(NULL);
+	expanding = 0;
+	file = &f;
+	file_name = filename;
+	yyparse();
+	errors = f.errors;
+	fclose(f.stream);
+	free(f.ungetbuf);
+	file = NULL;
+
+	TAILQ_FOREACH_SAFE(sym, &symhead, entry, next) {
+		if (!sym->used)
+			log_debug("warning: macro '%s' not used", sym->nam);
+		TAILQ_REMOVE(&symhead, sym, entry);
+		free(sym->nam);
+		free(sym->val);
+		free(sym);
+	}
+
+	if (errors == 0 && !conf->mycall_set) {
+		log_warnx("%s: no mycall set", filename);
+		errors++;
+	}
+	if (errors == 0 && conf->nports == 0 && !conf->aprsis_set) {
+		log_warnx("%s: no ports or aprsis block defined", filename);
+		errors++;
+	}
+	if (errors == 0)
+		finish_ports();
+	if (errors == 0 && finish_digis() == -1)
+		errors++;
+	if (errors == 0 && finish_aprsis() == -1)
+		errors++;
+	if (errors == 0 && finish_beacons() == -1)
+		errors++;
+	if (errors == 0 && finish_filters() == -1)
+		errors++;
+	if (errors == 0 && finish_net_times() == -1)
+		errors++;
+	while ((d = TAILQ_FIRST(&pdigis)) != NULL) {
+		TAILQ_REMOVE(&pdigis, d, entry);
+		free(d);
+	}
+	free(pb);
+	while ((pb = TAILQ_FIRST(&pblocks)) != NULL) {
+		TAILQ_REMOVE(&pblocks, pb, entry);
+		free(pb);
+	}
+	if (errors) {
+		free_config(conf);
+		return NULL;
+	}
+	return conf;
+}
+
+void
+free_config(struct aprsd_conf *c)
+{
+	struct port_conf *pc;
+	struct beacon_conf *bc;
+
+	while ((pc = TAILQ_FIRST(&c->ports)) != NULL) {
+		TAILQ_REMOVE(&c->ports, pc, entry);
+		free(pc);
+	}
+	while ((bc = TAILQ_FIRST(&c->beacons)) != NULL) {
+		TAILQ_REMOVE(&c->beacons, bc, entry);
+		free(bc);
+	}
+	free(c);
+}
+
+static int
+symset(const char *nam, const char *val)
+{
+	struct sym *sym;
+
+	TAILQ_FOREACH(sym, &symhead, entry)
+		if (strcmp(nam, sym->nam) == 0)
+			break;
+	if (sym != NULL) {
+		free(sym->val);
+		if ((sym->val = strdup(val)) == NULL)
+			return -1;
+		sym->used = 0;
+		return 0;
+	}
+	if ((sym = calloc(1, sizeof(*sym))) == NULL)
+		return -1;
+	if ((sym->nam = strdup(nam)) == NULL ||
+	    (sym->val = strdup(val)) == NULL) {
+		free(sym->nam);
+		free(sym);
+		return -1;
+	}
+	TAILQ_INSERT_TAIL(&symhead, sym, entry);
+	return 0;
+}
+
+static char *
+symget(const char *nam)
+{
+	struct sym *sym;
+
+	TAILQ_FOREACH(sym, &symhead, entry)
+		if (strcmp(nam, sym->nam) == 0) {
+			sym->used = 1;
+			return sym->val;
+		}
+	return NULL;
+}

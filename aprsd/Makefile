@@ -1,0 +1,27 @@
+PROG =		aprsd
+SRCS =		aprsd.c aprsis.c beacon.c control.c digi.c engine.c filter.c
+SRCS +=		gate.c nettime.c port.c sent.c state.c parse.y
+SRCS +=		log.c aprs.c aprs_decode.c util.c
+MAN =		aprsd.8 aprsd.conf.5
+
+.PATH:		${.CURDIR}/../common
+
+.if exists(${.CURDIR}/../lib/libham/obj)
+LIBHAM =	${.CURDIR}/../lib/libham/obj
+.else
+LIBHAM =	${.CURDIR}/../lib/libham
+.endif
+
+CFLAGS +=	-Wall -I${.CURDIR} -I${.CURDIR}/../common
+CFLAGS +=	-I${.CURDIR}/../lib/libham
+CFLAGS +=	-Wstrict-prototypes -Wmissing-prototypes
+CFLAGS +=	-Wmissing-declarations -Wshadow -Wpointer-arith
+CFLAGS +=	-Wsign-compare
+YFLAGS =
+LDADD +=	-L${LIBHAM} -lham -levent -lm -lutil
+DPADD +=	${LIBHAM}/libham.a ${LIBEVENT} ${LIBM} ${LIBUTIL}
+
+BINDIR ?=	/usr/local/sbin
+MANDIR ?=	/usr/local/man/man
+
+.include <bsd.prog.mk>

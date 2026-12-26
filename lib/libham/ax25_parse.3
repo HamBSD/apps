@@ -1,0 +1,189 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 24 2026 $
+.Dt AX25_PARSE 3
+.Os
+.Sh NAME
+.Nm ax25_parse ,
+.Nm ax25_encode ,
+.Nm ax25_set_command
+.Nd read and build AX.25 frames
+.Sh SYNOPSIS
+.In ham/ax25.h
+.Ft int
+.Fn ax25_parse "const uint8_t *buf" "size_t len" "struct ax25_frame *frame"
+.Ft ssize_t
+.Fn ax25_encode "const struct ax25_frame *frame" "uint8_t *buf" "size_t len"
+.Ft void
+.Fn ax25_set_command "struct ax25_frame *frame" "int command"
+.Sh DESCRIPTION
+These functions convert between an AX.25 frame and
+.Vt struct ax25_frame .
+The frame is as KISS carries it, without flags or a frame check sequence.
+.Bd -literal -offset indent
+struct ax25_frame {
+	struct ax25_addr	 dst;
+	struct ax25_addr	 src;
+	struct ax25_addr	 digis[AX25_MAX_DIGIS];
+	int			 ndigis;
+	uint8_t			 ctrl;
+	uint8_t			 pid;
+	const uint8_t		*info;
+	size_t			 infolen;
+};
+.Ed
+.Pp
+.Fa dst
+and
+.Fa src
+are the destination and the source, and
+.Fa digis
+the
+.Fa ndigis
+digipeaters in the path.
+.Fa ctrl
+and
+.Fa pid
+are the control field and the protocol identifier, which are
+.Dv AX25_CTRL_UI
+and
+.Dv AX25_PID_NOL3
+in APRS packets.
+.Fa info
+is the information field, of
+.Fa infolen
+bytes.
+It can hold any bytes and does not end with a NUL.
+.Pp
+Programs that use these functions must be linked with
+.Fl lham .
+.Pp
+.Fn ax25_parse
+reads the frame of
+.Fa len
+bytes in
+.Fa buf
+and fills in
+.Fa frame .
+.Fa info
+then points into
+.Fa buf ,
+so it can be used only for as long as
+.Fa buf
+can.
+It reads every type of frame, whether from a connection or not.
+Only I and UI frames have a protocol identifier.
+In others,
+.Fa pid
+is 0.
+Whether a frame of its type can have an information field is not checked.
+Only the length of the whole frame is limited, so
+.Fa infolen
+can be more than
+.Dv AX25_MAX_INFO .
+.Pp
+.Fn ax25_encode
+writes
+.Fa frame
+to
+.Fa buf ,
+which is
+.Fa len
+bytes long.
+.Dv AX25_MAX_FRAME
+bytes are always enough.
+.Fa info
+must not point into
+.Fa buf ,
+so a frame cannot be written over the one it was read from.
+.Fn ax25_encode
+sets the bits that mark the last address, so the caller does not have to.
+It ignores
+.Fa pid
+if
+.Fa ctrl
+is that of a frame without a protocol identifier.
+.Pp
+.Fn ax25_set_command
+marks
+.Fa frame
+as an AX.25 command if
+.Fa command
+is not 0, or as a response if it is 0.
+It sets a bit in
+.Fa dst
+and
+.Fa src ,
+so it must be called after they are filled in.
+.Sh RETURN VALUES
+.Fn ax25_parse
+returns 0, or \-1 if the frame is not plausible AX.25: if it is shorter than
+.Dv AX25_MIN_FRAME
+bytes, longer than
+.Dv AX25_MAX_FRAME
+bytes or cut short, or if it has an address that is not valid or more than
+.Dv AX25_MAX_DIGIS
+digipeaters.
+.Pp
+.Fn ax25_encode
+returns the number of bytes written, or \-1 if the frame does not fit in
+.Fa buf ,
+has an address that is not valid or too many digipeaters, or if
+.Fa infolen
+is more than
+.Dv AX25_MAX_INFO .
+.Pp
+Neither function sets
+.Va errno .
+.Sh EXAMPLES
+Build an APRS status report:
+.Bd -literal -offset indent
+const char *text = ">Hello";
+struct ax25_frame f;
+uint8_t buf[AX25_MAX_FRAME];
+ssize_t n;
+
+memset(&f, 0, sizeof(f));
+if (!ax25_aton("N0CALL-10", &f.src) ||
+    !ax25_aton("APZ001", &f.dst) ||
+    !ax25_aton("WIDE1-1", &f.digis[0]))
+	errx(1, "bad address");
+ax25_set_command(&f, 1);
+f.ndigis = 1;
+f.ctrl = AX25_CTRL_UI;
+f.pid = AX25_PID_NOL3;
+f.info = (const uint8_t *)text;
+f.infolen = strlen(text);
+if ((n = ax25_encode(&f, buf, sizeof(buf))) == -1)
+	errx(1, "bad frame");
+.Ed
+.Sh SEE ALSO
+.Xr ax25_aton 3 ,
+.Xr kiss_decode 3 ,
+.Xr tnc2_parse 3
+.Sh STANDARDS
+.Rs
+.%T AX.25 Link Access Protocol for Amateur Packet Radio
+.%O Version 2.2
+.%D 1998
+.Re
+.Sh CAVEATS
+The control field is one byte, as in a modulo 8 connection.
+In a modulo 128 connection, I and S frames have two, but nothing in the frame
+says so.
+.Fn ax25_parse
+takes the second one for the protocol identifier or the start of the
+information field.

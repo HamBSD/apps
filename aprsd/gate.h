@@ -1,0 +1,52 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef GATE_H
+#define GATE_H
+
+#include <stddef.h>
+#include <time.h>
+
+#include <ham/aprsis.h>
+#include <ham/ax25.h>
+
+struct aprs_message;
+struct engine_port;
+struct station;
+
+enum gate_result {
+	GATE_OK = 0,
+	GATE_DROP_INVALID,	/* not a well-formed packet */
+	GATE_DROP_NOT_APRS,	/* not a UI frame with no layer 3 */
+	GATE_DROP_NOGATE,	/* NOGATE, RFONLY, TCPIP or TCPXX in the path */
+	GATE_DROP_EMPTY,	/* empty information field */
+	GATE_DROP_QUERY,	/* a query to all stations here */
+	GATE_DROP_THIRDPARTY,	/* bad or ungateable third-party packet */
+	GATE_DROP_TOOLONG	/* would not fit in a line */
+};
+
+int		 gate_from_rf(const struct ax25_frame *,
+		    const struct ax25_addr *, int, char *, size_t, size_t *);
+const char	*gate_strerror(int);
+int		 gate_to_rf(const struct aprsis_packet *,
+		    const struct aprs_message *, time_t, struct engine_port **,
+		    char *, size_t);
+int		 gate_within(const struct engine_port *);
+int		 gate_local(const struct station *, const struct engine_port *,
+		    time_t);
+int		 gate_count_local(const struct engine_port *, time_t);
+
+#endif /* GATE_H */

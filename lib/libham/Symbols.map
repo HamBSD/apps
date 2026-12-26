@@ -1,0 +1,29 @@
+{
+	global:
+		aprsis_parse;
+		ax25_addr_eq;
+		ax25_addr_is;
+		ax25_addr_set_ssid;
+		ax25_addr_ssid;
+		ax25_addr_valid;
+		ax25_aton;
+		ax25_call_eq;
+		ax25_digi_set_used;
+		ax25_digi_used;
+		ax25_encode;
+		ax25_ntoa;
+		ax25_ntop;
+		ax25_parse;
+		ax25_set_command;
+		kiss_decode;
+		kiss_decoder_errors;
+		kiss_decoder_frames;
+		kiss_decoder_free;
+		kiss_decoder_new;
+		kiss_encode;
+		tnc2_format;
+		tnc2_parse;
+
+	local:
+		*;
+};

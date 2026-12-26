@@ -1,0 +1,238 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 24 2026 $
+.Dt AX25_ATON 3
+.Os
+.Sh NAME
+.Nm ax25_aton ,
+.Nm ax25_ntoa ,
+.Nm ax25_ntop ,
+.Nm ax25_addr_valid ,
+.Nm ax25_addr_ssid ,
+.Nm ax25_addr_set_ssid ,
+.Nm ax25_addr_eq ,
+.Nm ax25_call_eq ,
+.Nm ax25_addr_is ,
+.Nm ax25_digi_used ,
+.Nm ax25_digi_set_used
+.Nd convert, compare and change AX.25 addresses
+.Sh SYNOPSIS
+.In ham/ax25.h
+.Ft int
+.Fn ax25_aton "const char *s" "struct ax25_addr *addr"
+.Ft "char *"
+.Fn ax25_ntoa "const struct ax25_addr *addr"
+.Ft "const char *"
+.Fn ax25_ntop "const struct ax25_addr *addr" "char *buf" "size_t len"
+.Ft int
+.Fn ax25_addr_valid "const struct ax25_addr *addr"
+.Ft int
+.Fn ax25_addr_ssid "const struct ax25_addr *addr"
+.Ft int
+.Fn ax25_addr_set_ssid "struct ax25_addr *addr" "int ssid"
+.Ft int
+.Fn ax25_addr_eq "const struct ax25_addr *a" "const struct ax25_addr *b"
+.Ft int
+.Fn ax25_call_eq "const struct ax25_addr *a" "const struct ax25_addr *b"
+.Ft int
+.Fn ax25_addr_is "const struct ax25_addr *addr" "const char *call"
+.Ft int
+.Fn ax25_digi_used "const struct ax25_addr *addr"
+.Ft void
+.Fn ax25_digi_set_used "struct ax25_addr *addr" "int used"
+.Sh DESCRIPTION
+An AX.25 address is a callsign of up to six letters and digits, and a
+secondary station identifier (SSID) from 0 to 15.
+.Vt struct ax25_addr
+holds one in the form that is sent in a frame:
+.Bd -literal -offset indent
+struct ax25_addr {
+	uint8_t	 octet[AX25_ADDR_LEN];
+};
+.Ed
+.Pp
+The last octet holds the SSID, and bits that depend on where in the frame
+the address is.
+.Pp
+Programs that use these functions must be linked with
+.Fl lham .
+.Pp
+.Fn ax25_aton
+converts the string
+.Fa s ,
+such as
+.Dq N0CALL
+or
+.Dq N0CALL-10 ,
+to an address and stores it in
+.Fa addr .
+Lower case letters are converted to upper case.
+.Pp
+.Fn ax25_ntop
+writes
+.Fa addr
+as a string to
+.Fa buf ,
+which is
+.Fa len
+bytes long.
+.Dv AX25_ADDRSTRLEN
+bytes are always enough.
+An SSID of 0 is left out.
+.Pp
+.Fn ax25_ntoa
+returns the same string in a static buffer.
+.Pp
+.Fn ax25_addr_valid
+checks that the callsign in
+.Fa addr
+is one or more upper case letters or digits, padded with spaces.
+.Pp
+.Fn ax25_addr_ssid
+returns the SSID of
+.Fa addr .
+.Fn ax25_addr_set_ssid
+changes it to
+.Fa ssid ,
+and nothing else in the address.
+.Pp
+.Fn ax25_addr_eq
+checks if two addresses have the same callsign and SSID.
+The other bits of the last octet are ignored, so addresses should be
+compared with this function and not with
+.Xr memcmp 3 .
+.Fn ax25_call_eq
+ignores the SSID as well.
+.Pp
+.Fn ax25_addr_is
+checks if the callsign in
+.Fa addr
+is
+.Fa call ,
+which must be 1 to 6 upper case characters with no SSID.
+The SSID of
+.Fa addr
+is ignored.
+.Pp
+.Fn ax25_digi_used
+checks if a digipeater has repeated the frame that the address
+.Fa addr
+is from.
+.Fn ax25_digi_set_used
+marks the digipeater as one that has if
+.Fa used
+is not 0, or as one that has not if it is 0.
+These two are only meaningful for the address of a digipeater.
+.Sh RETURN VALUES
+.Fn ax25_aton
+returns 1, or 0 if
+.Fa s
+is not a valid address, in which case
+.Fa addr
+is not changed.
+.Pp
+.Fn ax25_ntoa
+returns the string, or
+.Dv NULL
+with
+.Va errno
+set if
+.Fa addr
+is not valid.
+.Pp
+.Fn ax25_ntop
+returns
+.Fa buf ,
+or
+.Dv NULL
+with
+.Va errno
+set if
+.Fa addr
+is not valid or does not fit in
+.Fa buf .
+.Pp
+.Fn ax25_addr_ssid
+returns a number from 0 to 15.
+.Fn ax25_addr_set_ssid
+returns 0, or \-1 if
+.Fa ssid
+is not such a number, in which case
+.Fa addr
+is not changed.
+.Pp
+.Fn ax25_addr_valid ,
+.Fn ax25_addr_eq ,
+.Fn ax25_call_eq ,
+.Fn ax25_addr_is
+and
+.Fn ax25_digi_used
+return 1 if what they check is true and 0 if not.
+.Pp
+.Fn ax25_aton ,
+.Fn ax25_ntoa
+and
+.Fn ax25_ntop
+follow the conventions of
+.Xr inet_aton 3 ,
+.Xr inet_ntoa 3
+and
+.Xr inet_ntop 3 ,
+except that
+.Fn ax25_ntoa
+can fail.
+.Sh ERRORS
+.Fn ax25_ntoa
+and
+.Fn ax25_ntop
+set
+.Va errno
+as follows:
+.Bl -tag -width Er
+.It Bq Er EINVAL
+.Fa addr
+is not valid.
+.It Bq Er ENOSPC
+.Fa buf
+is too small.
+Only
+.Fn ax25_ntop
+sets this.
+.El
+.Pp
+The other functions do not set
+.Va errno .
+.Sh SEE ALSO
+.Xr ax25_parse 3 ,
+.Xr inet_aton 3 ,
+.Xr inet_ntop 3 ,
+.Xr tnc2_parse 3
+.Sh STANDARDS
+.Rs
+.%T AX.25 Link Access Protocol for Amateur Packet Radio
+.%O Version 2.2
+.%D 1998
+.Re
+.Sh CAVEATS
+Each call of
+.Fn ax25_ntoa
+overwrites the string that the last one returned, so it cannot be used twice
+in one call of
+.Xr printf 3 ,
+or in more than one thread.
+Use
+.Fn ax25_ntop
+there.

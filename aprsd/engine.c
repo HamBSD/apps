@@ -1,0 +1,1158 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/queue.h>
+#include <sys/time.h>
+
+#include <event.h>
+#include <imsg.h>
+#include <pwd.h>
+#include <signal.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+#include <time.h>
+#include <unistd.h>
+
+#include <ham/aprsis.h>
+#include <ham/ax25.h>
+#include <ham/tnc2.h>
+
+#include "aprs.h"
+#include "aprsd.h"
+#include "gate.h"
+#include "log.h"
+#include "sent.h"
+#include "state.h"
+#include "util.h"
+
+/*
+ * The engine holds all APRS state and makes every decision about what to
+ * send: what is digipeated (digi.c has the rules) and gated (gate.c), what
+ * the filters then block (filter.c), and our own beacons and replies.
+ */
+
+static TAILQ_HEAD(, engine_port) eports = TAILQ_HEAD_INITIALIZER(eports);
+static struct ax25_addr		 mycall;
+static struct imsgev		*iev_parent;
+static struct imsgev		*iev_port;
+static struct imsgev		*iev_aprsis;
+static int			 aprsis_up;	/* uploads are accepted */
+static int			 aprsis_net_time;
+static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
+static struct event		 ev_expire;
+static struct filter_rule	 filters[FILTER_MAX];
+static int			 nfilters;
+
+/* A frame that waits for its port. */
+struct engine_txq {
+	TAILQ_ENTRY(engine_txq)	 entry;
+	size_t			 len;
+	uint8_t			 frame[AX25_MAX_FRAME];
+};
+
+/* Packets heard directly whose upload is held, the first due first. */
+struct engine_held {
+	TAILQ_ENTRY(engine_held) entry;
+	time_t			 due;
+	size_t			 framelen;
+	uint8_t			 frame[AX25_MAX_FRAME];
+	size_t			 linelen;
+	char			 line[APRSIS_MAXLINE];
+};
+static TAILQ_HEAD(held_head, engine_held) held = TAILQ_HEAD_INITIALIZER(held);
+static int			 nheld;
+static struct event		 ev_held;
+
+static void	 engine_sig_handler(int, short, void *);
+static void	 engine_dispatch_parent(int, short, void *);
+static void	 engine_dispatch_port(int, short, void *);
+static void	 engine_dispatch_aprsis(int, short, void *);
+static void	 engine_digipeat(struct engine_port *,
+		    const struct ax25_frame *, time_t);
+static void	 engine_gate_rf(struct engine_port *,
+		    const struct ax25_frame *);
+static struct engine_held *engine_held_find(const struct ax25_frame *);
+static int	 engine_hold(const struct engine_port *,
+		    const struct ax25_frame *, const char *, size_t);
+static void	 engine_held_drop(struct engine_held *);
+static void	 engine_held_due(int, short, void *);
+static void	 engine_query(struct engine_port *,
+		    const struct ax25_frame *);
+static int	 engine_trace(const struct ax25_frame *, const char *, char *,
+		    size_t);
+static int	 engine_capabilities(const struct engine_port *, char *,
+		    size_t);
+static int	 engine_may_reply(struct engine_port *, const char *,
+		    const char *);
+static void	 engine_expire(int, short, void *);
+static int	 engine_frame(struct ax25_frame *, const struct ax25_addr *,
+		    const struct ax25_addr *, int, const char *, size_t);
+static enum filter_heard engine_heard(const struct ax25_frame *);
+static void	 engine_here(struct filter_here *);
+static int	 engine_blocked(int, int, enum filter_heard,
+		    const struct ax25_frame *);
+static int	 engine_send(struct engine_port *, int, enum filter_heard,
+		    const struct ax25_frame *);
+static int	 engine_tx_queued(struct engine_port *,
+		    const struct ax25_frame *);
+static int	 engine_sent(struct engine_port *, const struct ax25_frame *,
+		    time_t);
+static void	 engine_tx_next(int, short, void *);
+static void	 engine_tx_frame(struct engine_port *, const uint8_t *,
+		    size_t);
+static void	 engine_rx_frame(struct engine_port *, const uint8_t *, size_t);
+static void	 engine_is_rx(const char *, size_t);
+static void	 engine_is_tx(int, const char *, size_t);
+static void	 engine_gate_is(const struct aprsis_packet *, time_t);
+static int	 engine_gate_send(struct engine_port *, const char *,
+		    const char *, const char *, size_t, time_t);
+
+__dead void
+engine_main(int parent_fd, int port_fd, struct passwd *pw)
+{
+	struct event ev_sigint, ev_sigterm;
+
+	aprsd_drop_privs(pw, "engine", 1);
+
+	event_init();
+
+	signal_set(&ev_sigint, SIGINT, engine_sig_handler, NULL);
+	signal_set(&ev_sigterm, SIGTERM, engine_sig_handler, NULL);
+	signal_add(&ev_sigint, NULL);
+	signal_add(&ev_sigterm, NULL);
+	signal(SIGPIPE, SIG_IGN);
+	signal(SIGHUP, SIG_IGN);
+
+	if ((iev_parent = calloc(1, sizeof(*iev_parent))) == NULL ||
+	    (iev_port = calloc(1, sizeof(*iev_port))) == NULL)
+		fatal(NULL);
+	imsgev_init(iev_parent, parent_fd, engine_dispatch_parent);
+	imsgev_init(iev_port, port_fd, engine_dispatch_port);
+	imsgbuf_allow_fdpass(&iev_parent->ibuf);
+
+	/* recvfd only until the configuration has arrived. */
+	if (pledge("stdio unix recvfd", NULL) == -1)
+		fatal("pledge");
+
+	event_dispatch();
+	fatalx("event loop exited");
+}
+
+static void
+engine_sig_handler(int sig, short event, void *arg)
+{
+	exit(0);
+}
+
+struct engine_port *
+engine_port_first(void)
+{
+	return TAILQ_FIRST(&eports);
+}
+
+struct engine_port *
+engine_port_next(struct engine_port *ep)
+{
+	return TAILQ_NEXT(ep, entry);
+}
+
+struct engine_port *
+engine_port_find(int id)
+{
+	struct engine_port *ep;
+
+	TAILQ_FOREACH(ep, &eports, entry)
+		if (ep->conf.id == id)
+			return ep;
+	return NULL;
+}
+
+const struct ax25_addr *
+engine_mycall(void)
+{
+	return &mycall;
+}
+
+/* Is a callsign one of this station's: mycall, or that of a port? */
+int
+engine_own(const struct ax25_addr *a)
+{
+	struct engine_port *ep;
+
+	if (ax25_addr_eq(a, &mycall))
+		return 1;
+	TAILQ_FOREACH(ep, &eports, entry)
+		if (ax25_addr_eq(a, &ep->conf.callsign))
+			return 1;
+	return 0;
+}
+
+int
+engine_own_call(const char *call)
+{
+	struct ax25_addr a;
+
+	return ax25_aton(call, &a) && engine_own(&a);
+}
+
+static void
+engine_dispatch_parent(int fd, short event, void *arg)
+{
+	struct imsgev *iev = arg;
+	struct engine_port *ep;
+	struct imsg imsg;
+	struct beacon_conf bc;
+	char call[AX25_ADDRSTRLEN], err[128];
+	int keep, n, sfd;
+
+	if (imsgev_read(iev, event, "engine") == -1)
+		fatalx("engine: lost parent");
+
+	for (;;) {
+		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)
+			fatal("engine: imsgbuf_get");
+		if (n == 0)
+			break;
+		switch (imsg_get_type(&imsg)) {
+		case IMSG_CONF_MYCALL:
+			if (imsg_get_data(&imsg, &mycall, sizeof(mycall)) == -1)
+				fatalx("engine: bad IMSG_CONF_MYCALL");
+			break;
+		case IMSG_CONF_PORT:
+			if ((ep = calloc(1, sizeof(*ep))) == NULL)
+				fatal(NULL);
+			if (imsg_get_data(&imsg, &ep->conf,
+			    sizeof(ep->conf)) == -1 ||
+			    ep->conf.id < 0 ||
+			    ep->conf.id >= APRSD_MAX_PORTS ||
+			    ep->conf.net_time < NET_TIME_MIN ||
+			    !ax25_addr_valid(&ep->conf.callsign) ||
+			    ep->conf.npath < 0 ||
+			    ep->conf.npath > AX25_MAX_DIGIS ||
+			    ep->conf.gate_npath < 0 ||
+			    ep->conf.gate_npath > AX25_MAX_DIGIS ||
+			    ep->conf.ndigi < 0 ||
+			    ep->conf.ndigi > DIGI_RULES_MAX)
+				fatalx("engine: bad IMSG_CONF_PORT");
+			ep->conf.name[sizeof(ep->conf.name) - 1] = '\0';
+			TAILQ_INIT(&ep->txq);
+			evtimer_set(&ep->ev_gap, engine_tx_next, ep);
+			/* A port that connects is down until it has. */
+			ep->up = ep->conf.type != PORT_KISS_TCP_CONNECT;
+			TAILQ_INSERT_TAIL(&eports, ep, entry);
+			break;
+		case IMSG_SOCKET_APRSIS:
+			if (iev_aprsis != NULL ||
+			    (sfd = imsg_get_fd(&imsg)) == -1 ||
+			    imsg_get_data(&imsg, &aprsis_net_time,
+			    sizeof(aprsis_net_time)) == -1 ||
+			    aprsis_net_time < NET_TIME_MIN)
+				fatalx("engine: bad IMSG_SOCKET_APRSIS");
+			if ((iev_aprsis = calloc(1, sizeof(*iev_aprsis))) ==
+			    NULL)
+				fatal(NULL);
+			imsgev_init(iev_aprsis, sfd, engine_dispatch_aprsis);
+			break;
+		case IMSG_CONF_CONTROL:
+			if ((sfd = imsg_get_fd(&imsg)) == -1)
+				fatalx("engine: bad IMSG_CONF_CONTROL");
+			control_init(sfd);
+			break;
+		case IMSG_CONF_FILTER:
+			if (nfilters == FILTER_MAX ||
+			    imsg_get_data(&imsg, &filters[nfilters],
+			    sizeof(filters[0])) == -1)
+				fatalx("engine: bad IMSG_CONF_FILTER");
+			filters[nfilters].source[FILTER_CALL_MAX - 1] = '\0';
+			filters[nfilters++].path[FILTER_CALL_MAX - 1] = '\0';
+			break;
+		case IMSG_CONF_BEACON:
+			if (imsg_get_data(&imsg, &bc, sizeof(bc)) == -1)
+				fatalx("engine: bad beacon configuration");
+			if (beacon_add(&bc, 0, err, sizeof(err)) == -1)
+				fatalx("engine: beacon: %s", err);
+			break;
+		case IMSG_CONF_END:
+			if (pledge("stdio unix", NULL) == -1)
+				fatal("pledge");
+			if (ax25_ntop(&mycall, call, sizeof(call)) == NULL)
+				fatalx("engine: invalid mycall");
+			/* Long enough to say who is local to any port. */
+			keep = 0;
+			TAILQ_FOREACH(ep, &eports, entry)
+				if (gate_within(ep) > keep)
+					keep = gate_within(ep);
+			state_init(&mycall, keep);
+			evtimer_set(&ev_held, engine_held_due, NULL);
+			evtimer_set(&ev_expire, engine_expire, NULL);
+			engine_expire(-1, 0, NULL);
+			log_info("station %s ready", call);
+			TAILQ_FOREACH(ep, &eports, entry) {
+				if (iev_aprsis == NULL)
+					break;
+				if (ep->conf.gate_rf_to_is)
+					log_info("port %s: gating to APRS-IS",
+					    ep->conf.name);
+				if (ep->conf.gate_is_to_rf)
+					log_info("port %s: gating messages "
+					    "from APRS-IS", ep->conf.name);
+			}
+			beacon_init();
+			imsg_compose_event(iev_port, IMSG_ENGINE_READY, 0, 0,
+			    -1, NULL, 0);
+			break;
+		default:
+			log_debug("engine: unexpected imsg %u",
+			    imsg_get_type(&imsg));
+			break;
+		}
+		imsg_free(&imsg);
+	}
+	imsg_event_add(iev);
+}
+
+static void
+engine_dispatch_port(int fd, short event, void *arg)
+{
+	struct imsgev *iev = arg;
+	struct engine_port *ep;
+	struct imsg imsg;
+	uint8_t frame[AX25_MAX_FRAME];
+	size_t len;
+	int n, up;
+
+	if (imsgev_read(iev, event, "engine") == -1)
+		fatalx("engine: lost port process");
+
+	for (;;) {
+		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)
+			fatal("engine: imsgbuf_get");
+		if (n == 0)
+			break;
+		switch (imsg_get_type(&imsg)) {
+		case IMSG_FRAME_RX:
+			len = imsg_get_len(&imsg);
+			if ((ep = engine_port_find(imsg_get_id(&imsg))) ==
+			    NULL || len > sizeof(frame) ||
+			    imsg_get_data(&imsg, frame, len) == -1) {
+				log_warnx("engine: bad IMSG_FRAME_RX");
+				break;
+			}
+			engine_rx_frame(ep, frame, len);
+			break;
+		case IMSG_FRAME_BAD:
+			if ((ep = engine_port_find(imsg_get_id(&imsg))) != NULL)
+				ep->rx_errors++;
+			break;
+		case IMSG_PORT_STATE:
+			if ((ep = engine_port_find(imsg_get_id(&imsg))) ==
+			    NULL || imsg_get_data(&imsg, &up,
+			    sizeof(up)) == -1) {
+				log_warnx("engine: bad IMSG_PORT_STATE");
+				break;
+			}
+			ep->up = up != 0;
+			beacon_link(ep->conf.id);
+			break;
+		default:
+			log_debug("engine: unexpected imsg %u",
+			    imsg_get_type(&imsg));
+			break;
+		}
+		imsg_free(&imsg);
+	}
+	imsg_event_add(iev);
+}
+
+static void
+engine_dispatch_aprsis(int fd, short event, void *arg)
+{
+	struct imsgev *iev = arg;
+	struct imsg imsg;
+	char line[APRSIS_MAXLINE];
+	size_t len;
+	int n, up;
+
+	if (imsgev_read(iev, event, "engine") == -1) {
+		/* The parent sees it exit and acts on that. */
+		log_warnx("engine: lost APRS-IS process");
+		event_del(&iev->ev);
+		imsgbuf_clear(&iev->ibuf);
+		close(iev->ibuf.fd);
+		free(iev);
+		iev_aprsis = NULL;
+		aprsis_up = 0;
+		return;
+	}
+
+	for (;;) {
+		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)
+			fatal("engine: imsgbuf_get");
+		if (n == 0)
+			break;
+		switch (imsg_get_type(&imsg)) {
+		case IMSG_IS_STATE:
+			if (imsg_get_data(&imsg, &up, sizeof(up)) == -1) {
+				log_warnx("engine: bad IMSG_IS_STATE");
+				break;
+			}
+			aprsis_up = up != 0;
+			beacon_link(BEACON_SLOT_IS);
+			break;
+		case IMSG_IS_LINE:
+			len = imsg_get_len(&imsg);
+			if (len == 0 || len > APRSIS_MAXLINE ||
+			    imsg_get_data(&imsg, line, len) == -1) {
+				log_warnx("engine: bad IMSG_IS_LINE");
+				break;
+			}
+			engine_is_rx(line, len);
+			break;
+		case IMSG_IS_DROPPED:
+			is_dropped++;
+			break;
+		default:
+			log_debug("engine: unexpected imsg %u from APRS-IS",
+			    imsg_get_type(&imsg));
+			break;
+		}
+		imsg_free(&imsg);
+	}
+	imsg_event_add(iev);
+}
+
+/* Forget stations not heard for a while, once a minute. */
+static void
+engine_expire(int fd, short event, void *arg)
+{
+	struct timeval tv = { 60, 0 };
+
+	state_expire(getmonotime());
+	evtimer_add(&ev_expire, &tv);
+}
+
+/* A frame heard on a port. */
+static void
+engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
+{
+	struct ax25_frame f;
+	char line[TNC2_STRLEN], vline[UTIL_VIS_SIZE(TNC2_STRLEN)];
+	ssize_t linelen;
+	time_t now;
+
+	/* The port process checked this, but trust nothing from it. */
+	if (ax25_parse(frame, len, &f) == -1) {
+		log_warnx("engine: port %s sent an invalid frame",
+		    ep->conf.name);
+		return;
+	}
+	ep->rx_frames++;
+
+	/* Log it as heard. Escape everything that could upset a log. */
+	if ((linelen = tnc2_format(&f, line, sizeof(line))) == -1) {
+		log_warnx("engine: port %s: frame too long to show",
+		    ep->conf.name);
+		return;
+	}
+	util_vis(vline, line, linelen);
+	log_info("port %s: heard %s", ep->conf.name, vline);
+	control_frame(ep->conf.name, line, linelen, time(NULL));
+
+	/* A frame from a connection can hold text that looks like APRS. */
+	if (f.ctrl != AX25_CTRL_UI || f.pid != AX25_PID_NOL3)
+		return;
+
+	now = getmonotime();
+	state_heard(ep->conf.id, &f, now);
+	engine_query(ep, &f);
+	engine_digipeat(ep, &f, now);
+
+	if (ep->conf.gate_rf_to_is && iev_aprsis != NULL)
+		engine_gate_rf(ep, &f);
+}
+
+/*
+ * Digipeat a frame heard on a port, on each port that answers a hop in its
+ * path. A packet goes out on a port at most once in SENT_WINDOW seconds,
+ * however many copies are heard, and one of our own never does.
+ */
+static void
+engine_digipeat(struct engine_port *from, const struct ax25_frame *f,
+    time_t now)
+{
+	struct engine_port *ep;
+	struct ax25_frame out;
+
+	if (engine_own(&f->src))
+		return;
+	TAILQ_FOREACH(ep, &eports, entry) {
+		if (!digi_path(ep->conf.digi, ep->conf.ndigi,
+		    &ep->conf.callsign, from->conf.id, f, &out))
+			continue;
+		if (engine_sent(ep, &out, now)) {
+			log_debug("port %s: packet from port %s sent lately, "
+			    "not digipeated again", ep->conf.name,
+			    from->conf.name);
+			continue;
+		}
+		engine_send(ep, from->conf.id, engine_heard(f), &out);
+	}
+}
+
+/* A line from APRS-IS: note what was heard, and gate any message in it. */
+static void
+engine_is_rx(const char *line, size_t len)
+{
+	struct aprsis_packet p;
+	time_t now;
+
+	is_rx++;
+	now = getmonotime();
+	if (aprsis_parse(line, len, &p) == -1)
+		return;
+	state_heard_is(&p, now);
+	engine_gate_is(&p, now);
+}
+
+/*
+ * Gate a message from APRS-IS to RF, on the ports that gate_to_rf() gives,
+ * in a third-party packet. On the first of them it is followed by the
+ * sender's position, at most every GATE_POSIT_EVERY seconds, so stations on
+ * RF can see where it is.
+ *
+ * When a message for a station we have heard on RF is not gated, the log
+ * says why. Messages for any other station are not logged, as most of them
+ * have nothing to do with this one.
+ */
+static void
+engine_gate_is(const struct aprsis_packet *p, time_t now)
+{
+	struct aprs_message m;
+	struct engine_port *eps[APRSD_MAX_PORTS];
+	struct station *src;
+	char why[128];
+	int i, n;
+
+	if (p->infolen == 0 || p->info[0] != ':' ||
+	    aprs_parse_message(p->info, p->infolen, &m) == -1)
+		return;
+	n = gate_to_rf(p, &m, now, eps, why, sizeof(why));
+	if (n == 0 && eps[0] != NULL)
+		log_info("port %s: message from %s to %s not gated: %s",
+		    eps[0]->conf.name, p->src, m.addressee, why);
+
+	src = station_find(STATION_STATION, p->src);
+	for (i = 0; i < n; i++) {
+		if (engine_gate_send(eps[i], p->src, p->dst, p->info,
+		    p->infolen, now) == -1)
+			continue;
+		eps[i]->gated_msgs++;
+		log_info("port %s: gated message from %s to %s",
+		    eps[i]->conf.name, p->src, m.addressee);
+
+		if (src == NULL || src->pos_infolen == 0 ||
+		    (src->posit_gated != 0 &&
+		    now - src->posit_gated < GATE_POSIT_EVERY) ||
+		    engine_gate_send(eps[i], p->src, src->pos_dst,
+		    src->pos_info, src->pos_infolen, now) == -1)
+			continue;
+		src->posit_gated = now;
+		log_info("port %s: gated position of %s", eps[i]->conf.name,
+		    p->src);
+	}
+}
+
+/*
+ * Send a packet from APRS-IS on a port as third-party traffic, unless it
+ * was sent lately or the port has had its share this minute. Returns 0 if it
+ * was sent or queued, or -1.
+ */
+static int
+engine_gate_send(struct engine_port *ep, const char *src, const char *dst,
+    const char *info, size_t len, time_t now)
+{
+	char buf[AX25_MAX_INFO + 1], call[AX25_ADDRSTRLEN];
+	struct ax25_frame f;
+	int n;
+
+	if (ax25_ntop(&mycall, call, sizeof(call)) == NULL)
+		return -1;
+	n = snprintf(buf, sizeof(buf), "}%s>%s,TCPIP,%s*:%.*s", src, dst,
+	    call, (int)len, info);
+	if (n < 0 || n > AX25_MAX_INFO) {
+		log_info("port %s: packet from %s too long to gate",
+		    ep->conf.name, src);
+		return -1;
+	}
+	if (engine_frame(&f, &mycall, ep->conf.gate_path, ep->conf.gate_npath,
+	    buf, n) == -1)
+		return -1;
+	if (engine_sent(ep, &f, now)) {
+		log_debug("port %s: packet from %s sent lately, not gated "
+		    "again", ep->conf.name, src);
+		return -1;
+	}
+
+	if (ep->gate_minute != now / 60) {
+		ep->gate_minute = now / 60;
+		ep->gate_count = 0;
+	}
+	if (ep->gate_count >= GATE_RATE) {
+		log_warnx("port %s: gating more than %d a minute; dropped "
+		    "a packet from %s", ep->conf.name, GATE_RATE, src);
+		return -1;
+	}
+
+	if (engine_send(ep, FILTER_APRSIS, HEARD_NOT, &f) == -1)
+		return -1;
+	ep->gate_count++;
+	return 0;
+}
+
+/*
+ * Pass a frame heard on RF to APRS-IS, if the IGate rules allow it.
+ *
+ * With a delay on the port, one heard directly is held, to see if a
+ * digipeater repeats it. Whichever copy is uploaded first replaces it.
+ */
+static void
+engine_gate_rf(struct engine_port *ep, const struct ax25_frame *f)
+{
+	struct engine_held *h;
+	char line[APRSIS_MAXLINE + 1];
+	size_t len;
+	enum filter_heard heard;
+	int r;
+
+	heard = engine_heard(f);
+	r = gate_from_rf(f, &mycall, ep->conf.gate_is_to_rf, line,
+	    sizeof(line), &len);
+	if (r != GATE_OK) {
+		log_info("port %s: not gated: %s", ep->conf.name,
+		    gate_strerror(r));
+		return;
+	}
+	if (engine_blocked(ep->conf.id, FILTER_APRSIS, heard, f))
+		return;
+	h = engine_held_find(f);
+	if (ep->conf.gate_delay != 0 && heard == HEARD_DIRECT &&
+	    (h != NULL || engine_hold(ep, f, line, len) == 0))
+		return;
+	if (h != NULL)
+		engine_held_drop(h);
+	engine_is_tx(IMSG_RF_HEARD, line, len);
+}
+
+/* Find a held copy of a packet. */
+static struct engine_held *
+engine_held_find(const struct ax25_frame *f)
+{
+	struct engine_held *h;
+	struct ax25_frame hf;
+
+	TAILQ_FOREACH(h, &held, entry)
+		if (ax25_parse(h->frame, h->framelen, &hf) == 0 &&
+		    sent_same(&hf, f))
+			return h;
+	return NULL;
+}
+
+/*
+ * Hold the upload of a line for the delay of its port. Returns -1 if it
+ * cannot be held, and should go now.
+ */
+static int
+engine_hold(const struct engine_port *ep, const struct ax25_frame *f,
+    const char *line, size_t len)
+{
+	struct engine_held *h, *o;
+	struct timeval tv = { ep->conf.gate_delay, 0 };
+	ssize_t n;
+
+	if (nheld >= GATE_HELD_MAX || len > sizeof(h->line) ||
+	    (h = calloc(1, sizeof(*h))) == NULL)
+		return -1;
+	if ((n = ax25_encode(f, h->frame, sizeof(h->frame))) == -1) {
+		free(h);
+		return -1;
+	}
+	h->framelen = n;
+	memcpy(h->line, line, len);
+	h->linelen = len;
+	h->due = getmonotime() + ep->conf.gate_delay;
+
+	/* Ports may have different delays. */
+	TAILQ_FOREACH_REVERSE(o, &held, held_head, entry)
+		if (o->due <= h->due)
+			break;
+	if (o != NULL)
+		TAILQ_INSERT_AFTER(&held, o, h, entry);
+	else {
+		TAILQ_INSERT_HEAD(&held, h, entry);
+		evtimer_add(&ev_held, &tv);
+	}
+	nheld++;
+	return 0;
+}
+
+static void
+engine_held_drop(struct engine_held *h)
+{
+	TAILQ_REMOVE(&held, h, entry);
+	nheld--;
+	free(h);
+}
+
+/* Upload what has been held for long enough. */
+static void
+engine_held_due(int fd, short event, void *arg)
+{
+	struct engine_held *h;
+	struct timeval tv = { 0, 0 };
+	time_t now;
+
+	now = getmonotime();
+	while ((h = TAILQ_FIRST(&held)) != NULL) {
+		if (h->due > now) {
+			tv.tv_sec = h->due - now;
+			evtimer_add(&ev_held, &tv);
+			break;
+		}
+		engine_is_tx(IMSG_RF_HEARD, h->line, h->linelen);
+		engine_held_drop(h);
+	}
+}
+
+/*
+ * Answer a query heard on a port, if it is for us and we have what it asks
+ * for: a general query for all stations, or for those in an area that we
+ * are in, or one in a message to one of our callsigns. Other queries are
+ * ignored, as the protocol asks. Those in messages never carry a number and
+ * are not acked.
+ */
+static void
+engine_query(struct engine_port *ep, const struct ax25_frame *f)
+{
+	struct aprs_query q;
+	struct beacon *pos = NULL, *st = NULL;
+	struct filter_here here;
+	char call[AX25_ADDRSTRLEN], reply[AX25_MAX_INFO + 1];
+	int all, len = 0, objects = 0;
+
+	if (aprs_parse_query((const char *)f->info, f->infolen, &q) == -1 ||
+	    engine_own(&f->src) ||
+	    ax25_ntop(&f->src, call, sizeof(call)) == NULL)
+		return;
+	all = q.addressee[0] == '\0';
+	if (!all && !engine_own_call(q.addressee))
+		return;
+	if (q.has_area) {
+		engine_here(&here);
+		if (!here.known ||
+		    aprs_km(here.lat, here.lon, q.lat, q.lon) > q.km)
+			return;
+	}
+
+	if (strcmp(q.type, all ? "APRS" : "APRSP") == 0)
+		pos = beacon_find(BEACON_POSITION, "");
+	if (strcmp(q.type, all ? "APRS" : "APRSS") == 0)
+		st = beacon_find(BEACON_STATUS, "");
+	if (!all && strcmp(q.type, "APRSO") == 0)
+		objects = beacon_objects(ep);
+	if (!all && (strcmp(q.type, "APRST") == 0 ||
+	    strcmp(q.type, "PING") == 0))
+		len = engine_trace(f, call, reply, sizeof(reply));
+	if (all && strcmp(q.type, "IGATE") == 0 && ep->conf.gate_rf_to_is &&
+	    iev_aprsis != NULL)
+		len = engine_capabilities(ep, reply, sizeof(reply));
+	if (pos == NULL && st == NULL && objects == 0 && len <= 0)
+		return;
+
+	if (!engine_may_reply(ep, q.type, call))
+		return;
+	if (pos != NULL)
+		beacon_send_now(pos, ep);
+	if (st != NULL)
+		beacon_send_now(st, ep);
+	if (objects > 0)
+		beacon_objects_now(ep);
+	if (len > 0)
+		engine_tx(ep, &mycall, ep->conf.path, ep->conf.npath, reply,
+		    len);
+}
+
+/*
+ * The reply to ?APRST or ?PING?: a message back to the sender with the
+ * header of the query as we heard it, cut short if it is long. Returns its
+ * length, or -1.
+ */
+static int
+engine_trace(const struct ax25_frame *f, const char *call, char *reply,
+    size_t size)
+{
+	char line[TNC2_STRLEN];
+	const char *colon;
+	ssize_t len;
+	int n;
+
+	if ((len = tnc2_format(f, line, sizeof(line))) == -1 ||
+	    (colon = memchr(line, ':', len)) == NULL)
+		return -1;
+	len = colon - line;
+	if (len > APRS_MSG_TEXT_MAX - 1)
+		len = APRS_MSG_TEXT_MAX - 1;
+	n = snprintf(reply, size, ":%-9s:%.*s:", call, (int)len, line);
+	return n < 0 || (size_t)n >= size ? -1 : n;
+}
+
+/*
+ * The reply to ?IGATE?: the messages gated to RF on the port, and the
+ * stations local to it now, which are both zero on a port we do not gate
+ * to. Returns its length, or -1.
+ */
+static int
+engine_capabilities(const struct engine_port *ep, char *reply, size_t size)
+{
+	int locals, n;
+
+	locals = ep->conf.gate_is_to_rf ?
+	    gate_count_local(ep, getmonotime()) : 0;
+	n = snprintf(reply, size, "<IGATE,MSG_CNT=%lu,LOC_CNT=%d",
+	    ep->gated_msgs, locals);
+	return n < 0 || (size_t)n >= size ? -1 : n;
+}
+
+/*
+ * Decide whether to reply to a query heard on a port. Nothing is sent on
+ * a receive-only port, and at most one reply every APRSD_QUERY_HOLDOFF
+ * seconds on each port, so a busy or hostile channel cannot make us
+ * transmit more than that.
+ */
+static int
+engine_may_reply(struct engine_port *ep, const char *what, const char *call)
+{
+	time_t now;
+
+	if (ep->conf.rxonly) {
+		log_info("port %s: ?%s query from %s, port is receive-only",
+		    ep->conf.name, what, call);
+		return 0;
+	}
+	now = getmonotime();
+	if (ep->last_query_reply != 0 &&
+	    now - ep->last_query_reply < APRSD_QUERY_HOLDOFF) {
+		log_info("port %s: ?%s query from %s, answered one recently",
+		    ep->conf.name, what, call);
+		return 0;
+	}
+	ep->last_query_reply = now;
+	log_info("port %s: answering ?%s query from %s", ep->conf.name, what,
+	    call);
+	return 1;
+}
+
+/* May a packet be sent on a port now, rather than wait for a gap to end? */
+int
+engine_tx_open(struct engine_port *ep)
+{
+	return !evtimer_pending(&ep->ev_gap, NULL) ||
+	    (ep->txqlen == 0 && ep->batched < ep->conf.batch);
+}
+
+/* Make the frame of an APRS packet from src, one of our callsigns. */
+static int
+engine_frame(struct ax25_frame *f, const struct ax25_addr *src,
+    const struct ax25_addr *path, int npath, const char *info, size_t len)
+{
+	int i;
+
+	if (npath < 0 || npath > AX25_MAX_DIGIS)
+		return -1;
+	memset(f, 0, sizeof(*f));
+	if (!ax25_aton(APRSD_TOCALL, &f->dst))
+		fatalx("engine: bad tocall");
+	f->src = *src;
+	ax25_set_command(f, 1);
+	for (i = 0; i < npath; i++) {
+		f->digis[i] = path[i];
+		ax25_digi_set_used(&f->digis[i], 0);
+	}
+	f->ndigis = npath;
+	f->ctrl = AX25_CTRL_UI;
+	f->pid = AX25_PID_NOL3;
+	f->info = (const uint8_t *)info;
+	f->infolen = len;
+	return 0;
+}
+
+/*
+ * Send an APRS packet of our own on a port, by the given path. Returns -1
+ * if it was dropped.
+ */
+int
+engine_tx(struct engine_port *ep, const struct ax25_addr *src,
+    const struct ax25_addr *path, int npath, const char *info, size_t len)
+{
+	struct ax25_frame f;
+
+	if (engine_frame(&f, src, path, npath, info, len) == -1)
+		return -1;
+	return engine_send(ep, FILTER_ENGINE, HEARD_NOT, &f);
+}
+
+/* Is a copy of a packet waiting to be sent on a port? */
+static int
+engine_tx_queued(struct engine_port *ep, const struct ax25_frame *f)
+{
+	struct engine_txq *q;
+	struct ax25_frame qf;
+
+	TAILQ_FOREACH(q, &ep->txq, entry)
+		if (ax25_parse(q->frame, q->len, &qf) == 0 &&
+		    sent_same(&qf, f))
+			return 1;
+	return 0;
+}
+
+/* Is a packet waiting to be sent on a port, or was it sent there lately? */
+static int
+engine_sent(struct engine_port *ep, const struct ax25_frame *f, time_t now)
+{
+	return engine_tx_queued(ep, f) ||
+	    sent_lately(f, ep->conf.id, now);
+}
+
+/* Was a frame heard from its sender, or from a digipeater? */
+static enum filter_heard
+engine_heard(const struct ax25_frame *f)
+{
+	int i;
+
+	for (i = 0; i < f->ndigis; i++)
+		if (ax25_digi_used(&f->digis[i]))
+			return HEARD_DIGIPEATED;
+	return HEARD_DIRECT;
+}
+
+/* Where this station is, if it has a position. */
+static void
+engine_here(struct filter_here *here)
+{
+	struct beacon *b;
+
+	memset(here, 0, sizeof(*here));
+	if ((b = beacon_find(BEACON_POSITION, "")) == NULL)
+		return;
+	here->known = 1;
+	here->lat = b->conf.lat;
+	here->lon = b->conf.lon;
+}
+
+/*
+ * Does a filter rule block a frame that is about to be sent? from and to
+ * are ports, FILTER_APRSIS or FILTER_ENGINE. It is logged if so.
+ */
+static int
+engine_blocked(int from, int to, enum filter_heard heard,
+    const struct ax25_frame *f)
+{
+	const struct filter_rule *r;
+	struct filter_here here;
+	struct engine_port *ep;
+	char call[AX25_ADDRSTRLEN];
+
+	if (nfilters == 0)
+		return 0;
+	engine_here(&here);
+	if ((r = filter_check(filters, nfilters, from, to, heard, &here,
+	    f)) == NULL)
+		return 0;
+	if (ax25_ntop(&f->src, call, sizeof(call)) == NULL)
+		strlcpy(call, "?", sizeof(call));
+	ep = engine_port_find(to);
+	log_info("%s%s: packet from %s blocked by the filter on line %d",
+	    ep != NULL ? "port " : "", ep != NULL ? ep->conf.name : "aprsis",
+	    call, r->lineno);
+	return 1;
+}
+
+/*
+ * Send a frame on a port, unless a filter blocks it, or queue it until the
+ * port may send again. from and heard say where it came from. Returns -1 if
+ * it was dropped.
+ */
+static int
+engine_send(struct engine_port *ep, int from, enum filter_heard heard,
+    const struct ax25_frame *f)
+{
+	struct engine_txq *q;
+	uint8_t frame[AX25_MAX_FRAME];
+	ssize_t n;
+
+	if (ep->conf.rxonly || engine_blocked(from, ep->conf.id, heard, f))
+		return -1;
+	if ((n = ax25_encode(f, frame, sizeof(frame))) == -1) {
+		log_warnx("engine: port %s: cannot encode frame",
+		    ep->conf.name);
+		return -1;
+	}
+
+	if (!ep->up || engine_tx_open(ep)) {
+		engine_tx_frame(ep, frame, n);
+		return ep->up ? 0 : -1;
+	}
+	/* A repeat is no use while the last copy is still waiting. */
+	if (engine_tx_queued(ep, f))
+		return 0;
+	if (ep->txqlen >= ep->conf.queue) {
+		log_warnx("port %s: queue is full, dropped a packet",
+		    ep->conf.name);
+		return -1;
+	}
+	if ((q = calloc(1, sizeof(*q))) == NULL) {
+		log_warn("port %s: calloc", ep->conf.name);
+		return -1;
+	}
+	memcpy(q->frame, frame, n);
+	q->len = n;
+	TAILQ_INSERT_TAIL(&ep->txq, q, entry);
+	ep->txqlen++;
+	return 0;
+}
+
+/*
+ * A gap is over: send the next batch, or drop it all if the port is down.
+ * Reports are not queued, so if one is due it leads every other batch, or
+ * a queue that is never empty would keep it from being sent.
+ */
+static void
+engine_tx_next(int fd, short event, void *arg)
+{
+	struct engine_port *ep = arg;
+	struct engine_txq *q;
+	int n = 0;
+
+	if (ep->up && ep->txqlen > 0) {
+		if (ep->yield) {
+			beacon_run();
+			if (evtimer_pending(&ep->ev_gap, NULL))
+				n = ep->batched;
+		}
+		ep->yield = !ep->yield;
+	}
+	for (; !ep->up || n < ep->conf.batch; n++) {
+		if ((q = TAILQ_FIRST(&ep->txq)) == NULL)
+			break;
+		TAILQ_REMOVE(&ep->txq, q, entry);
+		ep->txqlen--;
+		engine_tx_frame(ep, q->frame, q->len);
+		free(q);
+	}
+}
+
+/*
+ * Log a frame, pass it to the port process and note that it was sent,
+ * unless the port is down. The first of a batch starts a gap.
+ */
+static void
+engine_tx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
+{
+	struct ax25_frame f;
+	struct timeval tv = { ep->conf.gap, 0 };
+	char line[TNC2_STRLEN], vline[UTIL_VIS_SIZE(TNC2_STRLEN)];
+	ssize_t linelen;
+
+	if (ax25_parse(frame, len, &f) == -1)
+		return;		/* not expected, as we encoded it */
+	if ((linelen = tnc2_format(&f, line, sizeof(line))) != -1) {
+		util_vis(vline, line, linelen);
+		log_info("port %s: %s %s", ep->conf.name,
+		    ep->up ? "sent" : "down, not sent:", vline);
+	}
+	if (!ep->up)
+		return;
+	imsg_compose_event(iev_port, IMSG_FRAME_TX, ep->conf.id, 0, -1,
+	    frame, len);
+	ep->tx_frames++;
+	sent_note(&f, ep->conf.id, getmonotime());
+	if (ep->conf.gap == 0)
+		return;
+	if (!evtimer_pending(&ep->ev_gap, NULL)) {
+		ep->batched = 0;
+		evtimer_add(&ep->ev_gap, &tv);
+	}
+	ep->batched++;
+}
+
+/* The net time of APRS-IS, or 0 if there is no aprsis block. */
+int
+engine_aprsis_net_time(void)
+{
+	return aprsis_net_time;
+}
+
+int
+engine_aprsis_up(void)
+{
+	return aprsis_up;
+}
+
+/*
+ * Upload one of our own packets to APRS-IS, from src, one of our
+ * callsigns. We are logged in as mycall, and the server adds the q
+ * construct that says so. Returns -1 if it cannot be sent.
+ */
+int
+engine_upload(const struct ax25_addr *src, const char *info, size_t len)
+{
+	struct ax25_addr path;
+	struct ax25_frame f;
+	char line[APRSIS_MAXLINE + 1];
+	ssize_t n;
+
+	if (!aprsis_up || !ax25_aton("TCPIP", &path) ||
+	    engine_frame(&f, src, &path, 1, info, len) == -1)
+		return -1;
+	/* Shown as TCPIP*, as it did come by the Internet. */
+	ax25_digi_set_used(&f.digis[0], 1);
+	if (engine_blocked(FILTER_ENGINE, FILTER_APRSIS, HEARD_NOT, &f) ||
+	    (n = tnc2_format(&f, line, sizeof(line))) == -1)
+		return -1;
+	engine_is_tx(IMSG_OWN_TX, line, n);
+	return 0;
+}
+
+/* Pass a line to the APRS-IS process, if there still is one. */
+static void
+engine_is_tx(int type, const char *line, size_t len)
+{
+	if (iev_aprsis == NULL)
+		return;
+	is_tx++;
+	imsg_compose_event(iev_aprsis, type, 0, 0, -1, line, len);
+}
+
+/* How many lines came from APRS-IS, went to it, and were dropped instead. */
+void
+engine_aprsis_counts(unsigned long *rx, unsigned long *tx,
+    unsigned long *dropped)
+{
+	*rx = is_rx;
+	*tx = is_tx - is_dropped;
+	*dropped = is_dropped;
+}

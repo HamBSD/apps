@@ -1,0 +1,48 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#ifndef SHARED_H
+#define SHARED_H
+
+/*
+ * What aprsctl(8) needs to know as well as aprsd(8): the sizes of what is
+ * kept about stations and ports, and what kinds there are.
+ */
+
+#include "aprs.h"
+
+#define APRSD_MAX_PORTS		16
+#define APRSD_PORT_NAME_MAX	16
+#define APRSD_PORT_APRSIS	"aprsis"	/* APRS-IS, named like a port */
+
+#define STATION_NAME_MAX	10	/* callsign or object name, and NUL */
+#define STATION_PATH_MAX	133	/* path, and NUL; longer ones are cut */
+#define STATION_TEXT_MAX	64	/* stored comment and status text */
+
+enum station_kind {
+	STATION_STATION,
+	STATION_OBJECT,
+	STATION_ITEM
+};
+
+enum beacon_type {
+	BEACON_POSITION,		/* the station's own position */
+	BEACON_STATUS,			/* the station's own status */
+	BEACON_OBJECT,
+	BEACON_ITEM
+};
+
+#endif /* SHARED_H */

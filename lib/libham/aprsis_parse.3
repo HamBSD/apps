@@ -1,0 +1,131 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 24 2026 $
+.Dt APRSIS_PARSE 3
+.Os
+.Sh NAME
+.Nm aprsis_parse
+.Nd read packets from APRS-IS
+.Sh SYNOPSIS
+.In ham/aprsis.h
+.Ft int
+.Fn aprsis_parse "const char *line" "size_t len" "struct aprsis_packet *packet"
+.Sh DESCRIPTION
+The APRS Internet Service (APRS-IS) carries packets as lines of text, in
+the TNC2 format:
+.Pp
+.Dl N0CALL-9>APRS,WIDE1*,qAR,N0CALL-10:>Hello
+.Pp
+APRS-IS allows callsigns that AX.25 does not, and adds a q construct to the
+path, which says how the packet came to APRS-IS.
+.Pp
+Programs that use this function must be linked with
+.Fl lham .
+.Pp
+.Fn aprsis_parse
+reads the
+.Fa len
+bytes of
+.Fa line ,
+a line without its CR and LF, and fills in
+.Fa packet :
+.Bd -literal -offset indent
+struct aprsis_packet {
+	char		 src[APRSIS_CALL_MAX + 1];
+	char		 dst[APRSIS_CALL_MAX + 1];
+	const char	*path[APRSIS_PATH_MAX];
+	int		 npath;
+	int		 q;
+	const char	*info;
+	size_t		 infolen;
+	/* and private members */
+};
+.Ed
+.Pp
+.Fa src ,
+.Fa dst
+and the
+.Fa npath
+elements of
+.Fa path
+are strings.
+The elements of
+.Fa path
+point into
+.Fa packet ,
+so it must not be copied by assignment.
+An element keeps its asterisk, if it has one.
+.Fa q
+is the index in
+.Fa path
+of the q construct, or \-1 if there is none.
+The elements before it are the path that the packet had when it came to
+APRS-IS, and those after it are callsigns and the names or addresses of
+servers.
+.Fa info
+is the information field, of
+.Fa infolen
+bytes.
+It points into
+.Fa line
+and does not end with a NUL.
+.Pp
+A line is a packet if:
+.Bl -bullet
+.It
+It is at most
+.Dv APRSIS_MAXLINE
+bytes long, and has no CR or LF.
+.It
+The source, the destination and each element of the path are callsigns of
+up to
+.Dv APRSIS_CALL_MAX
+characters: letters of either case and digits, which can be followed by one
+hyphen and an SSID of letters and digits.
+In the path, the SSID is one or two characters and not
+.Ql 0 ,
+and an element can end with an asterisk, which is not counted.
+.It
+There is at most one q construct, and it is not the last element of the path.
+After it, an element can also be an IPv4 address (8 hexadecimal digits) or an
+IPv6 address (32 hexadecimal digits).
+.It
+The information field is not empty.
+.El
+.Sh RETURN VALUES
+.Fn aprsis_parse
+returns 0, or \-1 if the line is not a packet, such as a comment from the
+server, which starts with
+.Ql # .
+In that case,
+.Fa packet
+must not be used.
+.Va errno
+is not set.
+.Sh SEE ALSO
+.Xr tnc2_parse 3
+.Sh STANDARDS
+.Rs
+.%T Connecting to APRS-IS
+.%U http://www.aprs-is.net/Connecting.aspx
+.Re
+.Pp
+.Fn aprsis_parse
+accepts some packets that break the rules on that page, as aprsc relays them.
+A callsign can be shorter than three characters, and the SSID of the source
+or the destination can be
+.Ql 0
+or longer than two characters.

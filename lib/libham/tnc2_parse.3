@@ -1,0 +1,124 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 24 2026 $
+.Dt TNC2_PARSE 3
+.Os
+.Sh NAME
+.Nm tnc2_parse ,
+.Nm tnc2_format
+.Nd read and write AX.25 frames as text
+.Sh SYNOPSIS
+.In ham/tnc2.h
+.Ft int
+.Fn tnc2_parse "const char *line" "size_t len" "struct ax25_frame *frame"
+.Ft ssize_t
+.Fn tnc2_format "const struct ax25_frame *frame" "char *out" "size_t outlen"
+.Sh DESCRIPTION
+TNC2 is the text format in which TNCs, and many programs, show AX.25 frames:
+.Pp
+.Dl N0CALL-9>APRS,DIGI1,WIDE1*,WIDE2-1:>Hello
+.Pp
+The source and the destination are followed by the path and, after the first
+colon, the information field.
+An asterisk marks the last digipeater in the path that has repeated the frame.
+.Pp
+Programs that use these functions must be linked with
+.Fl lham .
+.Pp
+Lines from APRS-IS look the same, but can hold callsigns that AX.25 does not
+allow, and q constructs.
+Read them with
+.Xr aprsis_parse 3 .
+.Pp
+.Fn tnc2_parse
+reads the
+.Fa len
+bytes of
+.Fa line ,
+which must not include the line ending, and fills in
+.Fa frame ,
+which is described in
+.Xr ax25_parse 3 .
+The addresses must be ones that
+.Xr ax25_aton 3
+accepts, and there can be at most
+.Dv AX25_MAX_DIGIS
+digipeaters.
+All those up to the last with an asterisk are marked as having repeated the
+frame.
+The format does not show the control field or the protocol identifier, so
+they are set to
+.Dv AX25_CTRL_UI
+and
+.Dv AX25_PID_NOL3 ,
+as in APRS packets.
+The information field can be empty.
+It points into
+.Fa line .
+.Pp
+.Fn tnc2_format
+writes
+.Fa frame ,
+such as one from
+.Xr ax25_parse 3 ,
+as a line of text to
+.Fa out ,
+which is
+.Fa outlen
+bytes long.
+The line ends with a NUL.
+A buffer of
+.Dv TNC2_STRLEN
+bytes is large enough for any frame from
+.Xr ax25_parse 3 ,
+including the NUL.
+.Sh RETURN VALUES
+.Fn tnc2_parse
+returns 0, or \-1 if the line is not a frame, holds a CR or LF, or has an
+information field of more than
+.Dv AX25_MAX_INFO
+bytes.
+.Pp
+.Fn tnc2_format
+returns the length of the line without its NUL, or \-1 if the line does not
+fit in
+.Fa out
+or the frame has an address that is not valid or too many digipeaters.
+.Pp
+Neither function says why it failed in
+.Va errno .
+.Sh SEE ALSO
+.Xr aprsis_parse 3 ,
+.Xr ax25_aton 3 ,
+.Xr ax25_parse 3
+.Sh CAVEATS
+.Fn tnc2_format
+copies the information field as it is.
+It can hold any bytes, so use the length returned and not
+.Xr strlen 3 ,
+and print the line with
+.Xr strvisx 3 .
+A line with a CR or LF in that field cannot be read back with
+.Fn tnc2_parse .
+.Pp
+A line from
+.Fn tnc2_format
+is not ready to be sent to APRS-IS.
+It can hold a CR or LF, which would let whoever sent the packet add lines of
+their own, and can be longer than the
+.Dv APRSIS_MAXLINE
+bytes allowed there.
+An IGate must also check that the packet may be gated, and add a q construct.

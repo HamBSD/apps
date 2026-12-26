@@ -1,0 +1,269 @@
+/*
+ * Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+ *
+ * Permission to use, copy, modify, and distribute this software for any
+ * purpose with or without fee is hereby granted, provided that the above
+ * copyright notice and this permission notice appear in all copies.
+ *
+ * THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+ * WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+ * MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+ * ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+ * WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+ * ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+ * OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+ */
+
+#include <sys/types.h>
+#include <sys/queue.h>
+#include <sys/tree.h>
+
+#include <event.h>
+#include <imsg.h>
+#include <stdio.h>
+#include <string.h>
+#include <time.h>
+
+#include <ham/ax25.h>
+
+#include "aprs.h"
+#include "aprsd.h"
+#include "fake.h"
+#include "test.h"
+
+/*
+ * When beacons are sent, how many there may be, and what happens to our own
+ * objects and items when another station sends one with the same name.
+ */
+
+static int
+try_add(enum beacon_type type, const char *name, int runtime, uint32_t ports)
+{
+	struct beacon_conf bc;
+	char err[128];
+
+	memset(&bc, 0, sizeof(bc));
+	bc.type = type;
+	strlcpy(bc.name, name, sizeof(bc.name));
+	bc.symtable = '/';
+	bc.symcode = 'r';
+	bc.ports = ports;
+	return beacon_add(&bc, runtime, err, sizeof(err));
+}
+
+static void
+add(enum beacon_type type, const char *name, int runtime)
+{
+	CHECK(try_add(type, name, runtime, 1) == 0);
+}
+
+/* How many packets does the port send of all that is due? */
+static int
+sends(void)
+{
+	fake_ntx = 0;
+	beacon_run();
+	return fake_ntx;
+}
+
+static void
+test_taken(void)
+{
+	/* One that is taken over is not sent. */
+	add(BEACON_OBJECT, "NET", 1);
+	CHECK(sends());
+	add(BEACON_OBJECT, "NET", 1);
+	beacon_taken("G4AAA", "NET", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+	CHECK(!sends());
+
+	/* Adding it again takes the name back. */
+	add(BEACON_OBJECT, "NET", 1);
+	CHECK(sends());
+
+	/* Our own copies, from mycall or a port's callsign, do not count. */
+	beacon_taken("N0CALL-10", "NET", 1);
+	beacon_taken("N0CALL-11", "NET", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
+	/* Nor do other names, but another SSID is another station. */
+	beacon_taken("G4AAA", "NET2", 1);
+	beacon_taken("G4AAA", "net", 1);
+	beacon_taken("G4AAA", "", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
+	CHECK(beacon_find(BEACON_POSITION, "") != NULL);
+	beacon_taken("N0CALL-12", "NET", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+
+	/* Another station's kill stops ours too, but our own does not. */
+	add(BEACON_OBJECT, "NET", 1);
+	beacon_taken("N0CALL-10", "NET", 0);
+	beacon_taken("N0CALL-11", "NET", 0);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
+	beacon_taken("G4AAA", "NET", 0);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+	CHECK(!sends());
+
+	/* Items share the names of objects. */
+	add(BEACON_ITEM, "CAR", 1);
+	beacon_taken("G4AAA", "CAR", 1);
+	CHECK(beacon_find(BEACON_ITEM, "CAR") == NULL);
+
+	/* The kill of one that is taken over is not sent. */
+	add(BEACON_OBJECT, "NET", 1);
+	CHECK(beacon_kill(BEACON_OBJECT, "NET") == 0);
+	beacon_taken("G4AAA", "NET", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+	CHECK(!sends());
+}
+
+/*
+ * A change goes out at once, again within the net time, and then at each
+ * regular turn.
+ */
+static void
+test_schedule(void)
+{
+	struct beacon *b;
+	time_t last;
+	int n;
+
+	add(BEACON_ITEM, "CAR", 1);
+	fake_nuploads = 0;
+	CHECK(sends() == 1);
+	CHECK(fake_nuploads == 1);
+	CHECK_STR(fake_last, ")CAR!0000.00N/00000.00Er");
+	b = beacon_find(BEACON_ITEM, "CAR");
+	CHECK(b->last == fake_now);
+	CHECK(b->next > fake_now);
+	CHECK(b->next - fake_now < NET_TIME_DEFAULT / 2);
+	CHECK(sends() == 0);
+
+	/* If the port is busy or down, it is sent once it can be. */
+	fake_now = b->next;
+	fake_busy = 1;
+	CHECK(sends() == 0);
+	fake_busy = 0;
+	CHECK(sends() >= 1);
+	CHECK(b->last == fake_now);
+	fake_ports[0].up = 0;
+	beacon_link(0);
+	fake_now += NET_TIME_DEFAULT;
+	CHECK(sends() == 0);
+	fake_ports[0].up = 1;
+	beacon_link(0);
+	fake_now += NET_TIME_DEFAULT;
+	CHECK(sends() >= 1);
+	CHECK(b->last == fake_now);
+
+	/* A kill is repeated until the regular turn has passed. */
+	CHECK(beacon_kill(BEACON_ITEM, "CAR") == 0);
+	CHECK(beacon_kill(BEACON_ITEM, "CAR") == -1);
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, ")CAR_0000.00N/00000.00Er");
+	last = fake_now;
+	for (n = 1; (b = beacon_find(BEACON_ITEM, "CAR")) != NULL &&
+	    n < 20; n++) {
+		CHECK(b->next > fake_now);
+		fake_now = b->next;
+		sends();
+	}
+	CHECK(b == NULL);
+	CHECK(n > 2);
+	CHECK(fake_now - last >= NET_TIME_DEFAULT);
+	CHECK(fake_now - last <= 3 * NET_TIME_DEFAULT);
+}
+
+/* No more are accepted than fit in the net time of the port. */
+static void
+test_net_time(void)
+{
+	struct net net;
+	struct beacon *b;
+	char name[APRS_NAME_MAX + 1];
+	int i, max, n;
+
+	net_init(&net, fake_ports[0].conf.net_time, fake_ports[0].conf.batch,
+	    fake_ports[0].conf.gap);
+	max = net_max(&net);
+	CHECK(max > 1 && max < BEACON_MAX);
+	/* The position beacon counts as one. */
+	for (i = 1; i < max; i++) {
+		snprintf(name, sizeof(name), "OBJ%d", i);
+		add(BEACON_OBJECT, name, 1);
+	}
+	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 1) == -1);
+	/* One of the same name takes its place, even as an item. */
+	add(BEACON_ITEM, "OBJ1", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "OBJ1") == NULL);
+	/* Killed ones do not count. */
+	CHECK(beacon_kill(BEACON_OBJECT, "OBJ1") == 0);
+	add(BEACON_OBJECT, "MORE", 1);
+	CHECK(try_add(BEACON_OBJECT, "MORE2", 1, 1) == -1);
+
+	/* Each gets its turn within a net time, though a batch is 4. */
+	fake_now += 5 * NET_TIME_DEFAULT;
+	for (i = 0; i < 5 * NET_TIME_DEFAULT; i++, fake_now++)
+		beacon_run();
+	n = 0;
+	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
+		CHECK(fake_now - b->last <= NET_TIME_DEFAULT);
+		n++;
+	}
+	CHECK(n == max);
+	for (i = 1; i < max; i++) {
+		snprintf(name, sizeof(name), "OBJ%d", i);
+		beacon_taken("G4AAA", name, 1);
+	}
+	beacon_taken("G4AAA", "MORE", 1);
+}
+
+/* When the list is full, a killed one can make room for a new one. */
+static void
+test_room(void)
+{
+	char name[APRS_NAME_MAX + 1];
+	int i;
+
+	/* These go to APRS-IS only, so the net time is no limit. */
+	for (i = 1; i < BEACON_MAX; i++) {
+		snprintf(name, sizeof(name), "OBJ%d", i);
+		CHECK(try_add(BEACON_OBJECT, name, 1, 0) == 0);
+	}
+	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 0) == -1);
+
+	/* Not while its kill is still to be sent. */
+	CHECK(beacon_kill(BEACON_OBJECT, "OBJ1") == 0);
+	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 0) == -1);
+	/* Unless that waits for a connection that is down. */
+	fake_aprsis_up = 0;
+	beacon_link(BEACON_SLOT_IS);
+	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 0) == 0);
+	CHECK(beacon_find(BEACON_OBJECT, "OBJ1") == NULL);
+	CHECK(beacon_find(BEACON_OBJECT, "OBJ2") != NULL);
+	fake_aprsis_up = 1;
+	beacon_link(BEACON_SLOT_IS);
+}
+
+int
+main(void)
+{
+	CHECK(ax25_aton("N0CALL-10", &fake_mycall));
+	/* The port has a callsign of its own. */
+	fake_port("vhf", "N0CALL-11")->conf.gap = 60;
+	fake_aprsis = fake_aprsis_up = 1;
+
+	event_init();
+	/* APRS-IS may be heard before the configuration is complete. */
+	add(BEACON_OBJECT, "EARLY", 0);
+	beacon_taken("G4AAA", "EARLY", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "EARLY") == NULL);
+	add(BEACON_POSITION, "", 0);
+	beacon_init();
+
+	test_taken();
+	test_schedule();
+	test_net_time();
+	test_room();
+
+	TEST_DONE();
+}
