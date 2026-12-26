@@ -61,6 +61,11 @@ test_uncompressed(void)
 	CHECK(p.ambiguity == 4);
 	CHECK(p.lat == 49000000 && p.lon == -72000000);
 
+	/* Degrees cannot be blank. */
+	CHECK(aprs_parse_position(S("!4   .  N/07201.75W-"), &p, &off) == -1);
+	CHECK(aprs_parse_position(S("!4903.50N/07   .  W-"), &p, &off) == -1);
+	CHECK(aprs_parse_position(S("!    .  N/     .  W-"), &p, &off) == -1);
+
 	/* Out of range or malformed. */
 	CHECK(aprs_parse_position(S("!9103.50N/07201.75W-"), &p, &off) == -1);
 	CHECK(aprs_parse_position(S("!4963.50N/07201.75W-"), &p, &off) == -1);
@@ -145,6 +150,9 @@ test_mice(void)
 	CHECK(aprs_parse_mice("332UZZ", S("`(_fl!Kv/"), &p, &off) == 0);
 	CHECK(p.ambiguity == 2);
 	CHECK(p.lat == 33416667 && p.lon < 0);
+	CHECK(aprs_parse_mice("33ZZZZ", S("`(_fl!Kv/"), &p, &off) == 0);
+	CHECK(p.ambiguity == 4);
+	CHECK(aprs_parse_mice("3KZZZZ", S("`(_fl!Kv/"), &p, &off) == -1);
 
 	CHECK(aprs_parse_mice("332MVT", S("`(_fl!Kv/"), &p, &off) == -1);
 	CHECK(aprs_parse_mice("932UVT", S("`(_fl!Kv/"), &p, &off) == -1);

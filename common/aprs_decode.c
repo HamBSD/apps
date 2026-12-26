@@ -79,7 +79,8 @@ aprs_parse_wide(const char *hop, int *n, int *left)
 
 /*
  * Decode "DDMM.hhN" (lat, degdigits 2) or "DDDMM.hhW" (lon, degdigits 3).
- * Digits blanked for ambiguity count towards *amb and are read as zero.
+ * Digits blanked for ambiguity count towards *amb and are read as zero. Only
+ * those of the minutes may be blank.
  */
 static int
 parse_coord(const char *s, int degdigits, char pos, char neg, long *udeg,
@@ -91,7 +92,7 @@ parse_coord(const char *s, int degdigits, char pos, char neg, long *udeg,
 
 	n = degdigits + 6;
 	memcpy(d, s, n);
-	for (i = n - 2; i >= 0; i--) {
+	for (i = n - 2; i >= degdigits; i--) {
 		if (i == degdigits + 2)
 			continue;		/* the '.' */
 		if (d[i] != ' ')
@@ -224,7 +225,7 @@ parse_body(const char *s, size_t len, struct aprs_position *p,
 	int amb, lonamb;
 
 	memset(p, 0, sizeof(*p));
-	if (len >= 19 && (digit(s[0]) || s[0] == ' ')) {
+	if (len >= 19 && digit(s[0])) {
 		/* Uncompressed: DDMM.hhN T DDDMM.hhW C */
 		if (parse_coord(s, 2, 'N', 'S', &p->lat, &amb) == -1 ||
 		    parse_coord(s + 9, 3, 'E', 'W', &p->lon, &lonamb) == -1 ||
