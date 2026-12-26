@@ -138,6 +138,8 @@ test_mice(void)
 	/* Minutes under ten are sent as 88 to 97. */
 	CHECK(aprs_parse_mice("332UVT", S("`(Xfl!Kv/"), &p, &off) == 0);
 	CHECK(p.lon == -112012333);
+	CHECK(aprs_parse_mice("332UVT", S("`(Ofl!Kv/"), &p, &off) == 0);
+	CHECK(p.lon == -112862333);
 
 	/* Ambiguity: K, L and Z are blanks. */
 	CHECK(aprs_parse_mice("332UZZ", S("`(_fl!Kv/"), &p, &off) == 0);

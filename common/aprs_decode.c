@@ -116,7 +116,7 @@ parse_coord(const char *s, int degdigits, char pos, char neg, long *udeg,
 		return -1;
 
 	/* microdegrees = (deg + (min + hun / 100) / 60) * 10^6, rounded */
-	*udeg = deg * 1000000L + ((min * 100 + hun) * 1000000L + 3000) / 6000;
+	*udeg = deg * 1000000L + ((min * 100 + hun) * 1000000LL + 3000) / 6000;
 	if (*udeg > (degdigits == 2 ? 90000000L : 180000000L))
 		return -1;
 	if (d[n - 1] == neg)
@@ -356,7 +356,7 @@ aprs_parse_mice(const char *dst, const char *info, size_t len,
 	hun = info[3] - 28;
 	if (deg > 179 || min > 59 || hun > 99)
 		return -1;
-	p->lon = deg * 1000000L + ((min * 100L + hun) * 1000000L + 3000) /
+	p->lon = deg * 1000000L + ((min * 100 + hun) * 1000000LL + 3000) /
 	    6000;
 	if (west)
 		p->lon = -p->lon;
