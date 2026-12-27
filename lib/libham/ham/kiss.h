@@ -38,6 +38,7 @@
 #define KISS_CMD_TXTAIL		0x04	/* 10 ms units */
 #define KISS_CMD_FULLDUPLEX	0x05
 #define KISS_CMD_SETHW		0x06
+#define KISS_CMD_ACKMODE  0x0c  /* BPQ extension */
 #define KISS_CMD_RETURN		0xff	/* whole byte, not a nibble */
 
 #define KISS_PORT(cmd)		(((cmd) >> 4) & 0x0f)
