@@ -206,7 +206,7 @@ ax25_call_eq(const struct ax25_addr *a, const struct ax25_addr *b)
  * ignoring the SSID. The string must be 1 to 6 upper case characters.
  */
 int
-ax25_addr_is(const struct ax25_addr *a, const char *call)
+ax25_call_is(const struct ax25_addr *a, const char *call)
 {
 	int i;
 

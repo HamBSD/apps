@@ -193,13 +193,13 @@ test_compare(void)
 	CHECK(ax25_aton("N0CALM-1", &b) == 1);
 	CHECK(!ax25_call_eq(&a, &b));
 
-	CHECK(ax25_addr_is(&a, "N0CALL"));
-	CHECK(!ax25_addr_is(&a, "N0CALLX"));
-	CHECK(!ax25_addr_is(&a, "N0CALL1"));	/* its SSID is 1 */
+	CHECK(ax25_call_is(&a, "N0CALL"));
+	CHECK(!ax25_call_is(&a, "N0CALLX"));
+	CHECK(!ax25_call_is(&a, "N0CALL1"));	/* its SSID is 1 */
 	CHECK(ax25_aton("TCPIP", &a) == 1);
-	CHECK(ax25_addr_is(&a, "TCPIP"));
-	CHECK(!ax25_addr_is(&a, "TCPI"));
-	CHECK(!ax25_addr_is(&a, "TCPIPX"));
+	CHECK(ax25_call_is(&a, "TCPIP"));
+	CHECK(!ax25_call_is(&a, "TCPI"));
+	CHECK(!ax25_call_is(&a, "TCPIPX"));
 }
 
 /* Each function changes its own bits of the last octet, and no others. */

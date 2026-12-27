@@ -195,8 +195,8 @@ test_parse(void)
 	/* All up to the last asterisk have repeated it. */
 	CHECK(tnc2_parse(S("N1CALL-7>APRS,DIGI1,WIDE1*,WIDE2-1:>\0x"),
 	    &f) == 0);
-	CHECK(ax25_addr_is(&f.src, "N1CALL") && ax25_addr_ssid(&f.src) == 7);
-	CHECK(ax25_addr_is(&f.dst, "APRS"));
+	CHECK(ax25_call_is(&f.src, "N1CALL") && ax25_addr_ssid(&f.src) == 7);
+	CHECK(ax25_call_is(&f.dst, "APRS"));
 	CHECK(f.ndigis == 3);
 	CHECK(ax25_digi_used(&f.digis[0]));
 	CHECK(ax25_digi_used(&f.digis[1]));

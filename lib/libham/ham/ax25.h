@@ -71,7 +71,7 @@ int	 ax25_addr_ssid(const struct ax25_addr *);
 int	 ax25_addr_set_ssid(struct ax25_addr *, int);
 int	 ax25_addr_eq(const struct ax25_addr *, const struct ax25_addr *);
 int	 ax25_call_eq(const struct ax25_addr *, const struct ax25_addr *);
-int	 ax25_addr_is(const struct ax25_addr *, const char *);
+int	 ax25_call_is(const struct ax25_addr *, const char *);
 int	 ax25_digi_used(const struct ax25_addr *);
 void	 ax25_digi_set_used(struct ax25_addr *, int);
 void	 ax25_set_command(struct ax25_frame *, int);

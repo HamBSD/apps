@@ -64,9 +64,9 @@ digi_wide(const struct ax25_addr *hop, int max_hops)
 		return n <= max_hops && left >= 1 && left <= n;
 	if (ax25_addr_ssid(hop) != 0)
 		return 0;
-	return ax25_addr_is(hop, "RELAY") ||
-	    (max_hops > 1 && (ax25_addr_is(hop, "WIDE") ||
-	    ax25_addr_is(hop, "TRACE")));
+	return ax25_call_is(hop, "RELAY") ||
+	    (max_hops > 1 && (ax25_call_is(hop, "WIDE") ||
+	    ax25_call_is(hop, "TRACE")));
 }
 
 /* Does a line answer a hop, which is the next one or else a later one? */

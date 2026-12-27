@@ -25,7 +25,7 @@
 .Nm ax25_addr_set_ssid ,
 .Nm ax25_addr_eq ,
 .Nm ax25_call_eq ,
-.Nm ax25_addr_is ,
+.Nm ax25_call_is ,
 .Nm ax25_digi_used ,
 .Nm ax25_digi_set_used
 .Nd convert, compare and change AX.25 addresses
@@ -48,7 +48,7 @@
 .Ft int
 .Fn ax25_call_eq "const struct ax25_addr *a" "const struct ax25_addr *b"
 .Ft int
-.Fn ax25_addr_is "const struct ax25_addr *addr" "const char *call"
+.Fn ax25_call_is "const struct ax25_addr *addr" "const char *call"
 .Ft int
 .Fn ax25_digi_used "const struct ax25_addr *addr"
 .Ft void
@@ -117,7 +117,7 @@ compared with this function and not with
 .Fn ax25_call_eq
 ignores the SSID as well.
 .Pp
-.Fn ax25_addr_is
+.Fn ax25_call_is
 checks if the callsign in
 .Fa addr
 is
@@ -177,7 +177,7 @@ is not changed.
 .Fn ax25_addr_valid ,
 .Fn ax25_addr_eq ,
 .Fn ax25_call_eq ,
-.Fn ax25_addr_is
+.Fn ax25_call_is
 and
 .Fn ax25_digi_used
 return 1 if what they check is true and 0 if not.
