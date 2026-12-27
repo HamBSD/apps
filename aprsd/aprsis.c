@@ -327,7 +327,7 @@ aprsis_connected(void)
 	    conf.port);
 
 	n = snprintf(login, sizeof(login), "user %s pass %d vers %s %s%s%s\r\n",
-	    conf.login, conf.passcode, "HamBSD-aprsd", APRSD_VERSION,
+	    conf.login, conf.passcode, "HamBSD-aprsd", HAMBSD_APPS_VERSION,
 	    conf.filter[0] != '\0' ? " filter " : "", conf.filter);
 	if (n < 0 || (size_t)n >= sizeof(login))
 		fatalx("aprsis: login line too long");

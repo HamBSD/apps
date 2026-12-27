@@ -6,6 +6,8 @@ MAN =		aprsd.8 aprsd.conf.5
 
 .PATH:		${.CURDIR}/../common
 
+.include "${.CURDIR}/../hambsd-apps-version.mk"
+
 .if exists(${.CURDIR}/../lib/libham/obj)
 LIBHAM =	${.CURDIR}/../lib/libham/obj
 .else
@@ -17,6 +19,7 @@ CFLAGS +=	-I${.CURDIR}/../lib/libham
 CFLAGS +=	-Wstrict-prototypes -Wmissing-prototypes
 CFLAGS +=	-Wmissing-declarations -Wshadow -Wpointer-arith
 CFLAGS +=	-Wsign-compare
+CFLAGS +=	-DHAMBSD_APPS_VERSION=\"${HAMBSD_APPS_VERSION}\"
 YFLAGS =
 LDADD +=	-L${LIBHAM} -lham -levent -lm -lutil
 DPADD +=	${LIBHAM}/libham.a ${LIBEVENT} ${LIBM} ${LIBUTIL}
@@ -25,3 +28,6 @@ BINDIR ?=	/usr/local/sbin
 MANDIR ?=	/usr/local/man/man
 
 .include <bsd.prog.mk>
+
+# aprsis.c sends the version to the APRS-IS server.
+aprsis.o: ${.CURDIR}/../hambsd-apps-version.mk

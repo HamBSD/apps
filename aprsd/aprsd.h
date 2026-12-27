@@ -41,7 +41,6 @@ struct passwd;
 
 #define APRSD_CONF		"/etc/aprsd.conf"
 #define APRSD_USER		"_aprsd"
-#define APRSD_VERSION		"0.0-dev"
 #define APRSD_TOCALL		"APBSDD"	/* destination of our packets */
 #define APRSD_QUERY_HOLDOFF	60	/* seconds between query replies */
 
