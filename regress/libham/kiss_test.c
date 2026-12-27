@@ -256,6 +256,10 @@ test_limits(void)
 		check_bytes("longest frame", g.data[0], g.len[0], data,
 		    sizeof(data));
 
+	/* An ACKMODE frame can hold the longest AX.25 frame. */
+	CHECK(kiss_encode(KISS_CMD_ACKMODE, data,
+	    KISS_ACKMODE_IDLEN + AX25_MAX_FRAME, out, KISS_MAX_ENCODED) != -1);
+
 	/* One byte too long is refused, though it would fit in out. */
 	memset(line, 'x', sizeof(line));
 	CHECK(kiss_encode(KISS_CMD_DATA, line, KISS_MAX_FRAME, out,

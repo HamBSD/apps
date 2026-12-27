@@ -38,7 +38,7 @@
 #define KISS_CMD_TXTAIL		0x04	/* 10 ms units */
 #define KISS_CMD_FULLDUPLEX	0x05
 #define KISS_CMD_SETHW		0x06
-#define KISS_CMD_ACKMODE  0x0c  /* BPQ extension */
+#define KISS_CMD_ACKMODE	0x0c	/* BPQ extension */
 #define KISS_CMD_RETURN		0xff	/* whole byte, not a nibble */
 
 #define KISS_PORT(cmd)		(((cmd) >> 4) & 0x0f)
@@ -46,8 +46,11 @@
 #define KISS_MKCMD(port, type)	((uint8_t)((((port) & 0x0f) << 4) | \
 				    ((type) & 0x0f)))
 
-/* Largest decoded frame: the command byte plus an AX.25 frame */
-#define KISS_MAX_FRAME		(1 + AX25_MAX_FRAME)
+/* Bytes before the AX.25 frame in the data of an ACKMODE frame */
+#define KISS_ACKMODE_IDLEN	2
+
+/* Largest decoded frame: the command byte, an ACKMODE ID and an AX.25 frame */
+#define KISS_MAX_FRAME		(1 + KISS_ACKMODE_IDLEN + AX25_MAX_FRAME)
 
 /* Largest encoded frame: every byte escaped, plus two FENDs */
 #define KISS_MAX_ENCODED	(KISS_MAX_FRAME * 2 + 2)

@@ -143,6 +143,12 @@ How long to keep transmitting after a frame, in units of 10 milliseconds.
 Full duplex if the data is not 0.
 .It Dv KISS_CMD_SETHW
 Settings specific to the TNC.
+.It Dv KISS_CMD_ACKMODE
+A frame to send, after an ID of
+.Dv KISS_ACKMODE_IDLEN
+bytes.
+The TNC returns the ID alone, with the same type, once it has sent the frame.
+This is an extension that not all TNCs support.
 .El
 .Pp
 .Dv KISS_CMD_RETURN
