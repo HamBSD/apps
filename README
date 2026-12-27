@@ -128,6 +128,23 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
  - A new file goes in the SRCS of the program, and of each test that links
    something that calls it.
 
+Making a release
+----------------
+
+The version is in hambsd-apps-version.mk. Set HAMBSD_APPS_VERSION_NUMBER there,
+commit it, tag that commit and make the tarball:
+
+	$ git tag -a hambsd-apps-0.1 -m "hambsd-apps 0.1"
+	$ make release
+	$ git push origin main hambsd-apps-0.1
+
+"make release" makes hambsd-apps-0.1.tar.gz, and "make dist" makes a snapshot
+with -current in its name. Both run "make clean" first, and fail if the files
+in the tarball are not those listed in hambsd-apps-dist.txt. When that is
+because files were added or removed on purpose, update the list:
+
+	$ mv hambsd-apps-dist.txt.new hambsd-apps-dist.txt
+
 Copyright and licence
 ---------------------
 
