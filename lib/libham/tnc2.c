@@ -194,6 +194,7 @@ tnc2_parse(const char *line, size_t len, struct ax25_frame *f)
 	for (i = 0; i <= lastused; i++)
 		f->digis[i].octet[AX25_CALL_LEN] |= AX25_CR_MASK;
 
+	ax25_set_command(f, 1);
 	f->ctrl = AX25_CTRL_UI;
 	f->pid = AX25_PID_NOL3;
 	f->info = (const uint8_t *)colon + 1;

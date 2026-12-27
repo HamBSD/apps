@@ -202,6 +202,9 @@ test_parse(void)
 	CHECK(ax25_digi_used(&f.digis[1]));
 	CHECK(!ax25_digi_used(&f.digis[2]));
 	CHECK(f.ctrl == AX25_CTRL_UI && f.pid == AX25_PID_NOL3);
+	/* UI frames are commands, so the C/R bit is set for the destination only. */
+	CHECK((f.dst.octet[AX25_CALL_LEN] & AX25_CR_MASK) != 0);
+	CHECK((f.src.octet[AX25_CALL_LEN] & AX25_CR_MASK) == 0);
 	CHECK(f.infolen == 3 && memcmp(f.info, ">\0x", 3) == 0);
 
 	memset(line, 'x', sizeof(line));
