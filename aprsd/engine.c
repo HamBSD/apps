@@ -182,6 +182,14 @@ engine_port_find(int id)
 	return NULL;
 }
 
+/* Open the tty of a serial port again, and run its chat script. */
+void
+engine_port_reset(struct engine_port *ep)
+{
+	imsg_compose_event(iev_port, IMSG_PORT_RESET, ep->conf.id, 0, -1,
+	    NULL, 0);
+}
+
 const struct ax25_addr *
 engine_mycall(void)
 {
@@ -252,8 +260,8 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			ep->conf.name[sizeof(ep->conf.name) - 1] = '\0';
 			TAILQ_INIT(&ep->txq);
 			evtimer_set(&ep->ev_gap, engine_tx_next, ep);
-			/* A port that connects is down until it has. */
-			ep->up = ep->conf.type != PORT_KISS_TCP_CONNECT;
+			/* One with a TNC is down until that is ready. */
+			ep->up = ep->conf.type == PORT_KISS_TCP_LISTEN;
 			TAILQ_INSERT_TAIL(&eports, ep, entry);
 			break;
 		case IMSG_SOCKET_APRSIS:

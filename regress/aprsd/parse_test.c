@@ -182,6 +182,94 @@ test_options(void)
 	free_config(conf);
 }
 
+#define TTY(s)	"port hf {\nprotocol kiss-serial\n" s "\n}\n"
+
+static void
+test_serial(void)
+{
+	struct aprsd_conf *conf;
+	struct port_conf *pc;
+	char path[] = "/tmp/parse_test.XXXXXXXXXX", text[256];
+	int fd;
+
+	conf = good(BASE(TTY("device /dev/cua00")));
+	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
+	CHECK(pc->type == PORT_KISS_SERIAL);
+	CHECK_STR(pc->tty.device, "/dev/cua00");
+	CHECK(pc->tty.speed == 9600);
+	CHECK(pc->tty.parity == TTY_PARITY_NONE);
+	CHECK(pc->tty.stop_bits == 1);
+	CHECK(!pc->tty.rtscts);
+	CHECK_STR(pc->tty.init, "");
+	CHECK(pc->kiss_port == 0);
+	free_config(conf);
+
+	conf = good(BASE(TTY("kiss-port 1\ndevice \"/dev/cuaU0\" stop-bits 2 "
+	    "parity odd speed 115200 flow-control rts-cts")));
+	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
+	CHECK_STR(pc->tty.device, "/dev/cuaU0");
+	CHECK(pc->tty.speed == 115200);
+	CHECK(pc->tty.parity == TTY_PARITY_ODD);
+	CHECK(pc->tty.stop_bits == 2);
+	CHECK(pc->tty.rtscts);
+	CHECK(pc->kiss_port == 1);
+	free_config(conf);
+
+	conf = good(BASE(TTY("device /dev/cua00 parity even")));
+	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
+	CHECK(pc->tty.parity == TTY_PARITY_EVEN);
+	free_config(conf);
+	free_config(good(BASE(TTY("device /dev/cua00 parity none "
+	    "flow-control none"))));
+
+	bad(BASE(TTY("kiss-port 1")), "port hf needs a device");
+	bad(BASE(TTY("device /dev/cua00\nconnect 8001")),
+	    "connect and listen are only for kiss-tcp");
+	bad(BASE(TTY("device cua00")), "it must be in /dev");
+	bad(BASE(TTY("device /dev/cua00\ndevice /dev/cua01")),
+	    "device given twice");
+	bad(BASE(TTY("device /dev/cua00 speed 1 speed 2")),
+	    "speed given twice");
+	bad(BASE(TTY("device /dev/cua00 speed 0")), "invalid speed 0");
+	bad(BASE(TTY("device /dev/cua00 parity mark")),
+	    "parity must be none, even or odd");
+	bad(BASE(TTY("device /dev/cua00 stop-bits 3")),
+	    "stop-bits must be 1 or 2");
+	bad(BASE(TTY("device /dev/cua00 flow-control xon")),
+	    "flow-control must be none or rts-cts");
+	bad(BASE(TTY("device /dev/cua00")
+	    "port uhf {\nprotocol kiss-serial\ndevice /dev/cua00\n}\n"),
+	    "/dev/cua00 is already used by port hf");
+	bad(PORT("device /dev/cua00"), "device is only for kiss-serial");
+	bad("port sim {\nprotocol kiss-tcp\nlisten 8001\nkiss-port 1\n}\n",
+	    "kiss-port is not for listen");
+
+	/* The chat script. */
+	bad(BASE(TTY("device /dev/cua00\ninit tnc.chat")),
+	    "it must be a full path");
+	bad(BASE(TTY("device /dev/cua00\ninit /nonexistent")),
+	    "/nonexistent: No such file");
+	if ((fd = mkstemp(path)) == -1 || write(fd, "cmd: 'kiss on\n", 14) !=
+	    14) {
+		perror(path);
+		exit(1);
+	}
+	snprintf(text, sizeof(text),
+	    BASE(TTY("device /dev/cua00\ninit \"%s\"")), path);
+	bad(text, "line 1: unterminated quote");
+	bad(PORT("init /dev/null"), "init is only for kiss-serial");
+	if (pwrite(fd, "cmd: 'kiss on'", 14, 0) != 14) {
+		perror(path);
+		exit(1);
+	}
+	conf = good(text);
+	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
+	CHECK_STR(pc->tty.init, path);
+	free_config(conf);
+	close(fd);
+	unlink(path);
+}
+
 static void
 test_mistakes(void)
 {
@@ -281,6 +369,7 @@ main(int argc, char *argv[])
 
 	test_defaults();
 	test_options();
+	test_serial();
 	test_mistakes();
 
 	/* The example that is installed. */

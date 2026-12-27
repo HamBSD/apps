@@ -28,11 +28,13 @@
 #include <string.h>
 #include <time.h>
 #include <unistd.h>
+#include <vis.h>
 
 #include <ham/ax25.h>
 #include <ham/kiss.h>
 
 #include "aprsd.h"
+#include "chat.h"
 #include "log.h"
 #include "util.h"
 
@@ -49,11 +51,16 @@
  * software modem such as Dire Wolf, and connects again whenever the
  * connection fails. The connection is kept as the port's only client, and
  * the engine is told whether the port is up.
+ *
+ * A kiss-serial port is like a connect port, but the parent opens its tty,
+ * and the port is up only once its chat script has run.
  */
+
+#define CHAT_LOG_MAX	80	/* bytes of a script's input on a line */
 
 struct port;
 
-/* A KISS stream: a client of a listen port, or a connect port's TNC. */
+/* A KISS stream: a client of a listen port, or the TNC of another port. */
 struct client {
 	TAILQ_ENTRY(client)	 entry;
 	struct port		*port;
@@ -74,6 +81,14 @@ struct port {
 	int			 backoff;	/* seconds */
 	int			 conn_failed;	/* since last connected */
 	time_t			 conn_time;	/* when it connected */
+	int			 up;		/* as the engine was told */
+	int			 tty_asked;	/* the parent is to answer */
+	struct chat		*chat;		/* while it runs */
+	int			 chat_delay;	/* it waits for a time only */
+	struct chat_step	 chat_send;	/* what is left to send */
+	uint8_t			 chat_heard[CHAT_LOG_MAX]; /* not logged yet */
+	size_t			 chat_heardlen;
+	struct event		 ev_chat;
 	char			 peer[UTIL_ADDR_MAX];
 	TAILQ_HEAD(, client)	 clients;
 	int			 nclients;
@@ -96,8 +111,21 @@ static void	 port_connect_start(struct port *);
 static void	 port_connect(int, short, void *);
 static void	 port_connect_done(int, short, void *);
 static void	 port_connect_up(struct port *, int);
-static void	 port_connect_failed(struct port *, int);
+static void	 port_connect_failed(struct port *, const char *);
 static void	 port_connect_retry(struct port *);
+static void	 port_tty_start(struct port *);
+static void	 port_tty_ask(int, short, void *);
+static void	 port_tty_opened(struct port *, int, const char *, size_t);
+static void	 port_tty_reset(struct port *);
+static void	 port_tty_down(struct port *);
+static void	 port_chat_failed(struct port *, const char *);
+static void	 port_chat_run(struct port *);
+static void	 port_chat_wait(struct port *, int);
+static void	 port_chat_timer(int, short, void *);
+static void	 port_chat_heard(struct port *, const uint8_t *, size_t);
+static void	 port_chat_heard_log(struct port *);
+static void	 port_chat_log(struct port *, const char *, const uint8_t *,
+		    size_t);
 static void	 port_state(struct port *, int);
 static struct client *client_new(struct port *, int, const char *);
 static void	 client_read(struct bufferevent *, void *);
@@ -131,8 +159,8 @@ port_main(int parent_fd, int engine_fd, struct passwd *pw)
 	imsgbuf_allow_fdpass(&iev_parent->ibuf);
 
 	/*
-	 * Listening sockets arrive from the parent; inet is for clients
-	 * and to connect to TNCs.
+	 * Listening sockets and ttys arrive from the parent; inet is for
+	 * clients and to connect to TNCs.
 	 */
 	if (pledge("stdio inet recvfd", NULL) == -1)
 		fatal("pledge");
@@ -164,7 +192,9 @@ port_dispatch_parent(int fd, short event, void *arg)
 	struct imsgev *iev = arg;
 	struct imsg imsg;
 	struct port *p;
-	int n;
+	char err[128], script[CHAT_SCRIPT_MAX];
+	size_t len;
+	int n, s;
 
 	if (imsgev_read(iev, event, "port") == -1)
 		fatalx("port: lost parent");
@@ -191,6 +221,26 @@ port_dispatch_parent(int fd, short event, void *arg)
 				fatalx("port: listener for unknown port");
 			if ((p->listen_fd = imsg_get_fd(&imsg)) == -1)
 				fatalx("port: no listener fd");
+			break;
+		case IMSG_TTY:
+			len = imsg_get_len(&imsg);
+			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
+			    !p->tty_asked || len > sizeof(script) ||
+			    (len > 0 && imsg_get_data(&imsg, script,
+			    len) == -1) || (s = imsg_get_fd(&imsg)) == -1)
+				fatalx("port: bad IMSG_TTY");
+			p->tty_asked = 0;
+			port_tty_opened(p, s, script, len);
+			break;
+		case IMSG_TTY_FAILED:
+			len = imsg_get_len(&imsg);
+			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
+			    !p->tty_asked || len == 0 || len > sizeof(err) ||
+			    imsg_get_data(&imsg, err, len) == -1)
+				fatalx("port: bad IMSG_TTY_FAILED");
+			err[len - 1] = '\0';
+			p->tty_asked = 0;
+			port_connect_failed(p, err);
 			break;
 		case IMSG_CONF_END:
 			conf_done = 1;
@@ -243,6 +293,14 @@ port_dispatch_engine(int fd, short event, void *arg)
 			}
 			port_send(p, NULL, frame, len);
 			break;
+		case IMSG_PORT_RESET:
+			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
+			    p->conf.type != PORT_KISS_SERIAL) {
+				log_warnx("port: bad IMSG_PORT_RESET");
+				break;
+			}
+			port_tty_reset(p);
+			break;
 		case IMSG_ENGINE_READY:
 			engine_ready = 1;
 			port_start_all();
@@ -275,6 +333,9 @@ port_start_all(void)
 			break;
 		case PORT_KISS_TCP_CONNECT:
 			port_connect_start(p);
+			break;
+		case PORT_KISS_SERIAL:
+			port_tty_start(p);
 			break;
 		}
 }
@@ -340,7 +401,7 @@ static void
 port_connect_start(struct port *p)
 {
 	util_addr((struct sockaddr *)&p->conf.ss, p->peer, sizeof(p->peer));
-	p->backoff = KISSTCP_BACKOFF_MIN;
+	p->backoff = PORT_BACKOFF_MIN;
 	evtimer_set(&p->ev_retry, port_connect, p);
 	port_connect(-1, 0, p);
 }
@@ -355,7 +416,7 @@ port_connect(int fd, short event, void *arg)
 
 	if ((s = socket(p->conf.ss.ss_family,
 	    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) == -1) {
-		port_connect_failed(p, errno);
+		port_connect_failed(p, strerror(errno));
 		return;
 	}
 	/* A quiet channel sends nothing, so let TCP notice a dead peer. */
@@ -370,7 +431,7 @@ port_connect(int fd, short event, void *arg)
 	if (errno != EINPROGRESS) {
 		error = errno;
 		close(s);
-		port_connect_failed(p, error);
+		port_connect_failed(p, strerror(error));
 		return;
 	}
 	event_set(&p->ev_connect, s, EV_WRITE, port_connect_done, p);
@@ -393,7 +454,7 @@ port_connect_done(int fd, short event, void *arg)
 	}
 	if (error != 0) {
 		close(fd);
-		port_connect_failed(p, error);
+		port_connect_failed(p, strerror(error));
 		return;
 	}
 	port_connect_up(p, fd);
@@ -415,14 +476,13 @@ port_connect_up(struct port *p, int s)
 
 /* Log the first of a run of failures only, and try again later. */
 static void
-port_connect_failed(struct port *p, int error)
+port_connect_failed(struct port *p, const char *why)
 {
 	if (!p->conn_failed)
-		log_warnx("port %s: connect to %s: %s; will keep trying",
-		    p->conf.name, p->peer, strerror(error));
+		log_warnx("port %s: %s: %s; will keep trying", p->conf.name,
+		    p->peer, why);
 	else
-		log_debug("port %s: connect to %s: %s", p->conf.name, p->peer,
-		    strerror(error));
+		log_debug("port %s: %s: %s", p->conf.name, p->peer, why);
 	p->conn_failed = 1;
 	port_connect_retry(p);
 }
@@ -434,14 +494,241 @@ port_connect_retry(struct port *p)
 
 	evtimer_add(&p->ev_retry, &tv);
 	p->backoff *= 2;
-	if (p->backoff > KISSTCP_BACKOFF_MAX)
-		p->backoff = KISSTCP_BACKOFF_MAX;
+	if (p->backoff > PORT_BACKOFF_MAX)
+		p->backoff = PORT_BACKOFF_MAX;
+}
+
+static void
+port_tty_start(struct port *p)
+{
+	strlcpy(p->peer, p->conf.tty.device, sizeof(p->peer));
+	p->backoff = PORT_BACKOFF_MIN;
+	evtimer_set(&p->ev_retry, port_tty_ask, p);
+	evtimer_set(&p->ev_chat, port_chat_timer, p);
+	port_tty_ask(-1, 0, p);
+}
+
+/* Ask the parent to open the tty. */
+static void
+port_tty_ask(int fd, short event, void *arg)
+{
+	struct port *p = arg;
+
+	p->tty_asked = 1;
+	imsg_compose_event(iev_parent, IMSG_TTY_OPEN, p->conf.id, 0, -1,
+	    NULL, 0);
+}
+
+static void
+port_tty_opened(struct port *p, int s, const char *script, size_t len)
+{
+	char err[128];
+
+	if (p->conf.tty.init[0] != '\0' &&
+	    (p->chat = chat_parse(script, len, err, sizeof(err))) == NULL) {
+		close(s);
+		port_chat_failed(p, err);
+		return;
+	}
+	if (client_new(p, s, p->peer) == NULL) {
+		close(s);
+		chat_free(p->chat);
+		p->chat = NULL;
+		port_connect_retry(p);
+		return;
+	}
+	log_debug("port %s: opened %s", p->conf.name, p->peer);
+	/* While the script waits, the rest is left to the tty. */
+	bufferevent_setwatermark(TAILQ_FIRST(&p->clients)->bev, EV_READ, 0,
+	    TTY_INPUT_MAX);
+	port_chat_run(p);
+}
+
+/* Close the tty if it is open, and open it again without waiting. */
+static void
+port_tty_reset(struct port *p)
+{
+	log_info("port %s: reset", p->conf.name);
+	p->backoff = PORT_BACKOFF_MIN;
+	p->conn_failed = 0;
+	if (p->tty_asked)
+		return;
+	evtimer_del(&p->ev_retry);
+	port_tty_down(p);
+	port_tty_ask(-1, 0, p);
+}
+
+static void
+port_tty_down(struct port *p)
+{
+	struct client *c;
+
+	evtimer_del(&p->ev_chat);
+	chat_free(p->chat);
+	p->chat = NULL;
+	p->chat_delay = 0;
+	p->chat_send.len = 0;
+	p->chat_heardlen = 0;
+	if ((c = TAILQ_FIRST(&p->clients)) != NULL)
+		client_close(c);
+	if (p->up)
+		port_state(p, 0);
+}
+
+static void
+port_chat_failed(struct port *p, const char *err)
+{
+	char why[160];
+
+	snprintf(why, sizeof(why), "chat script %s", err);
+	port_connect_failed(p, why);
+}
+
+/*
+ * Go on with the chat script of a port until it has to wait. The port is up
+ * at the end of it, or at once if there is none.
+ */
+static void
+port_chat_run(struct port *p)
+{
+	struct client *c = TAILQ_FIRST(&p->clients);
+	struct evbuffer *in = EVBUFFER_INPUT(c->bev);
+	struct chat_step step;
+	char err[128];
+	size_t used;
+	int over;
+
+	while (p->chat != NULL) {
+		if (p->chat_send.len > 0) {
+			if (bufferevent_write(c->bev, p->chat_send.data,
+			    1) == -1)
+				log_warnx("port %s: write failed",
+				    p->conf.name);
+			p->chat_send.data++;
+			p->chat_send.len--;
+			p->chat_delay = 1;
+			port_chat_wait(p, CHAT_CHAR_DELAY);
+			return;
+		}
+		switch (chat_next(p->chat, &step)) {
+		case CHAT_SEND:
+			if (step.hidden)
+				log_debug("port %s: chat: send (hidden)",
+				    p->conf.name);
+			else
+				port_chat_log(p, "send", step.data, step.len);
+			p->chat_send = step;
+			break;
+		case CHAT_EXPECT:
+			if (!evtimer_pending(&p->ev_chat, NULL)) {
+				port_chat_log(p, "expect", step.data,
+				    step.len);
+				port_chat_wait(p, step.ms);
+			}
+			over = chat_input(p->chat, EVBUFFER_DATA(in),
+			    EVBUFFER_LENGTH(in), &used);
+			port_chat_heard(p, EVBUFFER_DATA(in), used);
+			evbuffer_drain(in, used);
+			if (!over)
+				return;
+			port_chat_heard_log(p);
+			evtimer_del(&p->ev_chat);
+			break;
+		case CHAT_DELAY:
+			p->chat_delay = 1;
+			port_chat_wait(p, step.ms);
+			return;
+		case CHAT_FAILED:
+			chat_failure(p->chat, err, sizeof(err));
+			port_tty_down(p);
+			port_chat_failed(p, err);
+			return;
+		case CHAT_DONE:
+			chat_free(p->chat);
+			p->chat = NULL;
+			break;
+		}
+	}
+
+	p->conn_failed = 0;
+	p->conn_time = getmonotime();
+	log_info("port %s: ready on %s", p->conf.name, p->peer);
+	port_state(p, 1);
+	/* What came after the script is from the radio. */
+	client_read(c->bev, c);
+}
+
+static void
+port_chat_wait(struct port *p, int ms)
+{
+	struct timeval tv;
+
+	tv.tv_sec = ms / 1000;
+	tv.tv_usec = ms % 1000 * 1000;
+	evtimer_add(&p->ev_chat, &tv);
+}
+
+static void
+port_chat_timer(int fd, short event, void *arg)
+{
+	struct port *p = arg;
+
+	if (p->chat_delay)
+		p->chat_delay = 0;
+	else {
+		port_chat_heard_log(p);
+		log_debug("port %s: chat: timed out", p->conf.name);
+		chat_timeout(p->chat);
+	}
+	port_chat_run(p);
+}
+
+/* Log input a line at a time, however it arrives. */
+static void
+port_chat_heard(struct port *p, const uint8_t *data, size_t len)
+{
+	size_t i;
+
+	for (i = 0; i < len; i++) {
+		p->chat_heard[p->chat_heardlen++] = data[i];
+		if (data[i] == '\n' ||
+		    p->chat_heardlen == sizeof(p->chat_heard))
+			port_chat_heard_log(p);
+	}
+}
+
+static void
+port_chat_heard_log(struct port *p)
+{
+	if (p->chat_heardlen > 0)
+		port_chat_log(p, "received", p->chat_heard, p->chat_heardlen);
+	p->chat_heardlen = 0;
+}
+
+/* Log a string with the escapes that a script would use. */
+static void
+port_chat_log(struct port *p, const char *what, const uint8_t *data,
+    size_t len)
+{
+	char buf[4 * CHAT_LOG_MAX + 1];
+	size_t n;
+
+	if (!log_getverbose())
+		return;
+	for (; len > 0; data += n, len -= n) {
+		n = len < CHAT_LOG_MAX ? len : CHAT_LOG_MAX;
+		strvisx(buf, (const char *)data, n,
+		    VIS_CSTYLE | VIS_OCTAL | VIS_TAB | VIS_NL);
+		log_debug("port %s: chat: %s \"%s\"", p->conf.name, what,
+		    buf);
+	}
 }
 
 /* Tell the engine that a port can be used, or no longer can. */
 static void
 port_state(struct port *p, int up)
 {
+	p->up = up;
 	imsg_compose_event(iev_engine, IMSG_PORT_STATE, p->conf.id, 0, -1,
 	    &up, sizeof(up));
 }
@@ -483,6 +770,12 @@ client_read(struct bufferevent *bev, void *arg)
 	struct client *c = arg;
 	struct evbuffer *in = EVBUFFER_INPUT(bev);
 
+	if (c->port->chat != NULL) {
+		/* Input during a delay is kept for what follows. */
+		if (!c->port->chat_delay)
+			port_chat_run(c->port);
+		return;
+	}
 	kiss_decode(c->kd, EVBUFFER_DATA(in), EVBUFFER_LENGTH(in),
 	    client_frame, c);
 	evbuffer_drain(in, EVBUFFER_LENGTH(in));
@@ -494,6 +787,19 @@ client_error(struct bufferevent *bev, short what, void *arg)
 	struct client *c = arg;
 	struct port *p = c->port;
 
+	if (p->conf.type == PORT_KISS_SERIAL) {
+		if (what & EVBUFFER_EOF)
+			log_warnx("port %s: %s has gone", p->conf.name,
+			    c->addr);
+		else
+			log_warn("port %s: %s", p->conf.name, c->addr);
+		if (p->up &&
+		    getmonotime() - p->conn_time >= PORT_BACKOFF_MAX)
+			p->backoff = PORT_BACKOFF_MIN;
+		port_tty_down(p);
+		port_connect_retry(p);
+		return;
+	}
 	if (p->conf.type == PORT_KISS_TCP_CONNECT) {
 		if (what & EVBUFFER_EOF)
 			log_warnx("port %s: %s closed the connection",
@@ -504,8 +810,8 @@ client_error(struct bufferevent *bev, short what, void *arg)
 		client_close(c);
 		port_state(p, 0);
 		/* Only a connection that lasted resets the backoff. */
-		if (getmonotime() - p->conn_time >= KISSTCP_BACKOFF_MAX)
-			p->backoff = KISSTCP_BACKOFF_MIN;
+		if (getmonotime() - p->conn_time >= PORT_BACKOFF_MAX)
+			p->backoff = PORT_BACKOFF_MIN;
 		port_connect_retry(p);
 		return;
 	}
@@ -550,7 +856,7 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 		return;
 	}
 	/* A TNC may have several channels; this port is one of them. */
-	if (p->conf.type == PORT_KISS_TCP_CONNECT &&
+	if (p->conf.type != PORT_KISS_TCP_LISTEN &&
 	    KISS_PORT(cmd) != p->conf.kiss_port) {
 		log_debug("port %s: ignoring a frame for KISS port %d",
 		    p->conf.name, KISS_PORT(cmd));
@@ -580,6 +886,9 @@ port_send(struct port *p, struct client *from, const uint8_t *frame,
 	struct client *c;
 	ssize_t n;
 
+	/* The engine may not know yet that the port is down. */
+	if (p->chat != NULL)
+		return;
 	if ((n = kiss_encode(KISS_MKCMD(p->conf.kiss_port, KISS_CMD_DATA),
 	    frame, len, buf, sizeof(buf))) == -1) {
 		log_warnx("port %s: frame too long to encode", p->conf.name);

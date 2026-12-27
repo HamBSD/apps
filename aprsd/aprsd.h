@@ -25,6 +25,7 @@
 
 #include <event.h>
 #include <imsg.h>
+#include <limits.h>
 #include <stdint.h>
 #include <time.h>
 
@@ -47,10 +48,10 @@ struct passwd;
 #define APRSD_MAX_CLIENTS	16	/* per listening port */
 #define APRSD_CLIENT_BUFMAX	(64 * 1024)	/* queued output per client */
 
-#define KISSTCP_PORT_MAX	15	/* KISS has four bits of port */
+#define KISSPORT_MAX		15	/* KISS has four bits of port */
 #define KISSTCP_TIMEOUT		15	/* seconds for a connection attempt */
-#define KISSTCP_BACKOFF_MIN	5	/* seconds before the first reconnect */
-#define KISSTCP_BACKOFF_MAX	60
+#define PORT_BACKOFF_MIN	5	/* seconds before the first retry */
+#define PORT_BACKOFF_MAX	60
 
 #define APRSIS_SERVER		"rotate.aprs2.net"
 #define APRSIS_PORT		"14580"
@@ -63,7 +64,8 @@ struct passwd;
 
 enum port_type {
 	PORT_KISS_TCP_LISTEN,		/* a simulated channel */
-	PORT_KISS_TCP_CONNECT		/* a TNC or modem on the network */
+	PORT_KISS_TCP_CONNECT,		/* a TNC or modem on the network */
+	PORT_KISS_SERIAL		/* a TNC on a tty */
 };
 
 /*
@@ -78,6 +80,29 @@ enum port_type {
 #define PORT_QUEUE_DEFAULT	8
 #define PORT_QUEUE_MAX		64
 
+/*
+ * A tty with a TNC. There are always 8 data bits, as KISS needs them all.
+ */
+#define TTY_DEVICE_MAX		32	/* with the NUL */
+#define TTY_INPUT_MAX		4096	/* bytes read ahead of the script */
+#define TTY_SPEED_DEFAULT	9600
+#define TTY_SPEED_MAX		4000000
+
+enum tty_parity {
+	TTY_PARITY_NONE,
+	TTY_PARITY_EVEN,
+	TTY_PARITY_ODD
+};
+
+struct tty_conf {
+	char			 device[TTY_DEVICE_MAX];
+	int			 speed;
+	enum tty_parity		 parity;
+	int			 stop_bits;	/* 1 or 2 */
+	int			 rtscts;	/* flow control */
+	char			 init[PATH_MAX];	/* chat script, or "" */
+};
+
 struct port_conf {
 	TAILQ_ENTRY(port_conf)	 entry;
 	char			 name[APRSD_PORT_NAME_MAX];
@@ -89,6 +114,7 @@ struct port_conf {
 	int			 gate_delay;	/* seconds, if heard direct */
 	int			 gate_is_to_rf;	/* send messages for locals */
 	struct sockaddr_storage	 ss;	/* listen on, or connect to */
+	struct tty_conf		 tty;		/* for PORT_KISS_SERIAL */
 	int			 kiss_port;	/* channel of a TNC */
 	int			 batch;		/* packets */
 	int			 gap;		/* seconds, 0 for none */
@@ -162,10 +188,14 @@ enum imsg_type {
 	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
 	IMSG_CONF_END,		/* parent -> children: configuration done */
 	IMSG_ENGINE_READY,	/* engine -> port: configured, start ports */
+	IMSG_TTY_OPEN,		/* port -> parent: id = port */
+	IMSG_TTY,		/* parent -> port: id = port, tty, script */
+	IMSG_TTY_FAILED,	/* parent -> port: id = port, NUL-ended text */
 	IMSG_PORT_STATE,	/* port -> engine: id = port, int up */
 	IMSG_FRAME_RX,		/* port -> engine: id = port, AX.25 frame */
 	IMSG_FRAME_BAD,		/* port -> engine: id = port, one not valid */
 	IMSG_FRAME_TX,		/* engine -> port: id = port, AX.25 frame */
+	IMSG_PORT_RESET,	/* engine -> port: id = port */
 	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, uploads accepted */
@@ -223,6 +253,7 @@ __dead void		 engine_main(int, int, struct passwd *);
 struct engine_port	*engine_port_find(int);
 struct engine_port	*engine_port_first(void);
 struct engine_port	*engine_port_next(struct engine_port *);
+void			 engine_port_reset(struct engine_port *);
 int			 engine_tx_open(struct engine_port *);
 int			 engine_tx(struct engine_port *,
 			    const struct ax25_addr *, const struct ax25_addr *,

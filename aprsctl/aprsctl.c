@@ -34,8 +34,8 @@
 #include "util.h"
 
 /*
- * aprsctl: show what a running aprsd(8) has heard and sends, and change the
- * objects and items it sends, over its control socket.
+ * aprsctl: show what a running aprsd(8) has heard and sends, change the
+ * objects and items it sends, and reset its ports, over its control socket.
  */
 
 static uint32_t			 request;	/* enum ctl_imsg_type */
@@ -68,6 +68,7 @@ usage(void)
 	    "\tstation show name\n"
 	    "\tmsg list [-a] [port]\n"
 	    "\tport list\n"
+	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
 	    "\tbeacon list\n"
 	    "\tobject | item list\n"
@@ -188,6 +189,10 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 	    strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_PORT_LIST;
 		return;
+	} else if (strcmp(argv[0], "port") == 0 && argc == 3 &&
+	    strcmp(argv[1], "reset") == 0) {
+		request = IMSG_CTL_PORT_RESET;
+		i = 2;
 	} else if (strcmp(argv[0], "beacon") == 0 && argc == 2 &&
 	    strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_BEACON_LIST;

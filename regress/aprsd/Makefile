@@ -31,7 +31,7 @@ SRCS_gate_vectors_test =	gate_vectors_test.c \
 			state.c aprs.c aprs_decode.c
 SRCS_nettime_test =	nettime_test.c nettime.c aprs_decode.c
 SRCS_parse_test =	parse_test.c fake_engine.c fake_log.c parse.y \
-			beacon.c digi.c filter.c nettime.c aprs.c \
+			beacon.c chat.c digi.c filter.c nettime.c aprs.c \
 			aprs_decode.c
 ARGS_parse_test =	${.CURDIR}/../../etc/aprsd.conf
 SRCS_sent_test =		sent_test.c sent.c

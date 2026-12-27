@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 25 2026 $
+.Dd $Mdocdate: December 26 2026 $
 .Dt APRSD 8
 .Os
 .Sh NAME
@@ -27,8 +27,8 @@
 .Sh DESCRIPTION
 .Nm
 runs an Automatic Packet Reporting System (APRS) station.
-It connects to radios through TNCs and software modems that serve KISS over
-TCP, such as Dire Wolf, and can:
+It connects to radios through TNCs on serial ports, and through TNCs and
+software modems that serve KISS over TCP, such as Dire Wolf, and can:
 .Pp
 .Bl -bullet -compact
 .It
@@ -85,7 +85,8 @@ Use
 as the control socket instead of the default
 .Pa /var/run/aprsd.sock .
 .It Fl v
-Produce more verbose output, including every line received from APRS-IS.
+Produce more verbose output, including every line received from APRS-IS, and
+what a chat script sends to a TNC and receives from it.
 .El
 .Ss Queries
 .Nm

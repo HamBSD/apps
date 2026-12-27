@@ -18,6 +18,7 @@
  */
 
 #include <sys/types.h>
+#include <sys/ioctl.h>
 #include <sys/socket.h>
 #include <sys/stat.h>
 #include <sys/un.h>
@@ -26,6 +27,7 @@
 #include <err.h>
 #include <errno.h>
 #include <event.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <imsg.h>
 #include <pwd.h>
@@ -34,10 +36,12 @@
 #include <stdlib.h>
 #include <string.h>
 #include <syslog.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 
 #include "aprsd.h"
+#include "chat.h"
 #include "control.h"
 #include "log.h"
 
@@ -49,6 +53,9 @@ static pid_t		 start_child(void (*)(int, int, struct passwd *),
 static int		 open_listener(struct port_conf *);
 static int		 control_open(const char *, gid_t);
 static void		 send_config(struct aprsd_conf *);
+static void	 keep_serial_ports(struct aprsd_conf *);
+static int	 open_tty(const struct tty_conf *, char *, size_t);
+static void	 parent_tty_open(int);
 static __dead void	 parent_shutdown(void);
 
 static struct imsgev	*iev_port;
@@ -59,6 +66,10 @@ static pid_t		 engine_pid;
 static pid_t		 aprsis_pid;
 static const char	*sockname = APRSD_SOCKET;
 static int		 ctl_fd = -1;
+
+/* The serial ports, whose ttys are opened whenever that is needed. */
+static struct port_conf_head	 serial_ports =
+			    TAILQ_HEAD_INITIALIZER(serial_ports);
 
 static int		 pipe_parent_port[2] = { -1, -1 };
 static int		 pipe_parent_engine[2] = { -1, -1 };
@@ -82,13 +93,15 @@ usage(void)
 /*
  * aprsd: an APRS station and IGate. The parent reads the configuration, opens
  * the listening sockets, and starts the port, engine and APRS-IS processes.
- * Then it waits for a signal, or for one of them to exit.
+ * Then it opens ttys when the port process asks, until there is a signal or
+ * one of them exits.
  */
 int
 main(int argc, char *argv[])
 {
 	struct event		 ev_sigchld, ev_sighup, ev_sigint, ev_sigterm;
 	struct aprsd_conf	*conf;
+	struct port_conf	*pc;
 	struct group		*gr;
 	struct passwd		*pw;
 	const char		*conffile = APRSD_CONF;
@@ -215,21 +228,30 @@ main(int argc, char *argv[])
 	    NULL, 0);
 
 	send_config(conf);
+	keep_serial_ports(conf);
 	free_config(conf);
 
 	/*
 	 * Send the configuration, and the listening sockets with it, before
-	 * dropping sendfd. The parent only waits for its children from here
-	 * on.
+	 * dropping sendfd. From here on the parent only waits for its
+	 * children, and opens ttys for the port process.
 	 */
 	if (imsgbuf_flush(&iev_port->ibuf) == -1 ||
 	    imsgbuf_flush(&iev_engine->ibuf) == -1 ||
 	    (iev_aprsis != NULL && imsgbuf_flush(&iev_aprsis->ibuf) == -1))
 		fatal("imsgbuf_flush");
-	/* The only file the parent touches again is the socket. */
+	/* The only files the parent touches again. */
+	TAILQ_FOREACH(pc, &serial_ports, entry) {
+		if (unveil(pc->tty.device, "rw") == -1)
+			fatal("unveil %s", pc->tty.device);
+		if (pc->tty.init[0] != '\0' &&
+		    unveil(pc->tty.init, "r") == -1)
+			fatal("unveil %s", pc->tty.init);
+	}
 	if (unveil(sockname, "c") == -1 || unveil(NULL, NULL) == -1)
 		fatal("unveil");
-	if (pledge("stdio proc cpath", NULL) == -1)
+	if (pledge(TAILQ_EMPTY(&serial_ports) ? "stdio proc cpath" :
+	    "stdio rpath wpath cpath proc sendfd tty", NULL) == -1)
 		fatal("pledge");
 
 	event_dispatch();
@@ -410,6 +432,9 @@ send_config(struct aprsd_conf *conf)
 		case PORT_KISS_TCP_CONNECT:
 			/* The port process connects by itself. */
 			break;
+		case PORT_KISS_SERIAL:
+			/* It asks for the tty when it wants it. */
+			break;
 		}
 	}
 
@@ -428,6 +453,100 @@ send_config(struct aprsd_conf *conf)
 	}
 	imsg_compose_event(iev_port, IMSG_CONF_END, 0, 0, -1, NULL, 0);
 	imsg_compose_event(iev_engine, IMSG_CONF_END, 0, 0, -1, NULL, 0);
+}
+
+static void
+keep_serial_ports(struct aprsd_conf *conf)
+{
+	struct port_conf *pc, *copy;
+
+	TAILQ_FOREACH(pc, &conf->ports, entry) {
+		if (pc->type != PORT_KISS_SERIAL)
+			continue;
+		if ((copy = malloc(sizeof(*copy))) == NULL)
+			fatal(NULL);
+		*copy = *pc;
+		TAILQ_INSERT_TAIL(&serial_ports, copy, entry);
+	}
+}
+
+/* Open and set up a tty. Returns -1 with a message in err on failure. */
+static int
+open_tty(const struct tty_conf *tc, char *err, size_t errlen)
+{
+	struct termios t;
+	int fd;
+
+	/* O_NONBLOCK also means not to wait for a carrier. */
+	if ((fd = open(tc->device, O_RDWR | O_NONBLOCK | O_NOCTTY |
+	    O_CLOEXEC)) == -1) {
+		snprintf(err, errlen, "%s", strerror(errno));
+		return -1;
+	}
+	/* This has to be first: it fails if the device is not a tty. */
+	if (tcgetattr(fd, &t) == -1) {
+		snprintf(err, errlen, "%s", strerror(errno));
+		close(fd);
+		return -1;
+	}
+	if (ioctl(fd, TIOCEXCL) == -1)
+		log_warn("%s: TIOCEXCL", tc->device);
+
+	cfmakeraw(&t);
+	t.c_iflag = IGNBRK;
+	/*
+	 * Without HUPCL, DTR stays up when the tty is closed. Dropping it
+	 * resets some TNCs, and makes close(2) sleep.
+	 */
+	t.c_cflag &= ~(HUPCL | PARODD | CSTOPB | CRTSCTS | MDMBUF);
+	t.c_cflag |= CREAD | CLOCAL;
+	if (tc->parity != TTY_PARITY_NONE)
+		t.c_cflag |= PARENB;
+	if (tc->parity == TTY_PARITY_ODD)
+		t.c_cflag |= PARODD;
+	if (tc->stop_bits == 2)
+		t.c_cflag |= CSTOPB;
+	if (tc->rtscts)
+		t.c_cflag |= CRTSCTS;
+	if (cfsetspeed(&t, tc->speed) == -1 ||
+	    tcsetattr(fd, TCSANOW, &t) == -1) {
+		snprintf(err, errlen, "cannot set speed %d: %s", tc->speed,
+		    strerror(errno));
+		close(fd);
+		return -1;
+	}
+	tcflush(fd, TCIOFLUSH);
+	return fd;
+}
+
+/*
+ * The port process wants the tty of a port. It gets the chat script too,
+ * which is read each time so that it can be changed.
+ */
+static void
+parent_tty_open(int id)
+{
+	struct port_conf *pc;
+	char err[128], script[CHAT_SCRIPT_MAX], why[128];
+	size_t len = 0;
+	int fd;
+
+	TAILQ_FOREACH(pc, &serial_ports, entry)
+		if (pc->id == id)
+			break;
+	if (pc == NULL)
+		fatalx("no serial port %d", id);
+
+	if (pc->tty.init[0] != '\0' && chat_read(pc->tty.init, script, &len,
+	    why, sizeof(why)) == -1)
+		snprintf(err, sizeof(err), "chat script: %s", why);
+	else if ((fd = open_tty(&pc->tty, err, sizeof(err))) != -1) {
+		imsg_compose_event(iev_port, IMSG_TTY, id, 0, fd, script,
+		    len);
+		return;
+	}
+	imsg_compose_event(iev_port, IMSG_TTY_FAILED, id, 0, -1, err,
+	    strlen(err) + 1);
 }
 
 static void
@@ -482,7 +601,11 @@ parent_dispatch(int fd, short event, void *arg)
 			fatal("imsgbuf_get");
 		if (n == 0)
 			break;
-		log_debug("parent: unexpected imsg %u", imsg_get_type(&imsg));
+		if (iev == iev_port && imsg_get_type(&imsg) == IMSG_TTY_OPEN)
+			parent_tty_open(imsg_get_id(&imsg));
+		else
+			log_debug("parent: unexpected imsg %u",
+			    imsg_get_type(&imsg));
 		imsg_free(&imsg);
 	}
 	imsg_event_add(iev);

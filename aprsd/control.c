@@ -74,6 +74,8 @@ static void	 control_station_show(struct ctl_conn *,
 		    const struct ctl_filter *);
 static void	 control_msg_list(struct ctl_conn *, const struct ctl_filter *);
 static void	 control_port_list(struct ctl_conn *);
+static int	 control_port_reset(struct ctl_conn *,
+		    const struct ctl_filter *);
 static void	 control_beacon_list(struct ctl_conn *);
 static int	 control_beacon_change(struct ctl_conn *, struct imsg *);
 static void	 control_error(struct ctl_conn *, const char *);
@@ -202,6 +204,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_STATION_SHOW:
 	case IMSG_CTL_MSG_LIST:
 	case IMSG_CTL_MONITOR:
+	case IMSG_CTL_PORT_RESET:
 		if (imsg_get_data(imsg, &flt, sizeof(flt)) == -1) {
 			control_error(c, "bad request");
 			return;
@@ -227,6 +230,10 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		break;
 	case IMSG_CTL_PORT_LIST:
 		control_port_list(c);
+		break;
+	case IMSG_CTL_PORT_RESET:
+		if (control_port_reset(c, &flt) == -1)
+			return;		/* error already sent */
 		break;
 	case IMSG_CTL_BEACON_LIST:
 		control_beacon_list(c);
@@ -373,9 +380,15 @@ control_port_list(struct ctl_conn *c)
 		case PORT_KISS_TCP_CONNECT:
 			strlcpy(cp.type, "kiss-tcp connect", sizeof(cp.type));
 			break;
+		case PORT_KISS_SERIAL:
+			strlcpy(cp.type, "kiss-serial", sizeof(cp.type));
+			break;
 		}
-		util_addr((struct sockaddr *)&ep->conf.ss, cp.addr,
-		    sizeof(cp.addr));
+		if (ep->conf.type == PORT_KISS_SERIAL)
+			strlcpy(cp.addr, ep->conf.tty.device, sizeof(cp.addr));
+		else
+			util_addr((struct sockaddr *)&ep->conf.ss, cp.addr,
+			    sizeof(cp.addr));
 		if (ep->conf.kiss_port != 0) {
 			snprintf(chan, sizeof(chan), " ch %d",
 			    ep->conf.kiss_port);
@@ -419,6 +432,27 @@ control_port_list(struct ctl_conn *c)
 	cp.net_time = engine_aprsis_net_time();
 	engine_aprsis_counts(&cp.rx, &cp.tx, &cp.lost);
 	imsg_compose_event(&c->iev, IMSG_CTL_PORT, 0, 0, -1, &cp, sizeof(cp));
+}
+
+/* Returns -1 once an error is sent. */
+static int
+control_port_reset(struct ctl_conn *c, const struct ctl_filter *flt)
+{
+	struct engine_port *ep;
+
+	if (c->uid != 0) {
+		control_error(c, "only root may reset a port");
+		return -1;
+	}
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		if (strcmp(ep->conf.name, flt->port) == 0)
+			break;
+	if (ep == NULL || ep->conf.type != PORT_KISS_SERIAL) {
+		control_error(c, "only a kiss-serial port can be reset");
+		return -1;
+	}
+	engine_port_reset(ep);
+	return 0;
 }
 
 /* A frame heard or sent: copy it to every monitoring client that wants it. */

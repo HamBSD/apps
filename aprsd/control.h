@@ -49,7 +49,8 @@ enum ctl_imsg_type {
 	IMSG_CTL_BEACON_LIST,		/* aprsctl -> aprsd */
 	IMSG_CTL_BEACON_SET,		/* aprsctl -> aprsd: ctl_beacon_req */
 	IMSG_CTL_BEACON_KILL,		/* aprsctl -> aprsd: ctl_beacon_req */
-	IMSG_CTL_BEACON			/* aprsd -> aprsctl: ctl_beacon */
+	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
+	IMSG_CTL_PORT_RESET		/* aprsctl -> aprsd: ctl_filter */
 };
 
 /* The names of every port, with commas. */

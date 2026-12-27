@@ -32,7 +32,8 @@ program queries and controls a running
 over its control socket.
 Root and members of the
 .Dq _aprsd
-group may use it, but only root may add and kill objects and items.
+group may use it, but only root may add and kill objects and items, and reset
+ports.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -108,7 +109,7 @@ The flags are:
 .Pp
 .Bl -tag -width "rx-only" -compact
 .It down
-not connected to its TNC, or for
+not connected to its TNC, or still running its chat script, or for
 .Cm aprsis ,
 not logged in with a correct passcode
 .It digi
@@ -120,6 +121,15 @@ sends messages from APRS-IS
 .It rx-only
 never transmits
 .El
+.It Cm port reset Ar port
+Close the device of a
+.Ic kiss-serial
+port, open it again and run its chat script.
+This is for when the TNC has left KISS mode, such as after its power was off,
+or when the script has been changed.
+The port is down until the script has finished, which
+.Cm port list
+shows.
 .It Cm monitor Op Ar port
 Show each packet heard or sent on the ports, or on
 .Ar port ,

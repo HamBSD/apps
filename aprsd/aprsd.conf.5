@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 25 2026 $
+.Dd $Mdocdate: December 26 2026 $
 .Dt APRSD.CONF 5
 .Os
 .Sh NAME
@@ -90,11 +90,17 @@ shorter than 16 characters, other than
 or
 .Dq aprsis .
 It needs a
-.Ic protocol
-and either
+.Ic protocol ,
+and
 .Ic connect
 or
-.Ic listen .
+.Ic listen
+for
+.Ic kiss-tcp
+or a
+.Ic device
+for
+.Ic kiss-serial .
 .El
 .Bd -literal -offset indent
 port vhf0 {
@@ -108,6 +114,8 @@ The options are:
 .Bl -tag -width Ds
 .It Ic protocol kiss-tcp
 KISS over TCP.
+.It Ic protocol kiss-serial
+KISS over a serial port.
 .It Ic connect Oo Ar address Oc Ar port
 Connect to a TNC, or to a software modem such as Dire Wolf, that serves
 KISS over TCP on
@@ -137,9 +145,46 @@ as above, and TCP
 as they would to a TNC.
 A frame sent by a client is heard on the port, and by the other clients
 connected to it.
+.It Xo
+.Ic device Ar path
+.Op Ic speed Ar number
+.Op Ic parity Cm none | even | odd
+.Op Ic stop-bits Cm 1 | 2
+.Op Ic flow-control Cm none | rts-cts
+.Xc
+Use the TNC on a serial port, such as
+.Pa /dev/cua00
+or, for a USB adapter,
+.Pa /dev/cuaU0 .
+A device can be used by one port only.
+.Pp
+The defaults are what most TNCs use for KISS: 9600 baud, with no parity, 1
+stop bit and no flow control.
+There are always 8 data bits.
+The speed is that of the serial port, not of the radio channel.
+.Pp
+If the device is missing or is unplugged, the port is down and
+.Xr aprsd 8
+tries again as for
+.Ic connect .
+USB adapters are numbered in the order that they are found, so with more than
+one the number of each may change when they are plugged in or the machine is
+restarted.
+.It Ic init Ar path
+A script that puts the TNC on a
+.Ic device
+into KISS mode, described in
+.Sx Chat scripts .
+It is run each time that the device is opened, and the port is down until it
+has finished.
+It is not needed for a TNC that is always in KISS mode.
+Scripts for some TNCs are in
+.Pa /usr/local/share/ham .
 .It Ic kiss-port Ar number
 With
-.Ic connect ,
+.Ic connect
+or
+.Ic device ,
 the channel to use of a TNC with several, each of which has its own KISS
 port number from 0 to 15.
 Frames from the others are ignored.
@@ -258,6 +303,86 @@ RELAY is also answered, and WIDE and TRACE if
 .Ar number
 is more than 1.
 .El
+.Ss Chat scripts
+An
+.Ic init
+script is in the format of
+.Xr chat 8 ,
+but
+.Xr aprsd 8
+runs it by itself.
+It consists of pairs of strings: one to wait for, and one to send when that has
+arrived.
+.Bd -literal -offset indent
+# Leave KISS mode, in case the TNC is already in it.
+\(aq\(aq \(aq\e300\e377\e300\ec\(aq
+# If there is no prompt, press return and look again.
+cmd:--cmd: \(aqkiss on\(aq
+cmd: \(aqmon off\(aq
+cmd: restart
+.Ed
+.Pp
+The differences from
+.Xr chat 8
+are:
+.Pp
+.Bl -bullet -compact
+.It
+.Ic TIMEOUT
+is 5 seconds until it is changed, and may be up to 600;
+.It
+.Ic BREAK ,
+.Ic ECHO ,
+.Ic HANGUP ,
+.Ic REPORT ,
+.Ic CLR_REPORT
+and
+.Ic SAY ,
+and the escapes
+.Ic \eK ,
+.Ic \eT
+and
+.Ic \eU ,
+are errors;
+.It
+.Ic \ec
+in the middle of a string,
+and
+.Ic \ec ,
+.Ic \ed ,
+.Ic \eN ,
+.Ic \ep
+and
+.Ic \eq
+in a string to wait for, are errors;
+.It
+a string to wait for may be up to 128 bytes long, and all of it must be ASCII;
+.It
+there may be up to 16
+.Ic ABORT
+strings;
+.It
+a script may be up to 4096 bytes long.
+.El
+.Pp
+Mistakes in a script are found when
+.Xr aprsd 8
+starts, or by
+.Ql aprsd -n .
+If the script fails when it is run, the line that failed is logged and it is
+run again after a while, as when a connection fails.
+.Ql aprsd -dv
+also logs each string that the script sends and waits for, and what the TNC
+sends, which helps when writing a script for another TNC.
+A string with
+.Ic \eq
+in it is not logged when it is sent, but the TNC's echo of it is.
+.Pp
+.Xr aprsd 8
+leaves the TNC in KISS mode when it stops.
+If the TNC is switched off and on,
+.Ql aprsctl port reset
+runs the script again.
 .Ss Digipeating
 A packet carries the path that its sender asks for, and each
 .Ic digipeat
@@ -609,9 +734,11 @@ One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.
 .Sh FILES
-.Bl -tag -width "/etc/aprsd.conf" -compact
+.Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf
 Default configuration file.
+.It Pa /usr/local/share/ham
+Chat scripts for some TNCs.
 .El
 .Sh EXAMPLES
 A simulated channel for programs on the same machine, with no radio:
@@ -682,6 +809,15 @@ port lora0 {
 }
 .Ed
 .Pp
+A port for the TNC of a Kenwood TM-D700 on a USB serial adapter:
+.Bd -literal -offset indent
+port vhf1 {
+	protocol kiss-serial
+	device "/dev/cuaU0" speed 9600
+	init "/usr/local/share/ham/tm-d700.chat"
+}
+.Ed
+.Pp
 Two objects, the second sent to APRS-IS only, and an item:
 .Bd -literal -offset indent
 object "PARK" {
@@ -701,5 +837,8 @@ item "MARISCHAL" {
 }
 .Ed
 .Sh SEE ALSO
+.Xr tty 4 ,
+.Xr ucom 4 ,
 .Xr aprsctl 8 ,
-.Xr aprsd 8
+.Xr aprsd 8 ,
+.Xr chat 8

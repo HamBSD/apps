@@ -41,6 +41,7 @@
 #include <ham/ax25.h>
 
 #include "aprsd.h"
+#include "chat.h"
 #include "log.h"
 
 static struct file {
@@ -81,6 +82,8 @@ static char	*symget(const char *);
 static int	 port_begin(const char *);
 static int	 port_opt(int, const char *);
 static int	 port_addr(enum port_type, const char *, long long);
+static int	 port_device(const char *);
+static int	 port_init(const char *);
 static int	 port_end(void);
 static int	 add_digi(enum digi_type, const char *, long long);
 static void	 finish_ports(void);
@@ -123,9 +126,16 @@ static int	 aprsis_passcode(const struct ax25_addr *);
 #define P_GATE		0x200
 #define P_GATEVIA	0x400		/* with a path of its own */
 #define P_RXONLY	0x800
+#define P_DEVICE	0x1000
+#define P_SPEED		0x2000
+#define P_PARITY	0x4000
+#define P_STOPBITS	0x8000
+#define P_FLOW		0x10000
+#define P_INIT		0x20000
 
 static struct port_conf	*curport;
 static int		 port_set;
+static int		 port_serial;	/* its protocol is kiss-serial */
 
 /* A list of port names, resolved once all ports are known. */
 #define PLIST_MAX	(APRSD_MAX_PORTS + 2)	/* and aprsis and engine */
@@ -221,6 +231,7 @@ typedef struct {
 %}
 
 %token	MYCALL PORT KISSTCP LISTEN PROTOCOL CONNECT KISSPORT RECEIVEONLY
+%token	KISSSERIAL DEVICE SPEED PARITY STOPBITS FLOWCONTROL INIT
 %token	CALLSIGN BATCH GAP QUEUE NETTIME
 %token	DIGIPEAT ALIAS WIDE MAXHOPS PREEMPT
 %token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
@@ -337,12 +348,94 @@ main		: MYCALL STRING {
 		}
 		;
 
+ttyopts		: /* empty */
+		| ttyopts ttyopt
+		;
+
+ttyopt		: SPEED NUMBER {
+			if (port_opt(P_SPEED, "speed") == -1)
+				YYERROR;
+			if ($2 < 1 || $2 > TTY_SPEED_MAX) {
+				yyerror("invalid speed %lld", $2);
+				YYERROR;
+			}
+			curport->tty.speed = $2;
+		}
+		| PARITY NONE {
+			if (port_opt(P_PARITY, "parity") == -1)
+				YYERROR;
+		}
+		| PARITY STRING {
+			if (port_opt(P_PARITY, "parity") == -1) {
+				free($2);
+				YYERROR;
+			}
+			if (strcmp($2, "even") == 0)
+				curport->tty.parity = TTY_PARITY_EVEN;
+			else if (strcmp($2, "odd") == 0)
+				curport->tty.parity = TTY_PARITY_ODD;
+			else {
+				yyerror("parity must be none, even or odd");
+				free($2);
+				YYERROR;
+			}
+			free($2);
+		}
+		| STOPBITS NUMBER {
+			if (port_opt(P_STOPBITS, "stop-bits") == -1)
+				YYERROR;
+			if ($2 != 1 && $2 != 2) {
+				yyerror("stop-bits must be 1 or 2");
+				YYERROR;
+			}
+			curport->tty.stop_bits = $2;
+		}
+		| FLOWCONTROL NONE {
+			if (port_opt(P_FLOW, "flow-control") == -1)
+				YYERROR;
+		}
+		| FLOWCONTROL STRING {
+			if (port_opt(P_FLOW, "flow-control") == -1) {
+				free($2);
+				YYERROR;
+			}
+			if (strcmp($2, "rts-cts") != 0) {
+				yyerror("flow-control must be none or rts-cts");
+				free($2);
+				YYERROR;
+			}
+			curport->tty.rtscts = 1;
+			free($2);
+		}
+		;
+
 portopts_l	: portopts_l portopt nl
 		| portopt optnl
 		;
 
 portopt		: PROTOCOL KISSTCP {
 			if (port_opt(P_PROTOCOL, "protocol") == -1)
+				YYERROR;
+		}
+		| PROTOCOL KISSSERIAL {
+			if (port_opt(P_PROTOCOL, "protocol") == -1)
+				YYERROR;
+			port_serial = 1;
+		}
+		| DEVICE STRING {
+			int r;
+
+			r = port_device($2);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		} ttyopts
+		| INIT STRING {
+			int r;
+
+			r = port_init($2);
+			free($2);
+			if (r == -1)
 				YYERROR;
 		}
 		| CONNECT optaddr NUMBER {
@@ -376,9 +469,9 @@ portopt		: PROTOCOL KISSTCP {
 		| KISSPORT NUMBER {
 			if (port_opt(P_KISSPORT, "kiss-port") == -1)
 				YYERROR;
-			if ($2 < 0 || $2 > KISSTCP_PORT_MAX) {
+			if ($2 < 0 || $2 > KISSPORT_MAX) {
 				yyerror("kiss-port must be from 0 to %d",
-				    KISSTCP_PORT_MAX);
+				    KISSPORT_MAX);
 				YYERROR;
 			}
 			curport->kiss_port = $2;
@@ -875,16 +968,20 @@ lookup(char *s)
 		{ "comment",		COMMENT },
 		{ "connect",		CONNECT },
 		{ "delay",		DELAY },
+		{ "device",		DEVICE },
 		{ "digipeat",		DIGIPEAT },
 		{ "digipeated",		DIGIPEATED },
 		{ "direct",		DIRECT },
 		{ "distance",		DISTANCE },
 		{ "filter",		FILTER },
+		{ "flow-control",	FLOWCONTROL },
 		{ "from",		FROM },
 		{ "gap",		GAP },
 		{ "gate",		GATE },
+		{ "init",		INIT },
 		{ "item",		ITEM },
 		{ "kiss-port",		KISSPORT },
+		{ "kiss-serial",	KISSSERIAL },
 		{ "kiss-tcp",		KISSTCP },
 		{ "listen",		LISTEN },
 		{ "max-hops",		MAXHOPS },
@@ -894,6 +991,7 @@ lookup(char *s)
 		{ "object",		OBJECT },
 		{ "on",			ON },
 		{ "over",		OVER },
+		{ "parity",		PARITY },
 		{ "passcode",		PASSCODE },
 		{ "path",		PATH },
 		{ "port",		PORT },
@@ -904,7 +1002,9 @@ lookup(char *s)
 		{ "receive-only",	RECEIVEONLY },
 		{ "server",		SERVER },
 		{ "source",		SOURCE },
+		{ "speed",		SPEED },
 		{ "status",		STATUS },
+		{ "stop-bits",		STOPBITS },
 		{ "symbol",		SYMBOL },
 		{ "to",			TO },
 		{ "transmit",		TRANSMIT },
@@ -1209,9 +1309,12 @@ port_begin(const char *name)
 	pc->batch = PORT_BATCH_DEFAULT;
 	pc->gap = PORT_GAP_DEFAULT;
 	pc->queue = PORT_QUEUE_DEFAULT;
+	pc->tty.speed = TTY_SPEED_DEFAULT;
+	pc->tty.stop_bits = 1;
 	TAILQ_INSERT_TAIL(&conf->ports, pc, entry);
 	curport = pc;
 	port_set = 0;
+	port_serial = 0;
 	return 0;
 }
 
@@ -1259,6 +1362,52 @@ port_addr(enum port_type type, const char *addr, long long portnum)
 	curport->type = type;
 	memcpy(&curport->ss, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);
+	return 0;
+}
+
+static int
+port_device(const char *device)
+{
+	struct port_conf *pc;
+
+	if (port_opt(P_DEVICE, "device") == -1)
+		return -1;
+	if (strncmp(device, "/dev/", 5) != 0 ||
+	    strlen(device) >= sizeof(curport->tty.device)) {
+		yyerror("invalid device %s: it must be in /dev", device);
+		return -1;
+	}
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		if (strcmp(pc->tty.device, device) == 0) {
+			yyerror("%s is already used by port %s", device,
+			    pc->name);
+			return -1;
+		}
+	strlcpy(curport->tty.device, device, sizeof(curport->tty.device));
+	return 0;
+}
+
+/* Note the chat script, and check it so that mistakes are found early. */
+static int
+port_init(const char *path)
+{
+	struct chat *chat;
+	char buf[CHAT_SCRIPT_MAX], err[128];
+	size_t len;
+
+	if (port_opt(P_INIT, "init") == -1)
+		return -1;
+	if (path[0] != '/' || strlen(path) >= sizeof(curport->tty.init)) {
+		yyerror("invalid init %s: it must be a full path", path);
+		return -1;
+	}
+	if (chat_read(path, buf, &len, err, sizeof(err)) == -1 ||
+	    (chat = chat_parse(buf, len, err, sizeof(err))) == NULL) {
+		yyerror("%s: %s", path, err);
+		return -1;
+	}
+	chat_free(chat);
+	strlcpy(curport->tty.init, path, sizeof(curport->tty.init));
 	return 0;
 }
 
@@ -1312,14 +1461,32 @@ port_end(void)
 		yyerror("port %s needs a protocol", curport->name);
 		return -1;
 	}
-	if (!(port_set & P_ADDR)) {
-		yyerror("port %s needs connect or listen", curport->name);
-		return -1;
+	if (port_serial) {
+		if (port_set & P_ADDR) {
+			yyerror("port %s: connect and listen are only for "
+			    "kiss-tcp", curport->name);
+			return -1;
+		}
+		if (!(port_set & P_DEVICE)) {
+			yyerror("port %s needs a device", curport->name);
+			return -1;
+		}
+		curport->type = PORT_KISS_SERIAL;
+	} else {
+		if (port_set & (P_DEVICE | P_INIT)) {
+			yyerror("port %s: %s is only for kiss-serial",
+			    curport->name,
+			    port_set & P_DEVICE ? "device" : "init");
+			return -1;
+		}
+		if (!(port_set & P_ADDR)) {
+			yyerror("port %s needs connect or listen",
+			    curport->name);
+			return -1;
+		}
 	}
-	if ((port_set & P_KISSPORT) &&
-	    curport->type != PORT_KISS_TCP_CONNECT) {
-		yyerror("port %s: kiss-port is only for connect",
-		    curport->name);
+	if ((port_set & P_KISSPORT) && curport->type == PORT_KISS_TCP_LISTEN) {
+		yyerror("port %s: kiss-port is not for listen", curport->name);
 		return -1;
 	}
 	if (curport->rxonly) {
