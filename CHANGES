@@ -1,0 +1,12 @@
+* hambsd-apps 0.1; 2026-12-27
+- first release, tested on OpenBSD 8.0
+- libham 0.0: read and write KISS, AX.25, TNC2 and LoRa APRS packets, and read
+  APRS-IS lines; changes to its API and ABI are listed here from now on
+- aprsd: APRS station, digipeater and IGate, for KISS TNCs and software modems
+  on serial ports or TCP
+- aprsd: send a position, a status, objects and items, and answer queries
+- aprsd: digipeat and filter packets by the rules of each port
+- aprsd: upload packets to APRS-IS, and send messages from it to local stations
+- aprsctl: show ports, stations, messages and packets as they are heard or sent
+- aprsctl: add, replace and kill objects and items
+- chat scripts to put the Kenwood TM-D700 and TH-D74 into KISS mode

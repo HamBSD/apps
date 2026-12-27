@@ -123,7 +123,11 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
  - A constant that both aprsd and aprsctl need goes in shared.h.
 
  - A new function in libham has to be listed in Symbols.map and described
-   in a manual page. Update shlib_version when the interface changes.
+   in a manual page. Once in each release that changes the interface, update
+   shlib_version. Add 1 to the minor number if there are only additions. If
+   anything that programs already use has changed, such as a function, the
+   size of a struct or the value of a constant, add 1 to the major number and
+   set the minor to 0.
 
  - A new file goes in the SRCS of the program, and of each test that links
    something that calls it.
@@ -131,14 +135,31 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
 Making a release
 ----------------
 
-The version is in hambsd-apps-version.mk. Set HAMBSD_APPS_VERSION_NUMBER there,
-commit it, tag that commit and make the tarball:
+The version is in hambsd-apps-version.mk. For each release:
 
-	$ git tag -a hambsd-apps-0.1 -m "hambsd-apps 0.1"
+ 1. Set HAMBSD_APPS_VERSION_NUMBER there, and draft an entry at the top of
+    CHANGES from the commits since the last release:
+
+	$ git log --reverse hambsd-apps-0.1..
+
+ 2. Edit the entry. The website shows CHANGES, so keep to its format. Each
+    change is a line or two, starting with the program it is in, and says what
+    a user would notice. Put what they have to act on first: changes that an
+    aprsd.conf needs, and the new version of libham if it has changed. Leave
+    out refactoring, tests and typos.
+
+ 3. Set the date of the entry, commit both files, then tag that commit and make
+    the tarball:
+
+	$ git tag -a hambsd-apps-0.2 -m "hambsd-apps 0.2"
 	$ make release
-	$ git push origin main hambsd-apps-0.1
 
-"make release" makes hambsd-apps-0.1.tar.gz, and "make dist" makes a snapshot
+ 4. Put the tarball at https://www.hambsd.org/pub/HamBSD/, and then push. The
+    website links to it once the tag is there:
+
+	$ git push origin main hambsd-apps-0.2
+
+"make release" makes hambsd-apps-0.2.tar.gz, and "make dist" makes a snapshot
 with -current in its name. Both run "make clean" first, and fail if the files
 in the tarball are not those listed in hambsd-apps-dist.txt. When that is
 because files were added or removed on purpose, update the list:
