@@ -89,18 +89,6 @@ shorter than 16 characters, other than
 .Dq engine
 or
 .Dq aprsis .
-It needs a
-.Ic protocol ,
-and
-.Ic connect
-or
-.Ic listen
-for
-.Ic kiss-tcp
-or a
-.Ic device
-for
-.Ic kiss-serial .
 .El
 .Bd -literal -offset indent
 port vhf0 {
@@ -110,12 +98,25 @@ port vhf0 {
 }
 .Ed
 .Pp
-The options are:
+Every port needs a protocol:
 .Bl -tag -width Ds
 .It Ic protocol kiss-tcp
 KISS over TCP.
+Either
+.Ic connect
+or
+.Ic listen
+is required.
 .It Ic protocol kiss-serial
 KISS over a serial port.
+A
+.Ic device
+is required.
+.El
+.Pp
+These options are only for
+.Ic protocol kiss-tcp :
+.Bl -tag -width Ds
 .It Ic connect Oo Ar address Oc Ar port
 Connect to a TNC, or to a software modem such as Dire Wolf, that serves
 KISS over TCP on
@@ -145,6 +146,11 @@ as above, and TCP
 as they would to a TNC.
 A frame sent by a client is heard on the port, and by the other clients
 connected to it.
+.El
+.Pp
+These options are only for
+.Ic protocol kiss-serial :
+.Bl -tag -width Ds
 .It Xo
 .Ic device Ar path | location
 .Op Ic speed Ar number
@@ -219,15 +225,17 @@ has finished.
 It is not needed for a TNC that is always in KISS mode.
 Scripts for some TNCs are in
 .Pa /usr/local/share/ham .
+.El
+.Pp
+These options are for either protocol:
+.Bl -tag -width Ds
 .It Ic kiss-port Ar number
-With
-.Ic connect
-or
-.Ic device ,
-the channel to use of a TNC with several, each of which has its own KISS
+The channel to use of a TNC with several, each of which has its own KISS
 port number from 0 to 15.
 Frames from the others are ignored.
 The default is 0.
+It may not be used with
+.Ic listen .
 .It Ic callsign Ar callsign
 The callsign of this port, by default
 .Ic mycall .
