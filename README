@@ -13,8 +13,8 @@ Layout
 	aprsctl/	the program that controls it
 	common/		the APRS formats, logging and other helpers, compiled
 			into the programs that need them
-	lib/libham/	shared library for the KISS, AX.25, TNC2 and APRS-IS
-			formats
+	lib/libham/	shared library for the KISS, AX.25, TNC2, APRS-IS
+			and LoRa APRS formats
 	etc/		example aprsd.conf, and the rc.d(8) script
 	chat/		scripts that put TNCs into KISS mode
 	regress/	tests, in a directory for each of the above that has

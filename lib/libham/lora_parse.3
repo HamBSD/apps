@@ -1,0 +1,91 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 27 2026 $
+.Dt LORA_PARSE 3
+.Os
+.Sh NAME
+.Nm lora_parse ,
+.Nm lora_format
+.Nd read and write LoRa APRS packets
+.Sh SYNOPSIS
+.In ham/lora.h
+.Ft int
+.Fn lora_parse "const uint8_t *packet" "size_t len" "struct ax25_frame *frame"
+.Ft ssize_t
+.Fn lora_format "const struct ax25_frame *frame" "uint8_t *out" "size_t outlen"
+.Sh DESCRIPTION
+LoRa APRS sends AX.25 frames as text.
+The payload of each LoRa packet is the bytes 0x3c, 0xff and 0x01, and then the
+frame in the format that
+.Xr tnc2_parse 3
+describes.
+These functions convert between that and
+.Vt struct ax25_frame ,
+which is described in
+.Xr ax25_parse 3 .
+.Pp
+Programs that use these functions must be linked with
+.Fl lham .
+.Pp
+.Fn lora_parse
+reads the
+.Fa len
+bytes of
+.Fa packet
+and fills in
+.Fa frame
+as
+.Xr tnc2_parse 3
+does.
+Any CR and LF at the end of the text are left out.
+The information field points into
+.Fa packet .
+.Pp
+.Fn lora_format
+writes
+.Fa frame
+to
+.Fa out ,
+which is
+.Fa outlen
+bytes long.
+The control field of the frame must be
+.Dv AX25_CTRL_UI
+and its protocol identifier
+.Dv AX25_PID_NOL3 ,
+as the text does not show them.
+.Dv LORA_MAX_PACKET
+bytes, the most that a LoRa packet can hold, are always enough.
+No NUL is added.
+.Sh RETURN VALUES
+.Fn lora_parse
+returns 0, or \-1 if the packet does not start with the three bytes, or the
+text is not one that
+.Xr tnc2_parse 3
+accepts.
+Some LoRa APRS stations use callsigns or SSIDs that AX.25 does not allow, and
+their packets are refused.
+.Pp
+.Fn lora_format
+returns the length of the packet, or \-1 if it does not fit in
+.Fa out
+or in a LoRa packet, or if the frame cannot be written.
+.Pp
+Neither function says why it failed in
+.Va errno .
+.Sh SEE ALSO
+.Xr ax25_parse 3 ,
+.Xr tnc2_parse 3

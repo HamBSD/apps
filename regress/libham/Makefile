@@ -1,4 +1,4 @@
-PROGS =		aprsis_test ax25_test kiss_test tnc2_test
+PROGS =		aprsis_test ax25_test kiss_test lora_test tnc2_test
 
 .if exists(${.CURDIR}/../../lib/libham/obj)
 LIBHAM =	${.CURDIR}/../../lib/libham/obj

@@ -68,9 +68,12 @@
 /lib/libham/ham/aprsis.h
 /lib/libham/ham/ax25.h
 /lib/libham/ham/kiss.h
+/lib/libham/ham/lora.h
 /lib/libham/ham/tnc2.h
 /lib/libham/kiss.c
 /lib/libham/kiss_decode.3
+/lib/libham/lora.c
+/lib/libham/lora_parse.3
 /lib/libham/shlib_version
 /lib/libham/tnc2.c
 /lib/libham/tnc2_parse.3
@@ -105,4 +108,5 @@
 /regress/libham/ax25_test.c
 /regress/libham/bytes.h
 /regress/libham/kiss_test.c
+/regress/libham/lora_test.c
 /regress/libham/tnc2_test.c

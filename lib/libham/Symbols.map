@@ -21,6 +21,8 @@
 		kiss_decoder_free;
 		kiss_decoder_new;
 		kiss_encode;
+		lora_format;
+		lora_parse;
 		tnc2_format;
 		tnc2_parse;
 
