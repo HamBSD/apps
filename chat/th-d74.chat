@@ -1,0 +1,14 @@
+# Kenwood TH-D74, over USB or Bluetooth, where any speed will do.
+
+# Leave KISS mode, in case the radio is already in it. If it is not, the
+# radio answers this with a question mark, which has to be out of the way.
+'' '\300\377\300\d\r\c'
+TIMEOUT 2
+?-\c 'TN 2,0'
+
+# The radio refuses a command with one of these.
+ABORT ?
+ABORT 'N\r'
+
+# It repeats a command that it accepts.
+'TN 2,0'

@@ -1,0 +1,13 @@
+# Kenwood TM-D700, with its serial port at 9600 baud.
+
+# Leave KISS mode, in case the TNC is already in it.
+'' '\300\377\300\c'
+
+# If there is no prompt, press return and look again. The TNC sometimes stops
+# answering, with STA on the display. The radio can still be told to turn it
+# off and on: TC 1 takes the serial port from the TNC, and TC 0 gives it back.
+cmd:--cmd:-\003\r\d\d\d\rTC\s1\r\d\d\dTNC\s0\r\d\d\dTNC\s2\r\d\d\dTC\s0\r\d\d\d-cmd: 'kiss on'
+cmd: 'mon off'
+
+# The TNC may miss what is sent to it while it restarts.
+cmd: 'restart\r\d\d\c'

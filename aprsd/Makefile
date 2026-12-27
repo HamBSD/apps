@@ -1,6 +1,6 @@
 PROG =		aprsd
-SRCS =		aprsd.c aprsis.c beacon.c control.c digi.c engine.c filter.c
-SRCS +=		gate.c nettime.c port.c sent.c state.c parse.y
+SRCS =		aprsd.c aprsis.c beacon.c chat.c control.c digi.c engine.c
+SRCS +=		filter.c gate.c nettime.c port.c sent.c state.c parse.y
 SRCS +=		log.c aprs.c aprs_decode.c util.c
 MAN =		aprsd.8 aprsd.conf.5
 

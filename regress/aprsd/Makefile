@@ -1,8 +1,8 @@
 .PATH:		${.CURDIR}/../../aprsd ${.CURDIR}/../../common
 
-PROGS =		beacon_test digi_test engine_test filter_test gate_test \
-		gate_vectors_test nettime_test parse_test sent_test \
-		state_test
+PROGS =		beacon_test chat_test digi_test engine_test filter_test \
+		gate_test gate_vectors_test nettime_test parse_test \
+		sent_test state_test
 
 .if exists(${.CURDIR}/../../lib/libham/obj)
 LIBHAM =	${.CURDIR}/../../lib/libham/obj
@@ -16,6 +16,8 @@ CFLAGS +=	-I${.CURDIR}/../../lib/libham
 
 SRCS_beacon_test =	beacon_test.c fake_engine.c fake_log.c beacon.c \
 			nettime.c aprs.c aprs_decode.c
+SRCS_chat_test =	chat_test.c chat.c
+ARGS_chat_test =	${.CURDIR}/../../chat/*.chat
 SRCS_digi_test =		digi_test.c digi.c aprs_decode.c
 # engine_test.c includes engine.c.
 SRCS_engine_test =	engine_test.c fake_log.c beacon.c digi.c filter.c \
