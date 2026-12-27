@@ -222,6 +222,17 @@ test_serial(void)
 	free_config(good(BASE(TTY("device /dev/cua00 parity none "
 	    "flow-control none"))));
 
+	/* A USB location. */
+	conf = good(BASE(TTY("device usb0.6.0000a.0 speed 1200")));
+	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
+	CHECK_STR(pc->tty.device, "usb0.6.0000a.0");
+	CHECK(pc->tty.speed == 1200);
+	free_config(conf);
+	bad(BASE(TTY("device usb0.6.00001")), "in sysctl hw.ucomnames");
+	bad(BASE(TTY("device usb0.6.00001.0")
+	    "port uhf {\nprotocol kiss-serial\ndevice usb0.6.00001.0\n}\n"),
+	    "usb0.6.00001.0 is already used by port hf");
+
 	bad(BASE(TTY("kiss-port 1")), "port hf needs a device");
 	bad(BASE(TTY("device /dev/cua00\nconnect 8001")),
 	    "connect and listen are only for kiss-tcp");

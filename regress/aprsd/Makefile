@@ -2,7 +2,7 @@
 
 PROGS =		beacon_test chat_test digi_test engine_test filter_test \
 		gate_test gate_vectors_test nettime_test parse_test \
-		sent_test state_test
+		sent_test state_test ucom_test
 
 .if exists(${.CURDIR}/../../lib/libham/obj)
 LIBHAM =	${.CURDIR}/../../lib/libham/obj
@@ -31,12 +31,13 @@ SRCS_gate_vectors_test =	gate_vectors_test.c \
 			state.c aprs.c aprs_decode.c
 SRCS_nettime_test =	nettime_test.c nettime.c aprs_decode.c
 SRCS_parse_test =	parse_test.c fake_engine.c fake_log.c parse.y \
-			beacon.c chat.c digi.c filter.c nettime.c aprs.c \
-			aprs_decode.c
+			beacon.c chat.c digi.c filter.c nettime.c ucom.c \
+			aprs.c aprs_decode.c
 ARGS_parse_test =	${.CURDIR}/../../etc/aprsd.conf
 SRCS_sent_test =		sent_test.c sent.c
 SRCS_state_test =	state_test.c fake_engine.c fake_log.c state.c \
 			aprs_decode.c
+SRCS_ucom_test =		ucom_test.c ucom.c
 
 LDADD +=		${LIBHAM}/libham.a -levent -lutil -lm
 DPADD +=		${LIBHAM}/libham.a ${LIBEVENT} ${LIBUTIL} ${LIBM}

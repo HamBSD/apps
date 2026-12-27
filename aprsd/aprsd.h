@@ -95,7 +95,7 @@ enum tty_parity {
 };
 
 struct tty_conf {
-	char			 device[TTY_DEVICE_MAX];
+	char			 device[TTY_DEVICE_MAX]; /* path or location */
 	int			 speed;
 	enum tty_parity		 parity;
 	int			 stop_bits;	/* 1 or 2 */
@@ -191,6 +191,7 @@ enum imsg_type {
 	IMSG_TTY_OPEN,		/* port -> parent: id = port */
 	IMSG_TTY,		/* parent -> port: id = port, tty, script */
 	IMSG_TTY_FAILED,	/* parent -> port: id = port, NUL-ended text */
+	IMSG_TTY_GONE,		/* the same, but it will not come back */
 	IMSG_PORT_STATE,	/* port -> engine: id = port, int up */
 	IMSG_FRAME_RX,		/* port -> engine: id = port, AX.25 frame */
 	IMSG_FRAME_BAD,		/* port -> engine: id = port, one not valid */

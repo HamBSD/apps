@@ -36,6 +36,7 @@
 #include "aprsd.h"
 #include "chat.h"
 #include "log.h"
+#include "ucom.h"
 #include "util.h"
 
 /*
@@ -116,6 +117,7 @@ static void	 port_connect_retry(struct port *);
 static void	 port_tty_start(struct port *);
 static void	 port_tty_ask(int, short, void *);
 static void	 port_tty_opened(struct port *, int, const char *, size_t);
+static void	 port_tty_gone(struct port *, const char *);
 static void	 port_tty_reset(struct port *);
 static void	 port_tty_down(struct port *);
 static void	 port_chat_failed(struct port *, const char *);
@@ -233,14 +235,18 @@ port_dispatch_parent(int fd, short event, void *arg)
 			port_tty_opened(p, s, script, len);
 			break;
 		case IMSG_TTY_FAILED:
+		case IMSG_TTY_GONE:
 			len = imsg_get_len(&imsg);
 			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
 			    !p->tty_asked || len == 0 || len > sizeof(err) ||
 			    imsg_get_data(&imsg, err, len) == -1)
-				fatalx("port: bad IMSG_TTY_FAILED");
+				fatalx("port: bad imsg for a tty that failed");
 			err[len - 1] = '\0';
 			p->tty_asked = 0;
-			port_connect_failed(p, err);
+			if (imsg_get_type(&imsg) == IMSG_TTY_GONE)
+				port_tty_gone(p, err);
+			else
+				port_connect_failed(p, err);
 			break;
 		case IMSG_CONF_END:
 			conf_done = 1;
@@ -522,8 +528,19 @@ port_tty_ask(int fd, short event, void *arg)
 static void
 port_tty_opened(struct port *p, int s, const char *script, size_t len)
 {
-	char err[128];
+	char c, err[128];
 
+	/*
+	 * ucom(4) forgets an I/O error only when the tty is opened again, but
+	 * the parent keeps that of a USB location open. The parent has just
+	 * discarded what there was to read.
+	 */
+	if (ucom_valid(p->conf.tty.device) && read(s, &c, 1) == -1 &&
+	    errno == EIO) {
+		close(s);
+		port_tty_gone(p, strerror(EIO));
+		return;
+	}
 	if (p->conf.tty.init[0] != '\0' &&
 	    (p->chat = chat_parse(script, len, err, sizeof(err))) == NULL) {
 		close(s);
@@ -542,6 +559,14 @@ port_tty_opened(struct port *p, int s, const char *script, size_t len)
 	bufferevent_setwatermark(TAILQ_FIRST(&p->clients)->bev, EV_READ, 0,
 	    TTY_INPUT_MAX);
 	port_chat_run(p);
+}
+
+/* The tty is not coming back, so do not try again. */
+static void
+port_tty_gone(struct port *p, const char *why)
+{
+	log_warnx("port %s: %s: %s; restart aprsd to find it", p->conf.name,
+	    p->peer, why);
 }
 
 /* Close the tty if it is open, and open it again without waiting. */

@@ -29,6 +29,7 @@ aprsd is several processes that pass each other imsgs, as with other priv-sep
 daemons in OpenBSD (e.g. OpenBGPD):
 
 	parent		aprsd.c, parse.y
+			ucom.c		finds serial ports by USB location
 	port		port.c		KISS connections
 			chat.c		scripts that put a TNC into KISS mode
 	engine		engine.c	all state and all decisions

@@ -43,6 +43,7 @@
 #include "aprsd.h"
 #include "chat.h"
 #include "log.h"
+#include "ucom.h"
 
 static struct file {
 	FILE		*stream;
@@ -1372,9 +1373,10 @@ port_device(const char *device)
 
 	if (port_opt(P_DEVICE, "device") == -1)
 		return -1;
-	if (strncmp(device, "/dev/", 5) != 0 ||
+	if ((strncmp(device, "/dev/", 5) != 0 && !ucom_valid(device)) ||
 	    strlen(device) >= sizeof(curport->tty.device)) {
-		yyerror("invalid device %s: it must be in /dev", device);
+		yyerror("invalid device %s: it must be in /dev, or as "
+		    "in sysctl hw.ucomnames", device);
 		return -1;
 	}
 	TAILQ_FOREACH(pc, &conf->ports, entry)

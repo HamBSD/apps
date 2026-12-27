@@ -146,7 +146,7 @@ as they would to a TNC.
 A frame sent by a client is heard on the port, and by the other clients
 connected to it.
 .It Xo
-.Ic device Ar path
+.Ic device Ar path | location
 .Op Ic speed Ar number
 .Op Ic parity Cm none | even | odd
 .Op Ic stop-bits Cm 1 | 2
@@ -158,18 +158,57 @@ or, for a USB adapter,
 .Pa /dev/cuaU0 .
 A device can be used by one port only.
 .Pp
+USB adapters are numbered in the order that they are found, so with more than
+one the number of each may change when they are plugged in or the machine is
+restarted.
+Instead, use the
+.Ar location
+of the USB port that the adapter is plugged into, as
+.Xr cu 1
+does.
+.Xr sysctl 8
+shows that of each adapter:
+.Bd -literal -offset indent
+$ sysctl hw.ucomnames
+hw.ucomnames=ucom0:usb0.0.00002.0,ucom1:usb0.0.00005.0
+.Ed
+.Pp
+Here
+.Pa /dev/cuaU1
+is at
+.Dq usb0.0.00005.0 .
+Whatever is plugged into that USB port is used, so label the cables if they
+are for different radios.
+The adapter is looked for when
+.Xr aprsd 8
+starts.
+If it is not found, or once it has been unplugged, the port is down until
+.Xr aprsd 8
+is restarted.
+.Pp
+Only
+.Pa /dev/cuaU0
+to
+.Pa /dev/cuaU3
+exist by default.
+For more adapters, make the others in
+.Pa /dev
+with
+.Xr MAKEDEV 8 ,
+as in
+.Ql sh MAKEDEV ttyU4 .
+.Pp
 The defaults are what most TNCs use for KISS: 9600 baud, with no parity, 1
 stop bit and no flow control.
 There are always 8 data bits.
 The speed is that of the serial port, not of the radio channel.
 .Pp
-If the device is missing or is unplugged, the port is down and
+If the device at
+.Ar path
+is missing or is unplugged, the port is down and
 .Xr aprsd 8
 tries again as for
 .Ic connect .
-USB adapters are numbered in the order that they are found, so with more than
-one the number of each may change when they are plugged in or the machine is
-restarted.
 .It Ic init Ar path
 A script that puts the TNC on a
 .Ic device
@@ -837,6 +876,7 @@ item "MARISCHAL" {
 }
 .Ed
 .Sh SEE ALSO
+.Xr cu 1 ,
 .Xr tty 4 ,
 .Xr ucom 4 ,
 .Xr aprsctl 8 ,
