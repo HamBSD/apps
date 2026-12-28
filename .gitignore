@@ -6,5 +6,7 @@ obj/
 *.d
 *.core
 !/etc/rc.d/
+*.sec
 hambsd-apps-*.tar.gz
+hambsd-apps-*.tar.gz.sig
 hambsd-apps-dist.txt.new

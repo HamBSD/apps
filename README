@@ -149,14 +149,15 @@ The version is in hambsd-apps-version.mk. For each release:
     aprsd.conf needs, and the new version of libham if it has changed. Leave
     out refactoring, tests and typos.
 
- 3. Set the date of the entry, commit both files, then tag that commit and make
-    the tarball:
+ 3. Set the date of the entry, commit both files, then tag that commit, and make
+    and sign the tarball:
 
 	$ git tag -a hambsd-apps-0.2 -m "hambsd-apps 0.2"
 	$ make release
+	$ make sign SIGNIFY_KEY=/path/to/hambsd.sec
 
- 4. Put the tarball at https://www.hambsd.org/pub/HamBSD/, and then push. The
-    website links to it once the tag is there:
+ 4. Put the tarball and its .sig file at https://www.hambsd.org/pub/HamBSD/, and
+    then push. The website links to them once the tag is there:
 
 	$ git push origin main hambsd-apps-0.2
 
