@@ -1,3 +1,13 @@
+* hambsd-apps 0.2; 2026-12-28
+- aprsd: set the station's position and altitude from a GPS receiver, with
+  "position nmea" for a serial device or "position sensor" for hw.sensors
+- aprsd: implement smart beaconing
+- aprsd: also send the position when other stations would show this one too far
+  from where it is, with "max-dead-reckoning-error"
+- aprsd: optionally send an altitude with a fixed position, object or item
+- aprsctl: show the GPS receiver, whether it has a fix, and altitudes in
+  "beacon list"
+
 * hambsd-apps 0.1; 2026-12-27
 - first release, tested on OpenBSD 8.0
 - libham 0.0: read and write KISS, AX.25, TNC2 and LoRa APRS packets, and read
