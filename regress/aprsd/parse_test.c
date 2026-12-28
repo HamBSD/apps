@@ -239,7 +239,16 @@ test_options(void)
 	    "symbol \"/>\"\ncomment \"123456789012345678901234567\"\n}"));
 	bc = TAILQ_FIRST(&conf->beacons);
 	CHECK(bc->smart && bc->fast_speed == 1000 && bc->fast_time == 180 &&
-	    bc->turn == 30);
+	    bc->turn == 30 && bc->max_error == 0);
+	free_config(conf);
+	conf = good(BASE("beacon {\nposition sensor nmea0\nsymbol \"/>\"\n"
+	    "smartbeaconing turn 20 max-dead-reckoning-error 500m\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->turn == 20 && bc->max_error == 500);
+	free_config(conf);
+	conf = good(BASE("beacon {\nposition sensor nmea0\nsymbol \"/>\"\n"
+	    "smartbeaconing max-dead-reckoning-error 100km\n}"));
+	CHECK(TAILQ_FIRST(&conf->beacons)->max_error == 100000);
 	free_config(conf);
 	conf = good(BASE("beacon {\nposition sensor nmea0\n"
 	    "smartbeaconing fast 25km/h every 2m turn 20\n"
@@ -528,6 +537,18 @@ test_mistakes(void)
 	    "fast must be from");
 	bad(BASE("beacon {\nsmartbeaconing fast 60km/h every 14\n}"),
 	    "every must be from");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 49m\n}"),
+	    "must be from 50m to 100km");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 0km\n}"),
+	    "must be from 50m");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 101km\n}"),
+	    "must be from 50m");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 100001m\n}"),
+	    "must be from 50m");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 500\n}"),
+	    "syntax error");
+	bad(BASE("beacon {\nsmartbeaconing max-dead-reckoning-error 500ft\n}"),
+	    "must be from 50m");
 	bad(BASE("beacon {\nsmartbeaconing turn 4\n}"), "turn must be from");
 	bad(BASE("beacon {\nsmartbeaconing turn 91\n}"), "turn must be from");
 	bad(BASE("object \"NET\" {\nposition 57N 2W\n}"),

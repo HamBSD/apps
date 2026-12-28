@@ -247,6 +247,7 @@ typedef struct {
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM POSITION NMEA SENSOR COMMENT STATUS
 %token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
+%token	MAXERROR
 %token	ERROR
 /* A symbol straight after a position belongs to that option. */
 %nonassoc NOSYMBOL
@@ -786,7 +787,7 @@ blockopt	: POSITION STRING STRING {
 			pb->bc.fast_speed = BEACON_FAST_SPEED * 10;
 			pb->bc.fast_time = BEACON_FAST_TIME;
 			pb->bc.turn = BEACON_TURN;
-		} optfast optturn
+		} optfast optturn optmaxerror
 		| symbol
 		| COMMENT STRING {
 			int r;
@@ -878,6 +879,28 @@ optturn		: /* empty */
 				YYERROR;
 			}
 			pb->bc.turn = $2;
+		}
+		;
+
+optmaxerror	: /* empty */
+		| MAXERROR STRING {
+			long long m;
+			int r;
+
+			if ((r = parse_unit($2, "km", 1,
+			    BEACON_ERROR_MAX / 1000, &m)) == 0)
+				m *= 1000;
+			else
+				r = parse_unit($2, "m", BEACON_ERROR_MIN,
+				    BEACON_ERROR_MAX, &m);
+			free($2);
+			if (r == -1) {
+				yyerror("max-dead-reckoning-error must be "
+				    "from %dm to %dkm", BEACON_ERROR_MIN,
+				    BEACON_ERROR_MAX / 1000);
+				YYERROR;
+			}
+			pb->bc.max_error = m;
 		}
 		;
 
@@ -1105,6 +1128,7 @@ lookup(char *s)
 		{ "kiss-serial",	KISSSERIAL },
 		{ "kiss-tcp",		KISSTCP },
 		{ "listen",		LISTEN },
+		{ "max-dead-reckoning-error", MAXERROR },
 		{ "max-hops",		MAXHOPS },
 		{ "mycall",		MYCALL },
 		{ "net-time",		NETTIME },

@@ -207,6 +207,14 @@ test_smart(void)
 	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == 0);
 	bc.fast_time++;
 	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.fast_time--;
+	bc.max_error = BEACON_ERROR_MAX;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == 0);
+	bc.max_error++;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.max_error = BEACON_ERROR_MIN - 1;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.max_error = 0;
 	bc.fast_speed = BEACON_FAST_SPEED * 10;
 	bc.fast_time = BEACON_FAST_TIME;
 	fake_aprsis_up = 0;
@@ -263,6 +271,59 @@ test_smart(void)
 	CHECK(moved(b, 1000, 25) == 0);
 	fake_busy = 0;
 	CHECK(sends() == 1);
+
+	/* Stopped, 500m from where others show us, but not within the gap. */
+	b->conf.max_error = 500;
+	CHECK(moved(b, 1000, 25) == 180);
+	fake_now += 59;
+	CHECK(moved(b, 0, 25) == 121);
+	fake_now++;
+	CHECK(moved(b, 0, 25) == 0);
+	CHECK(sends() == 1);
+
+	/* As sent, we have stopped: then others leave us there. */
+	fake_now += 100;
+	CHECK(moved(b, 0, 25) == NET_TIME_DEFAULT - 100);
+	fake_lat += 4000;
+	CHECK(moved(b, 0, 25) == NET_TIME_DEFAULT - 100);
+	fake_lat += 1000;
+	CHECK(moved(b, 0, 25) == 0);
+	fake_speed = 1000;
+	fake_course = 360;
+	CHECK(sends() == 1);
+
+	/* On course, 100 seconds at 100km/h is 2778m, and then 600m less. */
+	fake_now += 100;
+	fake_lat += 24983;
+	CHECK(moved(b, 1000, 360) == 80);
+	fake_lat -= 4000;
+	CHECK(moved(b, 1000, 360) == 80);
+	fake_lat -= 1400;
+	CHECK(moved(b, 1000, 360) == 0);
+	CHECK(sends() == 1);
+
+	/* With no gap, 18 seconds at 100km/h are 500m. */
+	fake_ports[0].conf.gap = 0;
+	beacon_init();
+	fake_now = b->next;
+	sends();
+	fake_now += 17;
+	CHECK(moved(b, 0, 360) == 163);
+	fake_now += 2;
+	CHECK(moved(b, 0, 360) == 0);
+	fake_speed = 1000;
+	CHECK(sends() == 1);
+	fake_lat -= 100000;
+	fake_now += 14;
+	CHECK(moved(b, 0, 360) == 166);
+	fake_now++;
+	CHECK(moved(b, 0, 360) == 0);
+	CHECK(sends() == 1);
+	fake_ports[0].conf.gap = 60;
+	beacon_init();
+	fake_now = b->next;
+	sends();
+	b->conf.max_error = 0;
 
 	/* A lost fix falls back to the net time. */
 	fake_fix = 0;

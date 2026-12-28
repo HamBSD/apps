@@ -533,6 +533,7 @@ test_query(void)
 static void
 test_km(void)
 {
+	long lat, lon;
 	double km;
 
 	/* From Aberdeen to London. */
@@ -545,6 +546,26 @@ test_km(void)
 	CHECK(aprs_course(0, 0, 0, -1000) == 270);
 	CHECK(aprs_course(0, 179999000, 0, -179999000) == 90);
 	CHECK(aprs_course(60000000, 0, 60001000, 2000) == 45);
+
+	lat = 57150000;
+	lon = -2100000;
+	aprs_move(&lat, &lon, 360, 0);
+	CHECK(lat == 57150000 && lon == -2100000);
+	aprs_move(&lat, &lon, 45, 10);
+	km = aprs_km(57150000, -2100000, lat, lon);
+	CHECK(km > 9.999 && km < 10.001);
+	CHECK(aprs_course(57150000, -2100000, lat, lon) == 45);
+	lat = 0;
+	lon = 179999000;
+	aprs_move(&lat, &lon, 90, 1);
+	CHECK(lat == 0 && lon < -179990000 && lon > -179993000);
+	lat = 90000000;
+	aprs_move(&lat, &lon, 180, 1);
+	CHECK(lat < 89992000 && lat > 89990000);
+	aprs_move(&lat, &lon, 360, 24000);
+	CHECK(lat >= -90000000 && lat <= 90000000);
+	CHECK(lon >= -180000000 && lon <= 180000000);
+
 	km = aprs_km(0, 179000000, 0, -179000000);
 	CHECK(km > 222 && km < 223);
 }

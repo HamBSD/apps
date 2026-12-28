@@ -617,6 +617,21 @@ aprs_course(long lat1, long lon1, long lat2, long lon2)
 	return (deg <= 0) ? deg + 360 : deg;
 }
 
+/* Move a point by km on an initial course in degrees. */
+void
+aprs_move(long *lat, long *lon, int course, double km)
+{
+	const double rad = M_PI / 180.0 / 1000000.0;
+	double c = course * M_PI / 180.0, d = km / EARTH_KM;
+	double dlon, lat1 = *lat * rad, s;
+
+	s = sin(lat1) * cos(d) + cos(lat1) * sin(d) * cos(c);
+	s = fmax(-1.0, fmin(1.0, s));
+	dlon = atan2(sin(c) * sin(d) * cos(lat1), cos(d) - sin(lat1) * s);
+	*lat = lround(asin(s) / rad);
+	*lon = lround(remainder(*lon * rad + dlon, 2 * M_PI) / rad);
+}
+
 /*
  * An object: ";NAME_____*DDHHMMz" and a position, where NAME is nine
  * characters padded with spaces and '*' is '_' for a killed object. name

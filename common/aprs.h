@@ -137,6 +137,7 @@ int	 aprs_parse_symbol(const char *, char *, char *);
 void	 aprs_decode(const char *, const char *, size_t,
 	    struct aprs_packet *);
 int	 aprs_course(long, long, long, long);
+void	 aprs_move(long *, long *, int, double);
 double	 aprs_km(long, long, long, long);
 int	 aprs_parse_wide(const char *, int *, int *);
 int	 aprs_parse_position(const char *, size_t, struct aprs_position *,

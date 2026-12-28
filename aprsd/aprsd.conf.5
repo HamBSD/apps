@@ -760,6 +760,7 @@ by the name of its sensor device, such as nmea0.
 .Ic smartbeaconing
 .Op Ic fast Ar number Ns km/h Ic every Ar time
 .Op Ic turn Ar degrees
+.Op Ic max-dead-reckoning-error Ar number Ns Cm m | km
 .Xc
 Send the position more often while moving, with the course and speed.
 It needs
@@ -909,6 +910,23 @@ smartbeaconing fast 5km/h every 5m
 .Pp
 The speed may be from 1 to 1000km/h, the time from 15 seconds to an hour and
 the turn from 5 to 90 degrees.
+.Pp
+Other stations may show this one moving on at the course and speed of its last
+report.
+With
+.Ic max-dead-reckoning-error ,
+from 50m to 100km, the position is also sent once it is further than that from
+where they would show it, for example after a sudden stop or on a long bend:
+.Bd -literal -offset indent
+smartbeaconing max-dead-reckoning-error 500m
+.Ed
+.Pp
+Such a report is sent at least 15 seconds after the last one, or the port's
+.Ic gap
+if that is longer.
+Positions, courses and speeds are rounded when they are sent, so a small
+distance causes extra reports even on a straight road.
+500m suits a car, and 100m a bicycle or a walker.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf

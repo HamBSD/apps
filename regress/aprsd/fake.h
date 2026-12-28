@@ -21,6 +21,7 @@ extern int			 fake_busy;	/* no port may send now */
 extern int			 fake_ntx;	/* packets sent on ports */
 extern int			 fake_nuploads;	/* our own, to APRS-IS */
 extern int			 fake_fix;
+extern long			 fake_lat;
 extern int			 fake_speed;
 extern int			 fake_course;
 extern char			 fake_last[AX25_MAX_INFO + 1];

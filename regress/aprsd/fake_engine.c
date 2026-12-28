@@ -35,6 +35,7 @@ int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
 int			 fake_fix;
+long			 fake_lat = 51500000;
 int			 fake_speed;
 int			 fake_course;
 char			 fake_last[AX25_MAX_INFO + 1];
@@ -144,7 +145,7 @@ int
 gps_get_position(struct aprs_position *p)
 {
 	memset(p, 0, sizeof(*p));
-	p->lat = 51500000;
+	p->lat = fake_lat;
 	p->lon = -120000;
 	p->has_alt = 1;
 	p->alt = 45400;

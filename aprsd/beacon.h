@@ -42,6 +42,8 @@ struct port_conf;
 #define BEACON_TURN_MAX		90	/* degrees */
 #define BEACON_TURN_SLOPE	4100	/* degrees * tenths of km/h */
 #define BEACON_TURN_TIME	15	/* seconds between turns */
+#define BEACON_ERROR_MIN	50	/* metres */
+#define BEACON_ERROR_MAX	100000	/* metres */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
 /* What to send, as set in aprsd.conf or with aprsctl. */
@@ -64,6 +66,8 @@ struct beacon_conf {
 	int			 fast_speed;	/* tenths of km/h */
 	int			 fast_time;	/* seconds, at fast_speed */
 	int			 turn;		/* degrees */
+	int			 max_error;	/* metres of dead reckoning, or
+						   0 for no limit */
 	char			 symtable;
 	char			 symcode;
 	char			 text[APRS_STATUS_MAX + 1]; /* the comment, or
@@ -80,8 +84,7 @@ TAILQ_HEAD(beacon_conf_head, beacon_conf);
 /* For SmartBeaconing. */
 struct beacon_sent {
 	time_t			 when;		/* or 0 */
-	int			 speed;		/* tenths of km/h */
-	int			 course;	/* 0 if not known */
+	struct aprs_position	 pos;		/* rounded, as others get it */
 };
 
 /* A beacon and when to send it. Times are from getmonotime(). */

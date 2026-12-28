@@ -82,7 +82,10 @@ static void	 beacon_fixed(const struct beacon_conf *,
 		    struct aprs_position *);
 static int	 beacon_turned(const struct beacon_conf *, int, int, int);
 static int	 beacon_wait(const struct beacon_conf *, int, int);
-static void	 beacon_record(struct beacon *, int, time_t);
+static double	 beacon_error(const struct beacon_sent *,
+		    const struct aprs_position *, time_t);
+static void	 beacon_record(struct beacon *, int, time_t, const char *,
+		    size_t);
 static void	 beacon_earliest(struct beacon *);
 static void	 beacon_send(struct beacon *, time_t);
 static void	 beacon_forget(struct beacon *);
@@ -200,7 +203,9 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 	    bc->fast_speed > BEACON_FAST_SPEED_MAX * 10 ||
 	    bc->fast_time < BEACON_FAST_TIME_MIN ||
 	    bc->fast_time > BEACON_FAST_TIME_MAX ||
-	    bc->turn < BEACON_TURN_MIN || bc->turn > BEACON_TURN_MAX)) {
+	    bc->turn < BEACON_TURN_MIN || bc->turn > BEACON_TURN_MAX ||
+	    (bc->max_error != 0 && (bc->max_error < BEACON_ERROR_MIN ||
+	    bc->max_error > BEACON_ERROR_MAX)))) {
 		snprintf(err, errlen, "invalid smartbeaconing settings");
 		return -1;
 	}
@@ -329,6 +334,20 @@ beacon_turned(const struct beacon_conf *bc, int from, int to, int speed)
 	return turn > bc->turn + BEACON_TURN_SLOPE / speed;
 }
 
+/* How many metres we are from where dead reckoning puts us by now. */
+static double
+beacon_error(const struct beacon_sent *bs, const struct aprs_position *p,
+    time_t now)
+{
+	long lat = bs->pos.lat, lon = bs->pos.lon;
+
+	/* With no course, others leave us where we were. */
+	if (bs->pos.has_cs && bs->pos.course != 0)
+		aprs_move(&lat, &lon, bs->pos.course,
+		    bs->pos.speed / 10.0 * (now - bs->when) / 3600);
+	return aprs_km(lat, lon, p->lat, p->lon) * 1000;
+}
+
 /*
  * SmartBeaconing: the GPS has a new position, so ours may be due sooner. The
  * faster of the speeds now and when it was last sent counts. Others then soon
@@ -341,7 +360,7 @@ beacon_moved(void)
 	struct beacon *b;
 	struct beacon_sent *bs;
 	struct net_slot *s;
-	time_t due, now;
+	time_t age, due, now;
 	int i, sooner = 0;
 
 	if ((b = beacon_find(BEACON_POSITION, "")) == NULL || !b->conf.smart ||
@@ -354,9 +373,16 @@ beacon_moved(void)
 		if (!s->active || !s->steady || bs->when == 0)
 			continue;
 		due = bs->when + beacon_wait(&b->conf,
-		    p.speed > bs->speed ? p.speed : bs->speed, nets[i].time);
-		if (due < now || (now - bs->when >= BEACON_TURN_TIME &&
-		    beacon_turned(&b->conf, bs->course, p.course, p.speed)))
+		    p.speed > bs->pos.speed ? p.speed : bs->pos.speed,
+		    nets[i].time);
+		age = now - bs->when;
+		if (due < now || (age >= BEACON_TURN_TIME &&
+		    beacon_turned(&b->conf, bs->pos.course, p.course,
+		    p.speed)))
+			due = now;
+		else if (b->conf.max_error != 0 && age >= BEACON_TURN_TIME &&
+		    age >= nets[i].gap &&
+		    beacon_error(bs, &p, now) > b->conf.max_error)
 			due = now;
 		if (due < s->next) {
 			s->next = due;
@@ -370,16 +396,15 @@ beacon_moved(void)
 }
 
 static void
-beacon_record(struct beacon *b, int slot, time_t now)
+beacon_record(struct beacon *b, int slot, time_t now, const char *info,
+    size_t len)
 {
-	struct aprs_position p;
 	struct beacon_sent *bs = &b->sent[slot];
+	size_t off;
 
-	if (!b->conf.smart || !beacon_where(b, &p))
-		return;
-	bs->when = now;
-	bs->speed = p.has_cs ? p.speed : 0;
-	bs->course = p.has_cs ? p.course : 0;
+	if (b->conf.smart &&
+	    aprs_parse_position(info, len, &bs->pos, &off) == 0)
+		bs->when = now;
 }
 
 static void
@@ -781,7 +806,7 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	    info, n) == -1)
 		return;
 	b->last = now;
-	beacon_record(b, ep->conf.id, now);
+	beacon_record(b, ep->conf.id, now, info, n);
 	if (s->active && s->steady) {
 		net_sent(&nets[ep->conf.id], s, now);
 		beacon_earliest(b);
@@ -902,7 +927,8 @@ beacon_send(struct beacon *b, time_t now)
 		if (r == 0)
 			sent = 1;
 		net_sent(&nets[i], s, now);
-		beacon_record(b, i, now);
+		if (n != -1)
+			beacon_record(b, i, now, info, n);
 	}
 	if (sent)
 		b->last = now;
