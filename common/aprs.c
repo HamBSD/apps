@@ -31,6 +31,7 @@
 static int	 aprs_comment_valid(const char *);
 static void	 aprs_coord(char *, size_t, long, int, char, char);
 static void	 aprs_ambiguate(char *, int, int);
+static long	 aprs_feet(long);
 static ssize_t	 aprs_base(char *, size_t, const struct aprs_position *);
 static ssize_t	 aprs_timestamp(char *, size_t, time_t);
 static int	 aprs_name_valid(const char *, size_t, int);
@@ -54,6 +55,9 @@ aprs_position_valid(const struct aprs_position *p)
 	if (p->lat < -90000000L || p->lat > 90000000L)
 		return 0;
 	if (p->lon < -180000000L || p->lon > 180000000L)
+		return 0;
+	if (p->has_alt && (p->alt < APRS_ALT_MIN * 1000L ||
+	    p->alt > APRS_ALT_MAX * 1000L))
 		return 0;
 	if (p->ambiguity < 0 || p->ambiguity > 4)
 		return 0;
@@ -100,11 +104,19 @@ aprs_ambiguate(char *buf, int degdigits, int ambiguity)
 		buf[off[i]] = ' ';
 }
 
-/* Write lat, symbol table, lon, symbol code and comment. */
+static long
+aprs_feet(long mm)
+{
+	long long tenths = (long long)mm * 10;	/* a foot is 304.8 mm */
+
+	return (tenths + (tenths < 0 ? -1524 : 1524)) / 3048;
+}
+
+/* Write lat, symbol table, lon, symbol code, altitude and comment. */
 static ssize_t
 aprs_base(char *buf, size_t len, const struct aprs_position *p)
 {
-	char lat[10], lon[11];
+	char alt[APRS_ALT_LEN + 1] = "", lat[10], lon[11];
 	int n;
 
 	aprs_coord(lat, sizeof(lat), p->lat, 2, 'N', 'S');
@@ -112,8 +124,11 @@ aprs_base(char *buf, size_t len, const struct aprs_position *p)
 	aprs_ambiguate(lat, 2, p->ambiguity);
 	aprs_ambiguate(lon, 3, p->ambiguity);
 
-	n = snprintf(buf, len, "%s%c%s%c%s", lat, p->symtable, lon,
-	    p->symcode, (p->comment != NULL) ? p->comment : "");
+	if (p->has_alt)
+		snprintf(alt, sizeof(alt), "/A=%06ld", aprs_feet(p->alt));
+
+	n = snprintf(buf, len, "%s%c%s%c%s%s", lat, p->symtable, lon,
+	    p->symcode, alt, (p->comment != NULL) ? p->comment : "");
 	if (n < 0 || (size_t)n >= len)
 		return -1;
 	return n;

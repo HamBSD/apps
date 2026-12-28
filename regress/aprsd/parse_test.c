@@ -166,6 +166,75 @@ test_options(void)
 	CHECK(conf->filters[0].heard == HEARD_DIRECT);
 	free_config(conf);
 
+	/* The symbol may be on a line of its own. */
+	conf = good(BASE("item \"CAR\" {\nsymbol \"/>\"\nposition 57N 2W\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->symtable == '/' && bc->symcode == '>');
+	CHECK(bc->lat == 57000000);
+	free_config(conf);
+
+	/* A position from a GPS, with and without a fixed one. */
+	conf = good(BASE("beacon {\nposition sensor nmea0\nsymbol \"/>\"\n"
+	    "status \"x\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->type == BEACON_POSITION && !bc->fallback);
+	CHECK_STR(bc->sensor, "nmea0");
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->type == BEACON_STATUS);
+	CHECK_STR(bc->sensor, "");
+	free_config(conf);
+	conf = good(BASE("beacon {\n" POS "position sensor nmea12\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->fallback && bc->lat == 57150000);
+	CHECK_STR(bc->sensor, "nmea12");
+	free_config(conf);
+
+	conf = good(BASE("beacon {\nposition 57N 2W altitude 120m symbol "
+	    "\"/>\"\nposition sensor nmea0 no-altitude\n}\n"
+	    "object \"NET\" {\nposition 57N 2W altitude \"-5m\"\n"
+	    "symbol \"/>\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->has_alt && bc->alt == 120000 && bc->no_alt);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->has_alt && bc->alt == -5000 && !bc->no_alt);
+	free_config(conf);
+	conf = good(BASE("beacon {\nposition sensor nmea0 no-altitude\n"
+	    "symbol \"/>\"\n"
+	    "comment \"1234567890123456789012345678901234567890123\"\n}"));
+	CHECK(!TAILQ_FIRST(&conf->beacons)->has_alt);
+	free_config(conf);
+
+	conf = good(BASE("beacon {\nposition 57N 2W altitude -5m symbol "
+	    "\"/>\"\n}\nobject \"NET\" {\n"
+	    "position 57N 2W altitude -30479m symbol \"/>\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->has_alt && bc->alt == -5000);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->has_alt && bc->alt == -30479000);
+	free_config(conf);
+	conf = good(BASE("beacon {\nposition 57N 2W altitude 304799m symbol "
+	    "\"/>\"\nposition sensor abcdefghijklmn0\n"
+	    "comment \"1234567890123456789012345678901234\"\n}"));
+	CHECK(TAILQ_FIRST(&conf->beacons)->alt == 304799000);
+	free_config(conf);
+
+	conf = good(BASE("beacon {\nposition nmea \"usb0.0.00005.0\"\n"
+	    "symbol \"/>\"\nstatus \"Hi\"\n}"));
+	CHECK_STR(conf->gps.device, "usb0.0.00005.0");
+	CHECK(conf->gps.speed == 4800 && conf->gps.stop_bits == 1);
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->attach && !bc->no_alt && !bc->fallback);
+	CHECK_STR(bc->sensor, "nmea");
+	CHECK_STR(TAILQ_NEXT(bc, entry)->sensor, "");
+	free_config(conf);
+	conf = good(BASE("beacon {\n" POS
+	    "position nmea /dev/cuaU0 speed 9600 no-altitude\n}"));
+	CHECK_STR(conf->gps.device, "/dev/cuaU0");
+	CHECK(conf->gps.speed == 9600);
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->attach && bc->no_alt && bc->fallback);
+	free_config(conf);
+
 	/* Messages go by the path of the port, unless they have their own. */
 	conf = good("mycall N0CALL-10\naprsis {\npasscode 1\n}\n"
 	    PORT("gate from aprsis\ntransmit via \"WIDE1-1,WIDE2-1\""));
@@ -367,6 +436,72 @@ test_mistakes(void)
 	bad(BASE("beacon {\nposition 91N 2W symbol \"/&\"\n}"),
 	    "invalid latitude");
 	bad(BASE("beacon {\n" POS POS "}"), "position given twice");
+	bad(BASE("beacon {\n" POS "symbol \"/>\"\n}"), "symbol given twice");
+	bad(BASE("beacon {\nposition 57N 2W symbol \"x\"\n}"),
+	    "invalid symbol");
+	bad(BASE("beacon {\nposition 57N 2W\n}"), "beacon needs a symbol");
+	bad(BASE("beacon {\nposition sensor nmea0\n}"),
+	    "beacon needs a symbol");
+	bad(BASE("beacon {\nstatus \"x\"\nsymbol \"/>\"\n}"),
+	    "beacon symbol needs a position");
+	bad(BASE("beacon {\n" POS "position sensor nmea0\n"
+	    "position sensor nmea1\n}"), "position sensor or nmea given twice");
+	bad(BASE("beacon {\n" POS "position sensor \"/dev/cuaU0\"\n}"),
+	    "must be a sensor device");
+	bad(BASE("beacon {\n" POS "position sensor \"nmea\"\n}"),
+	    "must be a sensor device");
+	bad(BASE("beacon {\n" POS "position sensor nmea12345678901234\n}"),
+	    "must be a sensor device");
+	bad(BASE("beacon {\nposition nmea /dev/cuaU0\nposition sensor nmea0\n}"),
+	    "position sensor or nmea given twice");
+	bad(BASE("beacon {\nposition nmea \"\"\n}"), "invalid device");
+	bad(BASE("beacon {\nposition nmea cuaU0\n}"), "invalid device");
+	bad(BASE("beacon {\nposition nmea \"usb0.0.00005\"\n}"),
+	    "invalid device");
+	bad(BASE("beacon {\nposition nmea "
+	    "/dev/cua012345678901234567890123\n}"), "invalid device");
+	bad(BASE("beacon {\nposition nmea /dev/ttyU0\n}"),
+	    "needs a cua(4) device");
+	bad(BASE("beacon {\nposition nmea /dev/cuaU0 speed 0\n}"),
+	    "invalid speed");
+	bad(BASE("beacon {\nposition nmea /dev/cuaU0 speed 4000001\n}"),
+	    "invalid speed");
+	bad("mycall N0CALL-10\n" TTY("device /dev/cuaU0")
+	    "beacon {\nposition nmea /dev/cuaU0\n}\n",
+	    "/dev/cuaU0 is already used by port hf");
+	bad("mycall N0CALL-10\nbeacon {\n" POS "position nmea /dev/cuaU0\n}\n"
+	    TTY("device /dev/cuaU0"),
+	    "/dev/cuaU0 is already used by position nmea");
+	bad(BASE("beacon {\nposition 57N 2W altitude -30480m symbol \"/>\"\n}"),
+	    "altitude must be in metres");
+	bad(BASE("beacon {\nposition 57N 2W altitude --5m symbol \"/>\"\n}"),
+	    "syntax error");
+	bad(BASE("beacon {\nposition 57N 2W altitude -5 symbol \"/>\"\n}"),
+	    "syntax error");
+	bad(BASE("beacon {\nposition 57N 2W altitude 120ft symbol \"/>\"\n}"),
+	    "altitude must be in metres");
+	bad(BASE("beacon {\nposition 57N 2W altitude \"-30480m\" symbol "
+	    "\"/>\"\n}"), "altitude must be in metres");
+	bad(BASE("beacon {\nposition 57N 2W altitude m symbol \"/>\"\n}"),
+	    "altitude must be in metres");
+	bad(BASE("beacon {\nposition 57N 2W altitude \"\" symbol \"/>\"\n}"),
+	    "altitude must be in metres");
+	bad(BASE("beacon {\nposition sensor abcdefghijklmno0\n"
+	    "symbol \"/>\"\n}"), "position sensor must be");
+	bad(BASE("beacon {\nposition 57N 2W altitude 304800m symbol \"/>\"\n}"),
+	    "altitude must be in metres");
+	bad(BASE("beacon {\nposition sensor nmea0\nsymbol \"/>\"\n"
+	    "comment \"12345678901234567890123456789012345\"\n}"),
+	    "comment must be at most 34 printable characters with an altitude");
+	bad(BASE("beacon {\nposition 57N 2W altitude 1m symbol \"/>\"\n"
+	    "comment \"12345678901234567890123456789012345\"\n}"),
+	    "comment must be at most 34");
+	bad(BASE("object \"NET\" {\nposition 57N 2W\n}"),
+	    "object needs a symbol");
+	bad(BASE("object \"NET\" {\n" POS "position sensor nmea0\n}"),
+	    "only the beacon block takes its position");
+	bad(BASE("object \"NET\" {\n" POS "position nmea /dev/cuaU0\n}"),
+	    "only the beacon block takes its position");
 	bad(BASE("beacon {\n" POS "transmit on hf\n}"), "no port hf");
 	bad("mycall N0CALL-10\n" PORT("batch 1\ngap 10m\nnet-time 10m")
 	    "beacon {\n" POS "status \"x\"\n}\n",

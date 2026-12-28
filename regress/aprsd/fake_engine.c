@@ -34,6 +34,7 @@ int			 fake_aprsis_up;
 int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
+int			 fake_fix;
 char			 fake_last[AX25_MAX_INFO + 1];
 
 /* Add a port that is up, with the defaults of aprsd.conf(5). */
@@ -130,4 +131,20 @@ engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 {
 	fake_nuploads++;
 	return 0;
+}
+
+void
+gps_init(const char *name)
+{
+}
+
+int
+gps_get_position(struct aprs_position *p)
+{
+	memset(p, 0, sizeof(*p));
+	p->lat = 51500000;
+	p->lon = -120000;
+	p->has_alt = 1;
+	p->alt = 45400;
+	return fake_fix;
 }

@@ -22,6 +22,7 @@
 #include <stdint.h>
 #include <time.h>
 
+#include "gps.h"
 #include "shared.h"
 
 /*
@@ -73,14 +74,19 @@ struct ctl_beacon_req {
 struct ctl_beacon {
 	int		 type;			/* enum beacon_type */
 	char		 name[APRS_NAME_MAX + 1];
+	int		 has_pos;
 	long		 lat;
 	long		 lon;
+	int		 has_alt;
+	long		 alt;			/* millimetres */
+	char		 sensor[GPS_NAME_MAX];	/* or "" */
+	int		 fix;			/* of the sensor */
 	char		 symtable;
 	char		 symcode;
 	char		 text[APRS_STATUS_MAX + 1];
 	char		 ports[CTL_PORTS_MAX];	/* "" for APRS-IS only */
 	time_t		 last;			/* 0 never sent */
-	time_t		 next;			/* 0 if its ports are down */
+	time_t		 next;			/* 0 if it cannot be sent */
 	int		 killed;
 };
 

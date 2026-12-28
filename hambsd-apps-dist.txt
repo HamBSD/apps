@@ -27,6 +27,8 @@
 /aprsd/filter.h
 /aprsd/gate.c
 /aprsd/gate.h
+/aprsd/gps.c
+/aprsd/gps.h
 /aprsd/nettime.c
 /aprsd/nettime.h
 /aprsd/parse.y
@@ -92,6 +94,7 @@
 /regress/aprsd/filter_test.c
 /regress/aprsd/gate_test.c
 /regress/aprsd/gate_vectors_test.c
+/regress/aprsd/gps_test.c
 /regress/aprsd/nettime_test.c
 /regress/aprsd/parse_test.c
 /regress/aprsd/sent_test.c

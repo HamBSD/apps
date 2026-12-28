@@ -46,6 +46,7 @@ The rest is part of the engine:
 	gate.c		what is gated, each way
 	filter.c	which packets are dropped by filters
 	beacon.c	our own position, status, objects and items
+	gps.c		our position, from a GPS receiver
 	nettime.c	packet timings for the net cycle time
 	state.c		stations and messages heard
 	sent.c		packets sent lately, for deduplication

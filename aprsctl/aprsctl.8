@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 26 2026 $
+.Dd $Mdocdate: December 28 2026 $
 .Dt APRSCTL 8
 .Os
 .Sh NAME
@@ -149,7 +149,10 @@ Traffic to and from APRS-IS cannot be monitored.
 List the station's position and status, and its objects and items: where
 each is, when it was last sent, how long until it is next sent, and its
 ports, with its comment or status text below.
-The next time is not shown while there is nowhere up to send it.
+The next time is not shown while there is nowhere up to send it, or while the
+position is not known.
+A GPS receiver that the position is taken from, whether it has no fix, and any
+altitude are shown before the comment.
 .It Cm object list
 .It Cm item list
 List only the objects, or only the items.

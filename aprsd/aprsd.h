@@ -85,6 +85,7 @@ enum port_type {
 #define TTY_DEVICE_MAX		32	/* with the NUL */
 #define TTY_INPUT_MAX		4096	/* bytes read ahead of the script */
 #define TTY_SPEED_DEFAULT	9600
+#define TTY_SPEED_GPS		4800	/* of NMEA 0183 */
 #define TTY_SPEED_MAX		4000000
 
 enum tty_parity {
@@ -165,6 +166,7 @@ struct aprsd_conf {
 	int			 aprsis_set;
 	struct aprsis_conf	 aprsis;
 	struct beacon_conf_head	 beacons;
+	struct tty_conf		 gps;	/* to attach; device may be "" */
 	struct filter_rule	 filters[FILTER_MAX];
 	int			 nfilters;
 };

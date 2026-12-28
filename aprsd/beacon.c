@@ -48,7 +48,8 @@
  * ours, alive or killed, ours is forgotten.
  *
  * While a port or APRS-IS is down, what is due there waits until it is
- * back, so a change or a kill is not missed.
+ * back, so a change or a kill is not missed. So does our position while it
+ * is not known.
  *
  * Every key-up of a transmitter costs its TXDELAY and a fresh wait for
  * the channel, so beacons that are due together are sent together: one
@@ -71,11 +72,14 @@ static void	 beacon_slots(struct beacon *);
 static void	 beacon_changed(struct beacon *);
 static void	 beacon_spread(int);
 static int	 beacon_slot_up(int);
+static int	 beacon_sensor_valid(const struct beacon_conf *);
 static int	 beacon_fits(const struct beacon_conf *, const struct beacon *,
 		    char *, size_t);
 static int	 beacon_make_room(void);
 static int	 beacon_is_object(const struct beacon *,
 		    const struct engine_port *);
+static void	 beacon_fixed(const struct beacon_conf *,
+		    struct aprs_position *);
 static void	 beacon_earliest(struct beacon *);
 static void	 beacon_send(struct beacon *, time_t);
 static void	 beacon_forget(struct beacon *);
@@ -102,6 +106,23 @@ beacon_what(const struct beacon_conf *bc)
 	return "beacon";
 }
 
+static int
+beacon_sensor_valid(const struct beacon_conf *bc)
+{
+	const char *unit;
+
+	if (bc->sensor[0] == '\0')
+		return 1;
+	if (bc->type != BEACON_POSITION ||
+	    memchr(bc->sensor, '\0', sizeof(bc->sensor)) == NULL)
+		return 0;
+	if (bc->attach && strcmp(bc->sensor, GPS_UNATTACHED) == 0)
+		return 1;
+	unit = bc->sensor + strspn(bc->sensor, "abcdefghijklmnopqrstuvwxyz");
+	return unit != bc->sensor && *unit != '\0' &&
+	    unit[strspn(unit, "0123456789")] == '\0';
+}
+
 /*
  * Check a beacon before it is kept. Returns 0, or -1 with the reason in
  * err. The parser uses this as well as the engine.
@@ -111,6 +132,7 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 {
 	struct aprs_position p;
 	size_t max;
+	int alt;
 
 	switch (bc->type) {
 	case BEACON_POSITION:
@@ -143,23 +165,33 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 		return -1;
 	}
 
+	alt = bc->type != BEACON_STATUS &&
+	    (bc->has_alt || (bc->sensor[0] != '\0' && !bc->no_alt));
 	max = (bc->type == BEACON_STATUS) ? APRS_STATUS_MAX : APRS_COMMENT_MAX;
+	if (alt)
+		max -= APRS_ALT_LEN;
 	if (memchr(bc->text, '\0', sizeof(bc->text)) == NULL ||
 	    !aprs_text_valid(bc->text, max)) {
 		snprintf(err, errlen, "%s must be at most %zu printable "
-		    "characters, without | or ~",
-		    bc->type == BEACON_STATUS ? "status" : "comment", max);
+		    "characters%s, without | or ~",
+		    bc->type == BEACON_STATUS ? "status" : "comment", max,
+		    alt ? " with an altitude" : "");
+		return -1;
+	}
+
+	if (!beacon_sensor_valid(bc)) {
+		snprintf(err, errlen, "position sensor must be a sensor "
+		    "device, such as nmea0");
 		return -1;
 	}
 
 	if (bc->type != BEACON_STATUS) {
-		memset(&p, 0, sizeof(p));
-		p.lat = bc->lat;
-		p.lon = bc->lon;
+		beacon_fixed(bc, &p);
 		p.symtable = bc->symtable;
 		p.symcode = bc->symcode;
 		if (!aprs_position_valid(&p)) {
-			snprintf(err, errlen, "invalid position or symbol");
+			snprintf(err, errlen, "invalid position, altitude "
+			    "or symbol");
 			return -1;
 		}
 	}
@@ -215,6 +247,9 @@ beacon_init(void)
 	TAILQ_FOREACH(b, &beacons, entry)
 		beacon_earliest(b);
 	beacon_rearm(0);
+	if ((b = beacon_find(BEACON_POSITION, "")) != NULL &&
+	    b->conf.sensor[0] != '\0')
+		gps_init(b->conf.sensor);
 }
 
 /* A port, or APRS-IS, has come up or gone down. */
@@ -230,6 +265,48 @@ beacon_link(int slot)
 	TAILQ_FOREACH(b, &beacons, entry)
 		beacon_earliest(b);
 	beacon_rearm(0);
+}
+
+/*
+ * Called when a fix is found or lost. The turn of our position stays as it is,
+ * or a poor signal would make us send more.
+ */
+void
+beacon_fix(void)
+{
+	struct beacon *b;
+
+	if ((b = beacon_find(BEACON_POSITION, "")) == NULL)
+		return;
+	beacon_earliest(b);
+	beacon_rearm(0);
+}
+
+static void
+beacon_fixed(const struct beacon_conf *bc, struct aprs_position *p)
+{
+	memset(p, 0, sizeof(*p));
+	p->lat = bc->lat;
+	p->lon = bc->lon;
+	p->has_alt = bc->has_alt;
+	p->alt = bc->alt;
+}
+
+/* Returns 0 if not known. Sets everything in p but the symbol and comment. */
+int
+beacon_where(const struct beacon *b, struct aprs_position *p)
+{
+	if (b->conf.sensor[0] != '\0') {
+		if (gps_get_position(p)) {
+			if (b->conf.no_alt)
+				p->has_alt = 0;
+			return 1;
+		}
+		if (!b->conf.fallback)
+			return 0;
+	}
+	beacon_fixed(&b->conf, p);
+	return 1;
 }
 
 static int
@@ -396,9 +473,12 @@ beacon_changed(struct beacon *b)
 static void
 beacon_earliest(struct beacon *b)
 {
+	struct aprs_position p;
 	int i;
 
 	b->next = 0;
+	if (!beacon_where(b, &p))
+		return;
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		if (b->slots[i].active && beacon_slot_up(i) &&
 		    (b->next == 0 || b->slots[i].next < b->next))
@@ -520,9 +600,8 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 	struct aprs_position p;
 	const struct beacon_conf *bc = &b->conf;
 
-	memset(&p, 0, sizeof(p));
-	p.lat = bc->lat;
-	p.lon = bc->lon;
+	if (!beacon_where(b, &p))
+		return -1;
 	p.symtable = bc->symtable;
 	p.symcode = bc->symcode;
 	p.comment = bc->text;

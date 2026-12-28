@@ -95,12 +95,16 @@ static int	 add_type(const char *);
 static int	 finish_filters(void);
 static int	 add_port(const char *);
 static long long parse_time(const char *);
+static int	 parse_unit(const char *, const char *, long long, long long,
+		    long long *);
 static int	 check_text(const char *, const char *, size_t);
 static int	 aprsis_opt(int, const char *);
 static int	 finish_aprsis(void);
 static void	 block_begin(int, const char *);
 static void	 block_copy(char *, const char *, size_t);
+static int	 block_opt(int, const char *);
 static int	 block_text(int, const char *, const char *, char *, size_t);
+static int	 block_nmea(const char *, int);
 static int	 block_check(enum beacon_type);
 static int	 block_end(void);
 static int	 parse_path(const char *, struct ax25_addr *, int *);
@@ -204,6 +208,8 @@ static int		 aprsis_opts;
 #define B_COMMENT	0x02
 #define B_STATUS	0x04
 #define B_ON		0x08
+#define B_SENSOR	0x10		/* position sensor or nmea */
+#define B_SYMBOL	0x20
 
 struct pblock {
 	TAILQ_ENTRY(pblock)	 entry;
@@ -238,13 +244,17 @@ typedef struct {
 %token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM
 %token	TRANSMIT ON VIA NONE
-%token	BEACON OBJECT ITEM POSITION SYMBOL COMMENT STATUS
+%token	BEACON OBJECT ITEM POSITION NMEA SENSOR COMMENT STATUS
+%token	ALTITUDE NOALTITUDE
 %token	ERROR
+/* A symbol straight after a position belongs to that option. */
+%nonassoc NOSYMBOL
+%nonassoc SYMBOL
 %token	<v.string>	STRING
 %token	<v.number>	NUMBER
-%type	<v.string>	string optaddr
+%type	<v.string>	string optaddr altitude
 %type	<v.number>	optdelay optisport optmaxhops optpreempt
-%type	<v.number>	time nettime heard
+%type	<v.number>	time nettime heard speed optspeed
 
 %%
 
@@ -353,14 +363,19 @@ ttyopts		: /* empty */
 		| ttyopts ttyopt
 		;
 
-ttyopt		: SPEED NUMBER {
-			if (port_opt(P_SPEED, "speed") == -1)
-				YYERROR;
+speed		: SPEED NUMBER {
 			if ($2 < 1 || $2 > TTY_SPEED_MAX) {
 				yyerror("invalid speed %lld", $2);
 				YYERROR;
 			}
-			curport->tty.speed = $2;
+			$$ = $2;
+		}
+		;
+
+ttyopt		: speed {
+			if (port_opt(P_SPEED, "speed") == -1)
+				YYERROR;
+			curport->tty.speed = $1;
 		}
 		| PARITY NONE {
 			if (port_opt(P_PARITY, "parity") == -1)
@@ -676,26 +691,22 @@ filtermatch	: FROM portlist {
 				YYERROR;
 		}
 		| DISTANCE OVER STRING {
-			const char *errstr = "no km";
-			size_t len;
+			long long km;
+			int r;
 
 			if (pf.rule.over_km != 0) {
 				yyerror("distance given twice");
 				free($3);
 				YYERROR;
 			}
-			len = strlen($3);
-			if (len > 2 && strcmp($3 + len - 2, "km") == 0) {
-				$3[len - 2] = '\0';
-				pf.rule.over_km = strtonum($3, 1,
-				    FILTER_KM_MAX, &errstr);
-			}
+			r = parse_unit($3, "km", 1, FILTER_KM_MAX, &km);
 			free($3);
-			if (errstr != NULL) {
+			if (r == -1) {
 				yyerror("distance must be from 1km to %dkm",
 				    FILTER_KM_MAX);
 				YYERROR;
 			}
+			pf.rule.over_km = km;
 		}
 		| heard {
 			if (pf.rule.heard != HEARD_NOT) {
@@ -732,7 +743,7 @@ blockopts_l	: blockopts_l blockopt nl
 		| blockopt optnl
 		;
 
-blockopt	: POSITION STRING STRING SYMBOL STRING {
+blockopt	: POSITION STRING STRING {
 			int r = 0;
 
 			if (aprs_parse_coord($2, 1, &pb->bc.lat) == -1) {
@@ -741,22 +752,33 @@ blockopt	: POSITION STRING STRING SYMBOL STRING {
 			} else if (aprs_parse_coord($3, 0, &pb->bc.lon) == -1) {
 				yyerror("invalid longitude: %s", $3);
 				r = -1;
-			} else if (aprs_parse_symbol($5, &pb->bc.symtable,
-			    &pb->bc.symcode) == -1) {
-				yyerror("invalid symbol: %s", $5);
-				r = -1;
 			}
 			free($2);
 			free($3);
-			free($5);
 			if (r == -1)
 				YYERROR;
-			if (pb->set & B_POSITION) {
-				yyerror("position given twice");
+			if (block_opt(B_POSITION, "position") == -1)
 				YYERROR;
-			}
-			pb->set |= B_POSITION;
-		}
+			pb->bc.fallback = 1;
+		} optaltitude optsymbol
+		| POSITION SENSOR STRING {
+			int r;
+
+			r = block_text(B_SENSOR, "position sensor or nmea",
+			    $3, pb->bc.sensor, sizeof(pb->bc.sensor));
+			free($3);
+			if (r == -1)
+				YYERROR;
+		} optnoaltitude
+		| POSITION NMEA STRING optspeed {
+			int r;
+
+			r = block_nmea($3, $4);
+			free($3);
+			if (r == -1)
+				YYERROR;
+		} optnoaltitude
+		| symbol
 		| COMMENT STRING {
 			int r;
 
@@ -778,12 +800,62 @@ blockopt	: POSITION STRING STRING SYMBOL STRING {
 		| TRANSMIT transmiton
 		;
 
-transmiton	: ON {
-			if (pb->set & B_ON) {
-				yyerror("transmit on given twice");
+optaltitude	: /* empty */
+		| ALTITUDE altitude {
+			long long alt;
+			int r;
+
+			r = parse_unit($2, "m", APRS_ALT_MIN, APRS_ALT_MAX,
+			    &alt);
+			free($2);
+			if (r == -1) {
+				yyerror("altitude must be in metres, such as "
+				    "120m, from %dm to %dm", APRS_ALT_MIN,
+				    APRS_ALT_MAX);
 				YYERROR;
 			}
-			pb->set |= B_ON;
+			pb->bc.has_alt = 1;
+			pb->bc.alt = alt * 1000;
+		}
+		;
+
+/* The lexer takes a '-' as part of a number, but not of a string. */
+altitude	: STRING
+		| '-' STRING {
+			if (asprintf(&$$, "-%s", $2) == -1)
+				fatal("altitude: asprintf");
+			free($2);
+		}
+		;
+
+optspeed	: /* empty */		{ $$ = TTY_SPEED_GPS; }
+		| speed
+		;
+
+optnoaltitude	: /* empty */
+		| NOALTITUDE		{ pb->bc.no_alt = 1; }
+		;
+
+optsymbol	: /* empty */		%prec NOSYMBOL
+		| symbol
+		;
+
+symbol		: SYMBOL STRING {
+			int r;
+
+			r = block_opt(B_SYMBOL, "symbol");
+			if (r == 0 && (r = aprs_parse_symbol($2,
+			    &pb->bc.symtable, &pb->bc.symcode)) == -1)
+				yyerror("invalid symbol: %s", $2);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		;
+
+transmiton	: ON {
+			if (block_opt(B_ON, "transmit on") == -1)
+				YYERROR;
 		} transmitports
 		;
 
@@ -961,6 +1033,7 @@ lookup(char *s)
 	/* this has to be sorted always */
 	static const struct keywords keywords[] = {
 		{ "alias",		ALIAS },
+		{ "altitude",		ALTITUDE },
 		{ "aprsis",		APRSIS },
 		{ "batch",		BATCH },
 		{ "beacon",		BEACON },
@@ -988,6 +1061,8 @@ lookup(char *s)
 		{ "max-hops",		MAXHOPS },
 		{ "mycall",		MYCALL },
 		{ "net-time",		NETTIME },
+		{ "nmea",		NMEA },
+		{ "no-altitude",	NOALTITUDE },
 		{ "none",		NONE },
 		{ "object",		OBJECT },
 		{ "on",			ON },
@@ -1001,6 +1076,7 @@ lookup(char *s)
 		{ "protocol",		PROTOCOL },
 		{ "queue",		QUEUE },
 		{ "receive-only",	RECEIVEONLY },
+		{ "sensor",		SENSOR },
 		{ "server",		SERVER },
 		{ "source",		SOURCE },
 		{ "speed",		SPEED },
@@ -1366,15 +1442,14 @@ port_addr(enum port_type type, const char *addr, long long portnum)
 	return 0;
 }
 
+/* Whether a serial device can be used, by a port or the beacon. */
 static int
-port_device(const char *device)
+device_check(const char *device)
 {
 	struct port_conf *pc;
 
-	if (port_opt(P_DEVICE, "device") == -1)
-		return -1;
 	if ((strncmp(device, "/dev/", 5) != 0 && !ucom_valid(device)) ||
-	    strlen(device) >= sizeof(curport->tty.device)) {
+	    strlen(device) >= sizeof(pc->tty.device)) {
 		yyerror("invalid device %s: it must be in /dev, or as "
 		    "in sysctl hw.ucomnames", device);
 		return -1;
@@ -1385,6 +1460,18 @@ port_device(const char *device)
 			    pc->name);
 			return -1;
 		}
+	if (strcmp(conf->gps.device, device) == 0) {
+		yyerror("%s is already used by position nmea", device);
+		return -1;
+	}
+	return 0;
+}
+
+static int
+port_device(const char *device)
+{
+	if (port_opt(P_DEVICE, "device") == -1 || device_check(device) == -1)
+		return -1;
 	strlcpy(curport->tty.device, device, sizeof(curport->tty.device));
 	return 0;
 }
@@ -1755,6 +1842,23 @@ parse_time(const char *s)
 	return (errstr != NULL) ? -1 : n * mult;
 }
 
+/* A whole number with its unit straight after it, as in "120m". */
+static int
+parse_unit(const char *s, const char *unit, long long min, long long max,
+    long long *n)
+{
+	const char *errstr;
+	char buf[16];
+	size_t len = strlen(s), ulen = strlen(unit);
+
+	if (len <= ulen || len - ulen >= sizeof(buf) ||
+	    strcmp(s + len - ulen, unit) != 0)
+		return -1;
+	strlcpy(buf, s, len - ulen + 1);
+	*n = strtonum(buf, min, max, &errstr);
+	return (errstr == NULL) ? 0 : -1;
+}
+
 /* Note an option of the aprsis block, which may be given once. */
 static int
 aprsis_opt(int opt, const char *what)
@@ -1857,15 +1961,22 @@ block_begin(int kind, const char *name)
 		block_copy(pb->bc.name, name, sizeof(pb->bc.name));
 }
 
-/* The comment or status of a block, which may be given once. */
 static int
-block_text(int opt, const char *what, const char *s, char *buf, size_t size)
+block_opt(int opt, const char *what)
 {
 	if (pb->set & opt) {
 		yyerror("%s given twice", what);
 		return -1;
 	}
 	pb->set |= opt;
+	return 0;
+}
+
+static int
+block_text(int opt, const char *what, const char *s, char *buf, size_t size)
+{
+	if (block_opt(opt, what) == -1)
+		return -1;
 	block_copy(buf, s, size);
 	return 0;
 }
@@ -1878,8 +1989,10 @@ block_conf(const struct pblock *p, enum beacon_type type)
 
 	bc = p->bc;
 	bc.type = type;
-	if (type == BEACON_STATUS)
+	if (type == BEACON_STATUS) {
 		memcpy(bc.text, p->status, sizeof(bc.text));
+		bc.sensor[0] = '\0';
+	}
 	return bc;
 }
 
@@ -1898,6 +2011,27 @@ block_check(enum beacon_type type)
 	return 0;
 }
 
+static int
+block_nmea(const char *device, int speed)
+{
+	if (block_opt(B_SENSOR, "position sensor or nmea") == -1 ||
+	    device_check(device) == -1)
+		return -1;
+	/* Opening a tty that waits for calls could disturb its user. */
+	if (strncmp(device, "/dev/", 5) == 0 &&
+	    strncmp(device, "/dev/cua", 8) != 0) {
+		yyerror("position nmea needs a cua(4) device, such as "
+		    "/dev/cuaU0");
+		return -1;
+	}
+	strlcpy(conf->gps.device, device, sizeof(conf->gps.device));
+	conf->gps.speed = speed;
+	conf->gps.stop_bits = 1;
+	strlcpy(pb->bc.sensor, GPS_UNATTACHED, sizeof(pb->bc.sensor));
+	pb->bc.attach = 1;
+	return 0;
+}
+
 /*
  * Checks on a block that do not need the rest of the file. It is kept only
  * if it passes them.
@@ -1906,27 +2040,38 @@ static int
 block_end(void)
 {
 	struct pblock *o;
+	const int has_pos = (pb->set & (B_POSITION | B_SENSOR)) != 0;
 
 	switch (pb->kind) {
 	case BLK_BEACON:
-		if (!(pb->set & (B_POSITION | B_STATUS))) {
+		if (!has_pos && !(pb->set & B_STATUS)) {
 			yyerror("beacon needs a position or a status");
 			return -1;
 		}
-		if ((pb->set & B_COMMENT) && !(pb->set & B_POSITION)) {
-			yyerror("beacon comment needs a position");
+		if ((pb->set & (B_COMMENT | B_SYMBOL)) && !has_pos) {
+			yyerror("beacon %s needs a position",
+			    (pb->set & B_COMMENT) ? "comment" : "symbol");
 			return -1;
 		}
-		if (((pb->set & B_POSITION) &&
-		    block_check(BEACON_POSITION) == -1) ||
+		if (has_pos && !(pb->set & B_SYMBOL)) {
+			yyerror("beacon needs a symbol for its position");
+			return -1;
+		}
+		if ((has_pos && block_check(BEACON_POSITION) == -1) ||
 		    ((pb->set & B_STATUS) && block_check(BEACON_STATUS) == -1))
 			return -1;
 		break;
 	case BLK_OBJECT:
 	case BLK_ITEM:
-		if (!(pb->set & B_POSITION)) {
-			yyerror("%s needs a position",
-			    pb->kind == BLK_OBJECT ? "object" : "item");
+		if (pb->set & B_SENSOR) {
+			yyerror("only the beacon block takes its "
+			    "position from a GPS receiver");
+			return -1;
+		}
+		if (!(pb->set & B_POSITION) || !(pb->set & B_SYMBOL)) {
+			yyerror("%s needs a %s",
+			    pb->kind == BLK_OBJECT ? "object" : "item",
+			    (pb->set & B_POSITION) ? "symbol" : "position");
 			return -1;
 		}
 		if (pb->set & B_STATUS) {
@@ -2040,7 +2185,7 @@ finish_beacons(void)
 			return -1;
 		switch (p->kind) {
 		case BLK_BEACON:
-			if ((p->set & B_POSITION) &&
+			if ((p->set & (B_POSITION | B_SENSOR)) &&
 			    add_beacon(p, BEACON_POSITION, &n) == -1)
 				return -1;
 			if ((p->set & B_STATUS) &&

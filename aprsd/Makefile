@@ -1,7 +1,7 @@
 PROG =		aprsd
 SRCS =		aprsd.c aprsis.c beacon.c chat.c control.c digi.c engine.c
-SRCS +=		filter.c gate.c nettime.c port.c sent.c state.c parse.y
-SRCS +=		ucom.c log.c aprs.c aprs_decode.c util.c
+SRCS +=		filter.c gate.c gps.c nettime.c port.c sent.c state.c
+SRCS +=		parse.y ucom.c log.c aprs.c aprs_decode.c util.c
 MAN =		aprsd.8 aprsd.conf.5
 
 .PATH:		${.CURDIR}/../common

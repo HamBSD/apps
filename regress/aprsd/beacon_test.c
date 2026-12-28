@@ -173,6 +173,93 @@ test_schedule(void)
 	CHECK(fake_now - last <= 3 * NET_TIME_DEFAULT);
 }
 
+static void
+test_gps(void)
+{
+	struct beacon_conf bc;
+	struct beacon *b;
+	time_t next;
+	char err[128];
+
+	memset(&bc, 0, sizeof(bc));
+	bc.type = BEACON_POSITION;
+	strlcpy(bc.sensor, "nmea0", sizeof(bc.sensor));
+	bc.lat = 57150000;
+	bc.lon = -2100000;
+	bc.symtable = '/';
+	bc.symcode = '>';
+	bc.ports = 1;
+
+	/* Nothing is sent until there is a fix, and then it is at once. */
+	CHECK(beacon_add(&bc, 0, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_POSITION, "");
+	CHECK(b->next == 0);
+	CHECK(sends() == 0);
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK(fake_ntx == 0);
+	fake_fix = 1;
+	beacon_fix();
+	fake_nuploads = 0;
+	CHECK(sends() == 1);
+	CHECK(fake_nuploads == 2);
+	CHECK_STR(fake_last, "!5130.00N/00007.20W>/A=000149");
+	b->conf.no_alt = 1;
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK_STR(fake_last, "!5130.00N/00007.20W>");
+	while (!b->slots[0].steady) {
+		fake_now = b->next;
+		sends();
+	}
+
+	/* From here on, only the port counts. */
+	fake_aprsis_up = 0;
+	beacon_link(BEACON_SLOT_IS);
+
+	/* When it comes and goes, the turn stays the same. */
+	next = b->next;
+	fake_fix = 0;
+	beacon_fix();
+	CHECK(b->next == 0);
+	fake_fix = 1;
+	beacon_fix();
+	CHECK(b->next == next);
+	CHECK(sends() == 0);
+
+	/* A turn that was missed is taken once it is back. */
+	fake_fix = 0;
+	beacon_fix();
+	fake_now = next + 100;
+	CHECK(sends() == 0);
+	fake_fix = 1;
+	beacon_fix();
+	CHECK(sends() == 1);
+	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+
+	/* A fixed position is sent instead, at the regular turn. */
+	b->conf.fallback = 1;
+	next = b->next;
+	fake_fix = 0;
+	beacon_fix();
+	CHECK(b->next == next);
+	CHECK(sends() == 0);
+	fake_now = next;
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, "!5709.00N/00206.00W>");
+	b->conf.has_alt = 1;
+	b->conf.alt = 120000;
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK_STR(fake_last, "!5709.00N/00206.00W>/A=000394");
+
+	/* An object cannot move with the GPS. */
+	bc.type = BEACON_OBJECT;
+	strlcpy(bc.name, "NET", sizeof(bc.name));
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
+	add(BEACON_POSITION, "", 0);
+	fake_aprsis_up = 1;
+	beacon_link(BEACON_SLOT_IS);
+	sends();
+}
+
 /* No more are accepted than fit in the net time of the port. */
 static void
 test_net_time(void)
@@ -262,6 +349,7 @@ main(void)
 
 	test_taken();
 	test_schedule();
+	test_gps();
 	test_net_time();
 	test_room();
 

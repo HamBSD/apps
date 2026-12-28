@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 26 2026 $
+.Dd $Mdocdate: December 28 2026 $
 .Dt APRSD.CONF 5
 .Os
 .Sh NAME
@@ -678,7 +678,8 @@ too, as in
 The packet has a position more than this many kilometres from the one in the
 .Ic beacon
 block.
-This does not match a packet with no position of its own, such as a message.
+This does not match a packet with no position of its own, such as a message,
+or any packet while the station's position is not known.
 .It Ic direct
 The packet was heard from its sender, and not through a digipeater.
 .It Ic digipeated
@@ -726,18 +727,46 @@ a
 .Ic status ,
 or both, and takes:
 .Bl -tag -width Ds
-.It Ic position Ar lat lon Ic symbol Ar symbol
+.It Xo
+.Ic position Ar lat lon
+.Op Ic altitude Ar number Ns m
+.Op Ic symbol Ar symbol
+.Xc
 The position in decimal degrees with up to six places, each followed by
 its hemisphere, as in
-.Ic position 57.1795N 2.1106W ,
-and the symbol table and code, such as
+.Ic position 57.1795N 2.1106W .
+The altitude is in whole metres above sea level, such as 120m or -5m.
+.It Xo
+.Ic position nmea Ar path | location
+.Op Ic speed Ar number
+.Op Ic no-altitude
+.Xc
+Take the position from the GPS receiver on a serial port, given as for
+.Ic device
+but always a
+.Xr cua 4
+device.
+The speed is 4800 baud unless given.
+The altitude is sent too, unless
+.Ic no-altitude
+is given.
+See
+.Sx Position from a GPS receiver .
+.It Ic position sensor Ar device Op Ic no-altitude
+The same, for a receiver that is already attached to
+.Xr nmea 4 ,
+by the name of its sensor device, such as nmea0.
+.It Ic symbol Ar symbol
+The symbol table and code, such as
 .Qq /&
 for a gateway.
+It is required with a position.
 .It Ic comment Ar text
 Sent with the position: up to 43 printable characters other than
 .Sq |
 and
 .Sq ~ .
+An altitude takes 9 of them.
 .It Ic status Ar text
 A status report of up to 62 such characters.
 .It Ic transmit on Ar port | Brq Ar port ... | Ic none
@@ -780,6 +809,51 @@ To take the name back, add it again with
 One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.
+.Ss Position from a GPS receiver
+With
+.Ic position nmea ,
+.Xr aprsd 8
+attaches the receiver to
+.Xr nmea 4
+when it starts, and detaches it when it exits:
+.Bd -literal -offset indent
+beacon {
+	position nmea "usb0.0.00005.0"
+	symbol "/>"
+	comment "Mobile"
+	status "Listening on 144.800"
+}
+.Ed
+.Pp
+.Ql sysctl hw.sensors
+then shows whether it has a fix.
+If the receiver is not found or its port is in use, for example by
+.Xr ldattach 8 ,
+that is logged and the station runs without it.
+To try again, or after unplugging the receiver, restart
+.Xr aprsd 8 .
+.Pp
+To share the receiver with other programs that need it while
+.Xr aprsd 8
+is not running, attach it with
+.Xr ldattach 8
+instead and use
+.Ic position sensor nmea0 .
+For example, with this line in
+.Pa /etc/ttys :
+.Bd -literal -offset indent
+ttyU0	"/sbin/ldattach nmea"	unknown	on softcar
+.Ed
+.Pp
+It may then be attached before or after
+.Xr aprsd 8
+is started.
+.Pp
+The last position is used for up to a minute after the receiver loses its fix.
+After that a fixed
+.Ic position
+in the same block is sent instead, if there is one.
+Otherwise only the status is sent until there is a fix again.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf
@@ -885,8 +959,12 @@ item "MARISCHAL" {
 .Ed
 .Sh SEE ALSO
 .Xr cu 1 ,
+.Xr cua 4 ,
+.Xr nmea 4 ,
 .Xr tty 4 ,
 .Xr ucom 4 ,
+.Xr ttys 5 ,
 .Xr aprsctl 8 ,
 .Xr aprsd 8 ,
-.Xr chat 8
+.Xr chat 8 ,
+.Xr ldattach 8

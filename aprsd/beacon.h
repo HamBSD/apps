@@ -24,6 +24,7 @@
 #include <time.h>
 
 #include "aprs.h"
+#include "gps.h"
 #include "nettime.h"
 #include "shared.h"
 
@@ -40,6 +41,15 @@ struct beacon_conf {
 	char			 name[APRS_NAME_MAX + 1]; /* objects, items */
 	long			 lat;		/* microdegrees */
 	long			 lon;		/* microdegrees */
+	int			 has_alt;
+	long			 alt;		/* millimetres */
+	char			 sensor[GPS_NAME_MAX]; /* or "" */
+	int			 fallback;	/* use lat and lon if the
+						   sensor has no fix */
+	int			 attach;	/* aprsd attaches the sensor,
+						   which is GPS_UNATTACHED
+						   until it has */
+	int			 no_alt;	/* omit the sensor's */
 	char			 symtable;
 	char			 symcode;
 	char			 text[APRS_STATUS_MAX + 1]; /* the comment, or
@@ -70,7 +80,8 @@ struct beacon {
 
 	/*
 	 * When it is next due on any port that is up, or to APRS-IS if that
-	 * is up. 0 if everywhere it goes is down.
+	 * is up. 0 if everywhere it goes is down, or its position is not
+	 * known.
 	 */
 	time_t			 next;
 
@@ -83,6 +94,9 @@ int			 beacon_conf_check(const struct beacon_conf *,
 int			 beacon_net_fits(const struct port_conf *, int, char *,
 			    size_t);
 void			 beacon_link(int);
+void			 beacon_fix(void);
+int			 beacon_where(const struct beacon *,
+			    struct aprs_position *);
 void			 beacon_run(void);
 void			 beacon_init(void);
 int			 beacon_add(const struct beacon_conf *, int, char *,

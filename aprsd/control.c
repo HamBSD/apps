@@ -491,13 +491,22 @@ control_beacon_list(struct ctl_conn *c)
 	struct ctl_beacon cb;
 	struct engine_port *ep;
 	struct beacon *b;
+	struct aprs_position p;
 
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
 		memset(&cb, 0, sizeof(cb));
 		cb.type = b->conf.type;
 		strlcpy(cb.name, b->conf.name, sizeof(cb.name));
-		cb.lat = b->conf.lat;
-		cb.lon = b->conf.lon;
+		if (b->conf.type != BEACON_STATUS && beacon_where(b, &p)) {
+			cb.has_pos = 1;
+			cb.lat = p.lat;
+			cb.lon = p.lon;
+			cb.has_alt = p.has_alt;
+			cb.alt = p.alt;
+		}
+		strlcpy(cb.sensor, b->conf.sensor, sizeof(cb.sensor));
+		cb.fix = b->conf.sensor[0] != '\0' &&
+		    gps_get_position(&p);
 		cb.symtable = b->conf.symtable;
 		cb.symcode = b->conf.symcode;
 		strlcpy(cb.text, b->conf.text, sizeof(cb.text));

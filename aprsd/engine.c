@@ -771,14 +771,12 @@ engine_query(struct engine_port *ep, const struct ax25_frame *f)
 	all = q.addressee[0] == '\0';
 	if (!all && !engine_own_call(q.addressee))
 		return;
-	if (q.has_area) {
-		engine_here(&here);
-		if (!here.known ||
-		    aprs_km(here.lat, here.lon, q.lat, q.lon) > q.km)
-			return;
-	}
+	engine_here(&here);
+	if (q.has_area && (!here.known ||
+	    aprs_km(here.lat, here.lon, q.lat, q.lon) > q.km))
+		return;
 
-	if (strcmp(q.type, all ? "APRS" : "APRSP") == 0)
+	if (here.known && strcmp(q.type, all ? "APRS" : "APRSP") == 0)
 		pos = beacon_find(BEACON_POSITION, "");
 	if (strcmp(q.type, all ? "APRS" : "APRSS") == 0)
 		st = beacon_find(BEACON_STATUS, "");
@@ -959,18 +957,20 @@ engine_heard(const struct ax25_frame *f)
 	return HEARD_DIRECT;
 }
 
-/* Where this station is, if it has a position. */
+/* Where this station is, if that is known. */
 static void
 engine_here(struct filter_here *here)
 {
+	struct aprs_position p;
 	struct beacon *b;
 
 	memset(here, 0, sizeof(*here));
-	if ((b = beacon_find(BEACON_POSITION, "")) == NULL)
+	if ((b = beacon_find(BEACON_POSITION, "")) == NULL ||
+	    !beacon_where(b, &p))
 		return;
 	here->known = 1;
-	here->lat = b->conf.lat;
-	here->lon = b->conf.lon;
+	here->lat = p.lat;
+	here->lon = p.lon;
 }
 
 /*

@@ -68,6 +68,30 @@ test_position(void)
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
 	CHECK_STR(buf, "!5100.00N/00200.00W&");
 
+	/* An altitude, in feet, goes before the comment. */
+	p = mkpos(1000834, 1000834, 0, "/&", "HamBSD");
+	p.has_alt = 1;
+	p.alt = 120000;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E&/A=000394HamBSD");
+	CHECK(aprs_compose_item(buf, sizeof(buf), "CAR", 1, &p) > 0);
+	CHECK_STR(buf, ")CAR!0100.05N/00100.05E&/A=000394HamBSD");
+	p.comment = NULL;
+	p.alt = -3658;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E&/A=-00012");
+	p.alt = -100;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E&/A=000000");
+	p.alt = APRS_ALT_MAX * 1000L;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E&/A=999997");
+	p.alt = APRS_ALT_MIN * 1000L;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E&/A=-99997");
+	p.alt--;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) == -1);
+
 	/* The extremes. */
 	p = mkpos(90000000, -180000000, 0, "/&", NULL);
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);

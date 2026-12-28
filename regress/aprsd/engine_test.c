@@ -31,11 +31,28 @@ static char		 out[8192];	/* packets sent, one on each line */
 static char		 shown[8192];	/* and shown to aprsctl monitor */
 static struct imsgev	 to_port, to_aprsis;
 static struct engine_port *vhf, *lora;
+static int		 fix;
 
 time_t
 getmonotime(void)
 {
 	return now;
+}
+
+void
+gps_init(const char *name)
+{
+}
+
+int
+gps_get_position(struct aprs_position *p)
+{
+	memset(p, 0, sizeof(*p));
+	p->lat = 51500000;
+	p->lon = -120000;
+	p->has_alt = 1;
+	p->alt = 45400;
+	return fix;
 }
 
 /* Note what is sent, as "port: packet" or "aprsis: packet". */
@@ -397,6 +414,34 @@ test_queries(void)
 	vhf->conf.rxonly = 0;
 }
 
+static void
+test_gps(void)
+{
+	struct beacon_conf *bc = &beacon_find(BEACON_POSITION, "")->conf;
+
+	strlcpy(bc->sensor, "nmea0", sizeof(bc->sensor));
+	vhf->conf.gate_rf_to_is = 0;
+	/* With no fix, the status is still sent. */
+	ask(vhf, "G4AAA", NULL, S("?APRS?"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+	/* A query for the position has no reply, and the next need not wait. */
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSP"));
+	SENT("");
+	rf(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSS"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+	ask(vhf, "G4AAA", NULL, S("?APRS? 57.15,-2.10,0010"));
+	SENT("");
+
+	fix = 1;
+	ask(vhf, "G4AAA", NULL, S("?APRS? 57.15,-2.10,0010"));
+	SENT("");
+	ask(vhf, "G4AAA", NULL, S("?APRS? 51.50,-0.10,0010"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:!5130.00N/00007.20W&/A=000149here\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
+	vhf->conf.gate_rf_to_is = 1;
+	bc->sensor[0] = '\0';
+}
+
 /* No more than a batch goes out in a gap, and the rest wait in order. */
 static void
 test_queue(void)
@@ -522,6 +567,7 @@ main(void)
 	test_gate_delay();
 	test_gate_msg();
 	test_queries();
+	test_gps();
 	test_queue();
 	test_digipeat();
 	test_monitor();

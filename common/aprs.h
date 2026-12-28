@@ -33,9 +33,15 @@
 /* APRS sends speeds in knots. They are kept in tenths of km/h. */
 #define APRS_KNOTS_TO_DKMH(kn)	(((kn) * 1852 + 50) / 100)
 
+#define APRS_ALT_LEN		9		/* of "/A=000394" */
+#define APRS_ALT_MIN		(-30479)	/* metres */
+#define APRS_ALT_MAX		304799		/* metres */
+
 struct aprs_position {
 	long		 lat;		/* microdegrees, north positive */
 	long		 lon;		/* microdegrees, east positive */
+	int		 has_alt;	/* only when composing */
+	long		 alt;		/* millimetres */
 	int		 ambiguity;	/* 0 to 4 digits blanked */
 	char		 symtable;	/* '/' or '\\' or an overlay */
 	char		 symcode;

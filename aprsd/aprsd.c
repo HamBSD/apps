@@ -67,7 +67,11 @@ static int		 open_listener(struct port_conf *);
 static int		 control_open(const char *, gid_t);
 static void		 send_config(struct aprsd_conf *);
 static void	 keep_serial_ports(struct aprsd_conf *);
+static int	 find_usb_tty(const char *, char *, size_t, char *, size_t);
 static void	 pin_usb_tty(struct serial_port *);
+static void	 attach_gps(struct aprsd_conf *);
+static int	 open_tty(const char *, const struct tty_conf *, char *,
+		    size_t);
 static int	 setup_tty(int, const struct tty_conf *, char *, size_t);
 static void	 parent_tty_open(int);
 static __dead void	 parent_shutdown(void);
@@ -105,7 +109,8 @@ usage(void)
 
 /*
  * aprsd: an APRS station and IGate. The parent reads the configuration, opens
- * the listening sockets, and starts the port, engine and APRS-IS processes.
+ * the listening sockets, starts the port, engine and APRS-IS processes, and
+ * attaches the GPS receiver.
  * Then it opens ttys when the port process asks, until there is a signal or
  * one of them exits.
  */
@@ -240,6 +245,7 @@ main(int argc, char *argv[])
 	imsg_compose_event(iev_engine, IMSG_CONF_CONTROL, 0, 0, ctl_fd,
 	    NULL, 0);
 
+	attach_gps(conf);
 	send_config(conf);
 	keep_serial_ports(conf);
 	free_config(conf);
@@ -490,25 +496,36 @@ keep_serial_ports(struct aprsd_conf *conf)
 }
 
 /*
- * Find the tty at a USB location and keep it open, so that the port cannot
- * end up with another device that is given its name later. pledge(2) does not
- * allow hw.ucomnames.
+ * Find the tty at a USB location. pledge(2) does not allow hw.ucomnames.
+ * Returns -1 with a message in err on failure.
+ */
+static int
+find_usb_tty(const char *location, char *path, size_t size, char *err,
+    size_t errlen)
+{
+	const int mib[] = { CTL_HW, HW_UCOMNAMES };
+	char names[UCOM_NAMES_MAX];
+	size_t len = sizeof(names);
+
+	if (sysctl(mib, 2, names, &len, NULL, 0) == -1) {
+		snprintf(err, errlen, "hw.ucomnames: %s", strerror(errno));
+		return -1;
+	}
+	return ucom_find(names, location, path, size, err, errlen);
+}
+
+/*
+ * Keep the tty at a USB location open, so that the port cannot end up with
+ * another device that is given its name later.
  */
 static void
 pin_usb_tty(struct serial_port *sp)
 {
-	const int mib[] = { CTL_HW, HW_UCOMNAMES };
 	const struct tty_conf *tc = &sp->conf.tty;
 	struct serial_port *other;
-	char names[UCOM_NAMES_MAX], path[TTY_DEVICE_MAX];
-	size_t len = sizeof(names);
+	char path[TTY_DEVICE_MAX];
 
-	if (sysctl(mib, 2, names, &len, NULL, 0) == -1) {
-		snprintf(sp->err, sizeof(sp->err), "hw.ucomnames: %s",
-		    strerror(errno));
-		return;
-	}
-	if (ucom_find(names, tc->device, path, sizeof(path), sp->err,
+	if (find_usb_tty(tc->device, path, sizeof(path), sp->err,
 	    sizeof(sp->err)) == -1)
 		return;
 	TAILQ_FOREACH(other, &serial_ports, entry)
@@ -518,20 +535,67 @@ pin_usb_tty(struct serial_port *sp)
 			    "used by port %s", path, other->conf.name);
 			return;
 		}
-	if ((sp->pinned_fd = open(path, O_RDWR | O_NONBLOCK | O_NOCTTY |
-	    O_CLOEXEC)) == -1) {
-		snprintf(sp->err, sizeof(sp->err), "%s: %s", path,
-		    strerror(errno));
+	/* Set it up now, as a new tty echoes what the TNC sends back to it. */
+	if ((sp->pinned_fd = open_tty(path, tc, sp->err,
+	    sizeof(sp->err))) == -1)
 		return;
-	}
-	/* Now, as a new tty echoes what the TNC sends back to it. */
-	if (setup_tty(sp->pinned_fd, tc, sp->err, sizeof(sp->err)) == -1) {
-		close(sp->pinned_fd);
-		sp->pinned_fd = -1;
-		return;
-	}
 	strlcpy(sp->path, path, sizeof(sp->path));
 	log_info("port %s: %s is %s", sp->conf.name, tc->device, path);
+}
+
+/*
+ * Attach the GPS receiver of the beacon, and give the beacon the name of its
+ * sensor device. The tty stays open, as closing it detaches the receiver: the
+ * kernel does that however the parent exits.
+ */
+static void
+attach_gps(struct aprsd_conf *conf)
+{
+	const struct tty_conf *tc = &conf->gps;
+	struct beacon_conf *bc;
+	char err[128], path[TTY_DEVICE_MAX];
+	int fd = -1;
+
+	TAILQ_FOREACH(bc, &conf->beacons, entry)
+		if (bc->type == BEACON_POSITION && bc->attach)
+			break;
+	if (bc == NULL)
+		return;
+
+	strlcpy(path, tc->device, sizeof(path));
+	if ((ucom_valid(tc->device) && find_usb_tty(tc->device, path,
+	    sizeof(path), err, sizeof(err)) == -1) ||
+	    (fd = open_tty(path, tc, err, sizeof(err))) == -1 ||
+	    gps_attach(fd, bc->sensor, sizeof(bc->sensor), err,
+	    sizeof(err)) == -1) {
+		log_warnx("position nmea \"%s\": %s", tc->device, err);
+		if (fd != -1)
+			close(fd);
+		return;
+	}
+	log_info("%s: attached to %s", bc->sensor, path);
+}
+
+/* Open and set up a tty. Returns -1 with a message in err on failure. */
+static int
+open_tty(const char *path, const struct tty_conf *tc, char *err, size_t errlen)
+{
+	char why[128];
+	int fd;
+
+	if ((fd = open(path, O_RDWR | O_NONBLOCK | O_NOCTTY |
+	    O_CLOEXEC)) == -1) {
+		snprintf(err, errlen, "%s: %s", path, errno == EBUSY ?
+		    "already in use" :
+		    strerror(errno));
+		return -1;
+	}
+	if (setup_tty(fd, tc, why, sizeof(why)) == -1) {
+		snprintf(err, errlen, "%s: %s", path, why);
+		close(fd);
+		return -1;
+	}
+	return fd;
 }
 
 /* Set up an open tty. Returns -1 with a message in err on failure. */

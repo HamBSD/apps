@@ -338,6 +338,7 @@ show(struct imsg *imsg, time_t now, int *header)
 			errx(1, "bad reply");
 		cb.name[sizeof(cb.name) - 1] = '\0';
 		cb.text[sizeof(cb.text) - 1] = '\0';
+		cb.sensor[sizeof(cb.sensor) - 1] = '\0';
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
 		if (list_type != -1 && cb.type != list_type)
 			return 0;
@@ -572,9 +573,10 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 {
 	static const char *types[] = { "position", "status", "object",
 	    "item" };
-	char next[32], pos[48], text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
+	char alt[32], next[32], note[80], pos[48];
+	char text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
 
-	if (cb->type == BEACON_STATUS)
+	if (!cb->has_pos)
 		strlcpy(pos, "-", sizeof(pos));
 	else {
 		strlcpy(pos, fmt_coord(cb->lat, 'N', 'S'), sizeof(pos));
@@ -594,10 +596,22 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	    cb->type == BEACON_STATUS ? '-' : cb->symcode,
 	    cb->last != 0 ? fmt_age(cb->last, now) : "never", next,
 	    cb->ports[0] != '\0' ? cb->ports : APRSD_PORT_APRSIS " only");
-	if (cb->text[0] != '\0' || cb->killed) {
+	alt[0] = note[0] = '\0';
+	if (cb->has_alt)
+		snprintf(alt, sizeof(alt), "altitude %.0fm",
+		    cb->alt / 1000.0);
+	if (cb->killed)
+		strlcpy(note, "(killed)", sizeof(note));
+	else if (cb->sensor[0] != '\0')
+		snprintf(note, sizeof(note), "(%s%s%s%s)", cb->sensor,
+		    cb->fix ? "" : " has no fix", alt[0] != '\0' ? ", " : "",
+		    alt);
+	else if (alt[0] != '\0')
+		snprintf(note, sizeof(note), "(%s)", alt);
+	if (cb->text[0] != '\0' || note[0] != '\0') {
 		util_vis(text, cb->text, strlen(cb->text));
-		printf("%-8s %s%s%s\n", "", cb->killed ? "(killed)" : "",
-		    cb->killed && text[0] != '\0' ? " " : "", text);
+		printf("%-8s %s%s%s\n", "", note,
+		    note[0] != '\0' && text[0] != '\0' ? " " : "", text);
 	}
 }
 
