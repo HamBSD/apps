@@ -756,6 +756,18 @@ See
 The same, for a receiver that is already attached to
 .Xr nmea 4 ,
 by the name of its sensor device, such as nmea0.
+.It Xo
+.Ic smartbeaconing
+.Op Ic fast Ar number Ns km/h Ic every Ar time
+.Op Ic turn Ar degrees
+.Xc
+Send the position more often while moving, with the course and speed.
+It needs
+.Ic position nmea
+or
+.Ic position sensor .
+See
+.Sx SmartBeaconing .
 .It Ic symbol Ar symbol
 The symbol table and code, such as
 .Qq /&
@@ -766,7 +778,9 @@ Sent with the position: up to 43 printable characters other than
 .Sq |
 and
 .Sq ~ .
-An altitude takes 9 of them.
+An altitude takes 9 of them, and
+.Ic smartbeaconing
+another 7.
 .It Ic status Ar text
 A status report of up to 62 such characters.
 .It Ic transmit on Ar port | Brq Ar port ... | Ic none
@@ -854,6 +868,47 @@ After that a fixed
 .Ic position
 in the same block is sent instead, if there is one.
 Otherwise only the status is sent until there is a fix again.
+.Ss SmartBeaconing
+With
+.Ic smartbeaconing ,
+the position is sent:
+.Bl -bullet
+.It
+every
+.Ar time
+at the
+.Ic fast
+speed or above, and less often the slower the station moves, but at least once
+in each
+.Ic net-time ;
+and
+.It
+after a turn of more than
+.Ic turn
+degrees, but not within 15 seconds of the last report.
+The turn has to be sharper at low speeds: by 4 degrees more at 100km/h, 20 at
+20km/h and 82 at 5km/h.
+.El
+.Pp
+The faster of the current speed and the speed at the time of the last report is
+used, as the speed in the previous report may be used by other stations for dead
+reckoning and would otherwise lead to errors when sharply reducing speed or
+stopping.
+Each port still waits for its
+.Ic gap .
+The status, objects and items are not sent more often.
+.Pp
+The default is
+.Ic fast 100km/h every 3m turn 30 ,
+for a car.
+Lower speeds suit a bicycle or a walker:
+.Bd -literal -offset indent
+smartbeaconing fast 25km/h every 3m
+smartbeaconing fast 5km/h every 5m
+.Ed
+.Pp
+The speed may be from 1 to 1000km/h, the time from 15 seconds to an hour and
+the turn from 5 to 90 degrees.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf

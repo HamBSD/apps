@@ -601,6 +601,22 @@ aprs_km(long lat1, long lon1, long lat2, long lon2)
 	return 2 * EARTH_KM * asin(a < 1.0 ? sqrt(a) : 1.0);
 }
 
+/* The initial course from one point to another, in degrees from 1 to 360. */
+int
+aprs_course(long lat1, long lon1, long lat2, long lon2)
+{
+	const double rad = M_PI / 180.0 / 1000000.0;
+	double dlon, x, y;
+	int deg;
+
+	dlon = (lon2 - lon1) * rad;
+	x = sin(dlon) * cos(lat2 * rad);
+	y = cos(lat1 * rad) * sin(lat2 * rad) -
+	    sin(lat1 * rad) * cos(lat2 * rad) * cos(dlon);
+	deg = lround(atan2(x, y) * 180.0 / M_PI);
+	return (deg <= 0) ? deg + 360 : deg;
+}
+
 /*
  * An object: ";NAME_____*DDHHMMz" and a position, where NAME is nine
  * characters padded with spaces and '*' is '_' for a killed object. name

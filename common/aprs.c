@@ -59,6 +59,9 @@ aprs_position_valid(const struct aprs_position *p)
 	if (p->has_alt && (p->alt < APRS_ALT_MIN * 1000L ||
 	    p->alt > APRS_ALT_MAX * 1000L))
 		return 0;
+	if (p->has_cs && (p->course < 0 || p->course > 360 || p->speed < 0 ||
+	    p->speed > APRS_SPEED_MAX))
+		return 0;
 	if (p->ambiguity < 0 || p->ambiguity > 4)
 		return 0;
 	if (!(t == '/' || t == '\\' || (t >= '0' && t <= '9') ||
@@ -112,11 +115,12 @@ aprs_feet(long mm)
 	return (tenths + (tenths < 0 ? -1524 : 1524)) / 3048;
 }
 
-/* Write lat, symbol table, lon, symbol code, altitude and comment. */
+/* Write everything from the latitude to the comment. */
 static ssize_t
 aprs_base(char *buf, size_t len, const struct aprs_position *p)
 {
-	char alt[APRS_ALT_LEN + 1] = "", lat[10], lon[11];
+	char alt[APRS_ALT_LEN + 1] = "", cs[APRS_CS_LEN + 1] = "";
+	char lat[10], lon[11];
 	int n;
 
 	aprs_coord(lat, sizeof(lat), p->lat, 2, 'N', 'S');
@@ -124,11 +128,14 @@ aprs_base(char *buf, size_t len, const struct aprs_position *p)
 	aprs_ambiguate(lat, 2, p->ambiguity);
 	aprs_ambiguate(lon, 3, p->ambiguity);
 
+	if (p->has_cs)
+		snprintf(cs, sizeof(cs), "%03d/%03d", p->course,
+		    APRS_DKMH_TO_KNOTS(p->speed));
 	if (p->has_alt)
 		snprintf(alt, sizeof(alt), "/A=%06ld", aprs_feet(p->alt));
 
-	n = snprintf(buf, len, "%s%c%s%c%s%s", lat, p->symtable, lon,
-	    p->symcode, alt, (p->comment != NULL) ? p->comment : "");
+	n = snprintf(buf, len, "%s%c%s%c%s%s%s", lat, p->symtable, lon,
+	    p->symcode, cs, alt, (p->comment != NULL) ? p->comment : "");
 	if (n < 0 || (size_t)n >= len)
 		return -1;
 	return n;

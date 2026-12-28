@@ -22,6 +22,7 @@ struct aprs_position;
 #define GPS_NAME_MAX	16	/* xname of struct sensordev */
 #define GPS_UNATTACHED	"nmea"	/* never the name of a sensor device */
 #define GPS_LIST_MAX	64	/* nmea(4) devices */
+#define GPS_COURSE_KM	0.025	/* less may only be noise */
 #define GPS_HOLD	60	/* seconds without a fix before it is lost */
 
 void	 gps_init(const char *);

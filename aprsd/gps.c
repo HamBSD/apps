@@ -49,11 +49,14 @@ enum gps_state {
 static char		 gps_name[GPS_NAME_MAX];
 static enum gps_state	 gps_state;
 static struct aprs_position gps_pos;
+static struct aprs_position gps_from;	/* to take the course from */
+static int		 gps_course;	/* 1 to 360, or 0 if not known */
 static time_t		 gps_last;	/* of gps_pos, or 0 */
 static struct timeval	 gps_tv;	/* of the timedelta sensor then */
 static struct event	 ev_gps;
 
 static void		 gps_timer(int, short, void *);
+static void		 gps_moved(const struct aprs_position *);
 static int		 gps_next_sensor(int *, struct sensordev *);
 static struct sensordev	*gps_find_sensor(const char *);
 static int		 gps_get_sensor(const struct sensordev *,
@@ -87,6 +90,7 @@ gps_poll(void)
 	struct timeval tv;
 	enum gps_state old = gps_state, state;
 	time_t now;
+	int moved = 0;
 
 	now = getmonotime();
 	state = gps_read(&p, &tv);
@@ -94,8 +98,9 @@ gps_poll(void)
 		/* The first may be old, so it only gives the time. */
 		if (!timerisset(&tv) || (timerisset(&gps_tv) &&
 		    timercmp(&tv, &gps_tv, !=))) {
-			gps_pos = p;
+			gps_moved(&p);
 			gps_last = now;
+			moved = 1;
 		}
 		gps_tv = tv;
 	}
@@ -103,10 +108,15 @@ gps_poll(void)
 		state = GPS_FIX;
 	else if (state == GPS_FIX)
 		state = GPS_NO_FIX;
-	if (state == old)
+	if (state == old) {
+		if (moved)
+			beacon_moved();
 		return;
+	}
 
 	gps_state = state;
+	if (state != GPS_FIX)
+		gps_course = 0;
 	if (state == GPS_FIX)
 		log_info("%s: position fix", gps_name);
 	else if (state == GPS_NO_FIX)
@@ -116,6 +126,22 @@ gps_poll(void)
 		    gps_name);
 	if (state == GPS_FIX || old == GPS_FIX)
 		beacon_fix();
+}
+
+/* nmea(4) does not give the course, so it comes from the last positions. */
+static void
+gps_moved(const struct aprs_position *p)
+{
+	if (gps_state != GPS_FIX)
+		gps_from = *p;
+	else if (aprs_km(gps_from.lat, gps_from.lon, p->lat, p->lon) >=
+	    GPS_COURSE_KM) {
+		gps_course = aprs_course(gps_from.lat, gps_from.lon, p->lat,
+		    p->lon);
+		gps_from = *p;
+	}
+	gps_pos = *p;
+	gps_pos.course = gps_course;
 }
 
 /* Returns 0 if there is no fix. There is no symbol or comment in p. */
@@ -251,7 +277,7 @@ static enum gps_state
 gps_read(struct aprs_position *p, struct timeval *tv)
 {
 	struct sensordev *sd;
-	struct sensor alt, delta, lat, lon;
+	struct sensor alt, delta, lat, lon, speed;
 
 	if ((sd = gps_find_sensor(gps_name)) == NULL ||
 	    gps_get_sensor(sd, SENSOR_ANGLE, "Latitude", &lat) == -1 ||
@@ -269,6 +295,12 @@ gps_read(struct aprs_position *p, struct timeval *tv)
 	    APRS_ALT_MAX * 1000000LL)) {
 		p->has_alt = 1;
 		p->alt = alt.value / 1000;
+	}
+	/* In micrometres a second. */
+	if (gps_get_sensor(sd, SENSOR_VELOCITY, "Ground speed", &speed) != -1 &&
+	    gps_valid(&speed, 0, APRS_SPEED_MAX * 1000000LL / 36)) {
+		p->has_cs = 1;
+		p->speed = speed.value * 36 / 1000000;
 	}
 	timerclear(tv);
 	if (gps_get_sensor(sd, SENSOR_TIMEDELTA, NULL, &delta) != -1)

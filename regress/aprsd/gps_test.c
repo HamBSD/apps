@@ -35,7 +35,8 @@
 #include "test.h"
 
 static time_t			 now = 1000;
-static int			 nfixes;
+static int			 nfixes, nmoves;
+static long long		 speed = 10000000;	/* um/s */
 static int			 devnum = 2;	/* of nmea0, or -1 */
 static enum sensor_status	 status = SENSOR_S_UNKNOWN;
 static int			 flags = SENSOR_FINVALID;
@@ -62,6 +63,12 @@ void
 beacon_fix(void)
 {
 	nfixes++;
+}
+
+void
+beacon_moved(void)
+{
+	nmoves++;
 }
 
 void
@@ -104,6 +111,7 @@ sysctl(const int *mib, u_int miblen, void *old, size_t *oldlen, void *new,
 		sd->num = mib[2];
 		sd->maxnumt[SENSOR_ANGLE] = 2;
 		sd->maxnumt[SENSOR_DISTANCE] = 1;
+		sd->maxnumt[SENSOR_VELOCITY] = 1;
 		sd->maxnumt[SENSOR_TIMEDELTA] = has_delta;
 		return 0;
 	}
@@ -124,6 +132,9 @@ sysctl(const int *mib, u_int miblen, void *old, size_t *oldlen, void *new,
 		s->status = alt_status;
 		s->flags = 0;
 		s->value = alt;
+	} else if (mib[3] == SENSOR_VELOCITY && mib[4] == 0) {
+		strlcpy(s->desc, "Ground speed", sizeof(s->desc));
+		s->value = speed;
 	} else {
 		errno = ENOENT;
 		return -1;
@@ -294,6 +305,33 @@ main(void)
 	second(1);
 	CHECK(gps_get_position(&p) && p.has_alt && p.alt == -5000);
 
+	/* The course is from positions that are far enough apart. */
+	CHECK(gps_get_position(&p) && p.has_cs && p.speed == 360);
+	set(SENSOR_S_OK, 57160200, -2110000);
+	second(1);
+	CHECK(gps_get_position(&p) && p.course == 332);
+	nmoves = 0;
+	set(SENSOR_S_OK, 57160400, -2110000);
+	second(1);
+	CHECK(gps_get_position(&p) && p.course == 360);
+	CHECK(nmoves == 1);
+	second(0);
+	CHECK(nmoves == 1);
+	set(SENSOR_S_OK, 57160400, -2109000);
+	second(1);
+	CHECK(gps_get_position(&p) && p.course == 90);
+	speed = -1;
+	second(1);
+	CHECK(gps_get_position(&p) && !p.has_cs);
+	speed = INT64_MAX;
+	second(1);
+	CHECK(gps_get_position(&p) && !p.has_cs);
+	speed = APRS_SPEED_MAX * 1000000LL / 36;
+	second(1);
+	CHECK(gps_get_position(&p) && p.has_cs && p.speed <= APRS_SPEED_MAX);
+	set(SENSOR_S_OK, 57160000, -2110000);
+	second(1);
+
 	/* A short gap makes no difference. */
 	status = SENSOR_S_WARN;
 	for (i = 1; i < GPS_HOLD; i++)
@@ -314,7 +352,7 @@ main(void)
 	CHECK(nfixes == 2);
 	status = SENSOR_S_OK;
 	second(1);
-	CHECK(!lost());
+	CHECK(gps_get_position(&p) && p.course == 0);
 	CHECK(nfixes == 3);
 	for (i = 0; i < GPS_HOLD; i++)
 		second(0);

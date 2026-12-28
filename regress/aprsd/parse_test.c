@@ -235,6 +235,21 @@ test_options(void)
 	CHECK(bc->attach && bc->no_alt && bc->fallback);
 	free_config(conf);
 
+	conf = good(BASE("beacon {\nposition sensor nmea0\nsmartbeaconing\n"
+	    "symbol \"/>\"\ncomment \"123456789012345678901234567\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->smart && bc->fast_speed == 1000 && bc->fast_time == 180 &&
+	    bc->turn == 30);
+	free_config(conf);
+	conf = good(BASE("beacon {\nposition sensor nmea0\n"
+	    "smartbeaconing fast 25km/h every 2m turn 20\n"
+	    "symbol \"/>\"\nstatus \"Hi\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->fast_speed == 250 && bc->fast_time == 120 && bc->turn == 20);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->type == BEACON_STATUS && !bc->smart);
+	free_config(conf);
+
 	/* Messages go by the path of the port, unless they have their own. */
 	conf = good("mycall N0CALL-10\naprsis {\npasscode 1\n}\n"
 	    PORT("gate from aprsis\ntransmit via \"WIDE1-1,WIDE2-1\""));
@@ -496,6 +511,25 @@ test_mistakes(void)
 	bad(BASE("beacon {\nposition 57N 2W altitude 1m symbol \"/>\"\n"
 	    "comment \"12345678901234567890123456789012345\"\n}"),
 	    "comment must be at most 34");
+	bad(BASE("beacon {\nposition sensor nmea0\nsmartbeaconing\n"
+	    "symbol \"/>\"\ncomment \"1234567890123456789012345678\"\n}"),
+	    "at most 27 printable characters with course, speed and altitude");
+	bad(BASE("beacon {\nposition 57N 2W symbol \"/>\"\nsmartbeaconing\n}"),
+	    "smartbeaconing needs position nmea or position sensor");
+	bad(BASE("beacon {\nstatus \"Hi\"\nsmartbeaconing\n}"),
+	    "smartbeaconing needs position nmea or position sensor");
+	bad(BASE("beacon {\nsmartbeaconing\nsmartbeaconing\n}"),
+	    "smartbeaconing given twice");
+	bad(BASE("beacon {\nsmartbeaconing fast 0km/h every 3m\n}"),
+	    "fast must be from");
+	bad(BASE("beacon {\nsmartbeaconing fast 1001km/h every 3m\n}"),
+	    "fast must be from");
+	bad(BASE("beacon {\nsmartbeaconing fast 60mph every 3m\n}"),
+	    "fast must be from");
+	bad(BASE("beacon {\nsmartbeaconing fast 60km/h every 14\n}"),
+	    "every must be from");
+	bad(BASE("beacon {\nsmartbeaconing turn 4\n}"), "turn must be from");
+	bad(BASE("beacon {\nsmartbeaconing turn 91\n}"), "turn must be from");
 	bad(BASE("object \"NET\" {\nposition 57N 2W\n}"),
 	    "object needs a symbol");
 	bad(BASE("object \"NET\" {\n" POS "position sensor nmea0\n}"),

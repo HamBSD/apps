@@ -80,6 +80,9 @@ static int	 beacon_is_object(const struct beacon *,
 		    const struct engine_port *);
 static void	 beacon_fixed(const struct beacon_conf *,
 		    struct aprs_position *);
+static int	 beacon_turned(const struct beacon_conf *, int, int, int);
+static int	 beacon_wait(const struct beacon_conf *, int, int);
+static void	 beacon_record(struct beacon *, int, time_t);
 static void	 beacon_earliest(struct beacon *);
 static void	 beacon_send(struct beacon *, time_t);
 static void	 beacon_forget(struct beacon *);
@@ -131,8 +134,8 @@ int
 beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 {
 	struct aprs_position p;
+	const char *with = "";
 	size_t max;
-	int alt;
 
 	switch (bc->type) {
 	case BEACON_POSITION:
@@ -165,23 +168,40 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 		return -1;
 	}
 
-	alt = bc->type != BEACON_STATUS &&
-	    (bc->has_alt || (bc->sensor[0] != '\0' && !bc->no_alt));
 	max = (bc->type == BEACON_STATUS) ? APRS_STATUS_MAX : APRS_COMMENT_MAX;
-	if (alt)
-		max -= APRS_ALT_LEN;
+	if (bc->type != BEACON_STATUS) {
+		if (bc->smart) {
+			max -= APRS_CS_LEN;
+			with = " with course and speed";
+		}
+		if (bc->has_alt || (bc->sensor[0] != '\0' && !bc->no_alt)) {
+			max -= APRS_ALT_LEN;
+			with = bc->smart ? " with course, speed and altitude" :
+			    " with an altitude";
+		}
+	}
 	if (memchr(bc->text, '\0', sizeof(bc->text)) == NULL ||
 	    !aprs_text_valid(bc->text, max)) {
 		snprintf(err, errlen, "%s must be at most %zu printable "
 		    "characters%s, without | or ~",
 		    bc->type == BEACON_STATUS ? "status" : "comment", max,
-		    alt ? " with an altitude" : "");
+		    with);
 		return -1;
 	}
 
 	if (!beacon_sensor_valid(bc)) {
 		snprintf(err, errlen, "position sensor must be a sensor "
 		    "device, such as nmea0");
+		return -1;
+	}
+
+	if (bc->type != BEACON_STATUS && bc->smart &&
+	    (bc->sensor[0] == '\0' || bc->fast_speed < 10 ||
+	    bc->fast_speed > BEACON_FAST_SPEED_MAX * 10 ||
+	    bc->fast_time < BEACON_FAST_TIME_MIN ||
+	    bc->fast_time > BEACON_FAST_TIME_MAX ||
+	    bc->turn < BEACON_TURN_MIN || bc->turn > BEACON_TURN_MAX)) {
+		snprintf(err, errlen, "invalid smartbeaconing settings");
 		return -1;
 	}
 
@@ -282,6 +302,86 @@ beacon_fix(void)
 	beacon_rearm(0);
 }
 
+static int
+beacon_wait(const struct beacon_conf *bc, int speed, int net_time)
+{
+	long long wait;
+
+	if (speed <= 0)
+		return net_time;
+	if (speed > bc->fast_speed)
+		speed = bc->fast_speed;
+	wait = (long long)bc->fast_time * bc->fast_speed / speed;
+	return (wait < net_time) ? wait : net_time;
+}
+
+/* The slower we are, the sharper a turn must be. */
+static int
+beacon_turned(const struct beacon_conf *bc, int from, int to, int speed)
+{
+	int turn;
+
+	if (from == 0 || to == 0 || speed <= 0)
+		return 0;
+	turn = abs(to - from);
+	if (turn > 180)
+		turn = 360 - turn;
+	return turn > bc->turn + BEACON_TURN_SLOPE / speed;
+}
+
+/*
+ * SmartBeaconing: the GPS has a new position, so ours may be due sooner. The
+ * faster of the speeds now and when it was last sent counts. Others then soon
+ * hear that we have stopped, and that we have set off again.
+ */
+void
+beacon_moved(void)
+{
+	struct aprs_position p;
+	struct beacon *b;
+	struct beacon_sent *bs;
+	struct net_slot *s;
+	time_t due, now;
+	int i, sooner = 0;
+
+	if ((b = beacon_find(BEACON_POSITION, "")) == NULL || !b->conf.smart ||
+	    !beacon_where(b, &p) || !p.has_cs)
+		return;
+	now = getmonotime();
+	for (i = 0; i < BEACON_NSLOTS; i++) {
+		s = &b->slots[i];
+		bs = &b->sent[i];
+		if (!s->active || !s->steady || bs->when == 0)
+			continue;
+		due = bs->when + beacon_wait(&b->conf,
+		    p.speed > bs->speed ? p.speed : bs->speed, nets[i].time);
+		if (due < now || (now - bs->when >= BEACON_TURN_TIME &&
+		    beacon_turned(&b->conf, bs->course, p.course, p.speed)))
+			due = now;
+		if (due < s->next) {
+			s->next = due;
+			sooner = 1;
+		}
+	}
+	if (sooner) {
+		beacon_earliest(b);
+		beacon_rearm(0);
+	}
+}
+
+static void
+beacon_record(struct beacon *b, int slot, time_t now)
+{
+	struct aprs_position p;
+	struct beacon_sent *bs = &b->sent[slot];
+
+	if (!b->conf.smart || !beacon_where(b, &p))
+		return;
+	bs->when = now;
+	bs->speed = p.has_cs ? p.speed : 0;
+	bs->course = p.has_cs ? p.course : 0;
+}
+
 static void
 beacon_fixed(const struct beacon_conf *bc, struct aprs_position *p)
 {
@@ -300,6 +400,8 @@ beacon_where(const struct beacon *b, struct aprs_position *p)
 		if (gps_get_position(p)) {
 			if (b->conf.no_alt)
 				p->has_alt = 0;
+			if (!b->conf.smart)
+				p->has_cs = 0;
 			return 1;
 		}
 		if (!b->conf.fallback)
@@ -679,6 +781,7 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	    info, n) == -1)
 		return;
 	b->last = now;
+	beacon_record(b, ep->conf.id, now);
 	if (s->active && s->steady) {
 		net_sent(&nets[ep->conf.id], s, now);
 		beacon_earliest(b);
@@ -799,6 +902,7 @@ beacon_send(struct beacon *b, time_t now)
 		if (r == 0)
 			sent = 1;
 		net_sent(&nets[i], s, now);
+		beacon_record(b, i, now);
 	}
 	if (sent)
 		b->last = now;

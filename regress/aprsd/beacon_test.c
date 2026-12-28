@@ -173,6 +173,111 @@ test_schedule(void)
 	CHECK(fake_now - last <= 3 * NET_TIME_DEFAULT);
 }
 
+/* The seconds until the port is next due once the GPS has moved. */
+static int
+moved(struct beacon *b, int speed, int course)
+{
+	fake_speed = speed;
+	fake_course = course;
+	beacon_moved();
+	return b->next - fake_now;
+}
+
+static void
+test_smart(void)
+{
+	struct beacon_conf bc;
+	struct beacon *b;
+	char err[128];
+
+	memset(&bc, 0, sizeof(bc));
+	bc.type = BEACON_POSITION;
+	strlcpy(bc.sensor, "nmea0", sizeof(bc.sensor));
+	bc.smart = 1;
+	bc.fast_speed = BEACON_FAST_SPEED * 10;
+	bc.fast_time = BEACON_FAST_TIME;
+	bc.turn = BEACON_TURN;
+	bc.symtable = '/';
+	bc.symcode = '>';
+	bc.ports = 1;
+	bc.fast_speed = 0;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.fast_speed = BEACON_FAST_SPEED_MAX * 10;
+	bc.fast_time = BEACON_FAST_TIME_MAX;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == 0);
+	bc.fast_time++;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.fast_speed = BEACON_FAST_SPEED * 10;
+	bc.fast_time = BEACON_FAST_TIME;
+	fake_aprsis_up = 0;
+	beacon_link(BEACON_SLOT_IS);
+	fake_fix = 1;
+	fake_speed = 1000;
+	fake_course = 88;
+	CHECK(beacon_add(&bc, 0, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_POSITION, "");
+	while (!b->slots[0].steady) {
+		fake_now = b->next;
+		sends();
+	}
+	CHECK_STR(fake_last, "!5130.00N/00007.20W>088/054/A=000149");
+
+	/* Fast, then stopped: the speed that was sent counts once more. */
+	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+	CHECK(moved(b, 1000, 88) == 180);
+	fake_now += 10;
+	CHECK(moved(b, 0, 88) == 170);
+	fake_now += 170;
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, "!5130.00N/00007.20W>088/000/A=000149");
+	CHECK(moved(b, 0, 88) == NET_TIME_DEFAULT);
+	CHECK(moved(b, 0, 180) == NET_TIME_DEFAULT);
+
+	/* Slower means later, up to the net time. */
+	CHECK(moved(b, 200, 88) == NET_TIME_DEFAULT);
+	CHECK(moved(b, 500, 88) == 360);
+	CHECK(moved(b, 2000, 88) == 180);
+	fake_now += 300;
+	CHECK(b->next < fake_now);
+	CHECK(sends() == 1);
+
+	/* A turn, which goes the short way round. */
+	fake_now += BEACON_TURN_TIME - 1;
+	CHECK(moved(b, 1000, 180) == 180 - BEACON_TURN_TIME + 1);
+	fake_now++;
+	CHECK(moved(b, 1000, 88 + 34) > 0);
+	CHECK(moved(b, 1000, 88 + 35) == 0);
+	CHECK(sends() == 1);
+	fake_now += BEACON_TURN_TIME;
+	CHECK(moved(b, 1000, 0) > 0);
+	CHECK(moved(b, 1000, 350) == 0);
+	CHECK(sends() == 1);
+	fake_now += BEACON_TURN_TIME;
+	CHECK(moved(b, 1000, 20) > 0);
+	CHECK(moved(b, 50, 100) > 0);
+	CHECK(moved(b, 1000, 25) == 0);
+
+	/* While the port is busy it waits, and does not lose its turn. */
+	fake_busy = 1;
+	CHECK(sends() == 0);
+	CHECK(moved(b, 1000, 25) == 0);
+	fake_busy = 0;
+	CHECK(sends() == 1);
+
+	/* A lost fix falls back to the net time. */
+	fake_fix = 0;
+	b->conf.fallback = 1;
+	beacon_fix();
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK(moved(b, 1000, 90) == NET_TIME_DEFAULT);
+	fake_fix = 1;
+
+	add(BEACON_POSITION, "", 0);
+	fake_aprsis_up = 1;
+	beacon_link(BEACON_SLOT_IS);
+	sends();
+}
+
 static void
 test_gps(void)
 {
@@ -350,6 +455,7 @@ main(void)
 	test_taken();
 	test_schedule();
 	test_gps();
+	test_smart();
 	test_net_time();
 	test_room();
 

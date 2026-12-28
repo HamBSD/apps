@@ -210,6 +210,7 @@ static int		 aprsis_opts;
 #define B_ON		0x08
 #define B_SENSOR	0x10		/* position sensor or nmea */
 #define B_SYMBOL	0x20
+#define B_SMART		0x40
 
 struct pblock {
 	TAILQ_ENTRY(pblock)	 entry;
@@ -245,7 +246,7 @@ typedef struct {
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM POSITION NMEA SENSOR COMMENT STATUS
-%token	ALTITUDE NOALTITUDE
+%token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
 %token	ERROR
 /* A symbol straight after a position belongs to that option. */
 %nonassoc NOSYMBOL
@@ -778,6 +779,14 @@ blockopt	: POSITION STRING STRING {
 			if (r == -1)
 				YYERROR;
 		} optnoaltitude
+		| SMARTBEACONING {
+			if (block_opt(B_SMART, "smartbeaconing") == -1)
+				YYERROR;
+			pb->bc.smart = 1;
+			pb->bc.fast_speed = BEACON_FAST_SPEED * 10;
+			pb->bc.fast_time = BEACON_FAST_TIME;
+			pb->bc.turn = BEACON_TURN;
+		} optfast optturn
 		| symbol
 		| COMMENT STRING {
 			int r;
@@ -834,6 +843,42 @@ optspeed	: /* empty */		{ $$ = TTY_SPEED_GPS; }
 
 optnoaltitude	: /* empty */
 		| NOALTITUDE		{ pb->bc.no_alt = 1; }
+		;
+
+optfast		: /* empty */
+		| FAST STRING EVERY time {
+			long long speed;
+			int r;
+
+			r = parse_unit($2, "km/h", 1, BEACON_FAST_SPEED_MAX,
+			    &speed);
+			free($2);
+			if (r == -1) {
+				yyerror("fast must be from 1km/h to %dkm/h",
+				    BEACON_FAST_SPEED_MAX);
+				YYERROR;
+			}
+			if ($4 < BEACON_FAST_TIME_MIN ||
+			    $4 > BEACON_FAST_TIME_MAX) {
+				yyerror("every must be from %d seconds to "
+				    "%d minutes", BEACON_FAST_TIME_MIN,
+				    BEACON_FAST_TIME_MAX / 60);
+				YYERROR;
+			}
+			pb->bc.fast_speed = speed * 10;
+			pb->bc.fast_time = $4;
+		}
+		;
+
+optturn		: /* empty */
+		| TURN NUMBER {
+			if ($2 < BEACON_TURN_MIN || $2 > BEACON_TURN_MAX) {
+				yyerror("turn must be from %d to %d degrees",
+				    BEACON_TURN_MIN, BEACON_TURN_MAX);
+				YYERROR;
+			}
+			pb->bc.turn = $2;
+		}
 		;
 
 optsymbol	: /* empty */		%prec NOSYMBOL
@@ -1047,6 +1092,8 @@ lookup(char *s)
 		{ "digipeated",		DIGIPEATED },
 		{ "direct",		DIRECT },
 		{ "distance",		DISTANCE },
+		{ "every",		EVERY },
+		{ "fast",		FAST },
 		{ "filter",		FILTER },
 		{ "flow-control",	FLOWCONTROL },
 		{ "from",		FROM },
@@ -1078,6 +1125,7 @@ lookup(char *s)
 		{ "receive-only",	RECEIVEONLY },
 		{ "sensor",		SENSOR },
 		{ "server",		SERVER },
+		{ "smartbeaconing",	SMARTBEACONING },
 		{ "source",		SOURCE },
 		{ "speed",		SPEED },
 		{ "status",		STATUS },
@@ -1085,6 +1133,7 @@ lookup(char *s)
 		{ "symbol",		SYMBOL },
 		{ "to",			TO },
 		{ "transmit",		TRANSMIT },
+		{ "turn",		TURN },
 		{ "type",		TYPE },
 		{ "via",		VIA },
 		{ "wide",		WIDE },
@@ -1992,6 +2041,7 @@ block_conf(const struct pblock *p, enum beacon_type type)
 	if (type == BEACON_STATUS) {
 		memcpy(bc.text, p->status, sizeof(bc.text));
 		bc.sensor[0] = '\0';
+		bc.smart = 0;
 	}
 	return bc;
 }
@@ -2042,6 +2092,11 @@ block_end(void)
 	struct pblock *o;
 	const int has_pos = (pb->set & (B_POSITION | B_SENSOR)) != 0;
 
+	if ((pb->set & B_SMART) && !(pb->set & B_SENSOR)) {
+		yyerror("smartbeaconing needs position nmea or "
+		    "position sensor");
+		return -1;
+	}
 	switch (pb->kind) {
 	case BLK_BEACON:
 		if (!has_pos && !(pb->set & B_STATUS)) {

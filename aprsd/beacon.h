@@ -32,6 +32,16 @@ struct engine_port;
 struct port_conf;
 
 #define BEACON_MAX		64	/* beacons, objects and items at once */
+#define BEACON_FAST_SPEED	100	/* km/h */
+#define BEACON_FAST_SPEED_MAX	1000	/* km/h */
+#define BEACON_FAST_TIME	180	/* seconds */
+#define BEACON_FAST_TIME_MIN	15	/* seconds */
+#define BEACON_FAST_TIME_MAX	3600	/* seconds */
+#define BEACON_TURN		30	/* degrees */
+#define BEACON_TURN_MIN		5	/* degrees */
+#define BEACON_TURN_MAX		90	/* degrees */
+#define BEACON_TURN_SLOPE	4100	/* degrees * tenths of km/h */
+#define BEACON_TURN_TIME	15	/* seconds between turns */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
 /* What to send, as set in aprsd.conf or with aprsctl. */
@@ -50,6 +60,10 @@ struct beacon_conf {
 						   which is GPS_UNATTACHED
 						   until it has */
 	int			 no_alt;	/* omit the sensor's */
+	int			 smart;		/* SmartBeaconing */
+	int			 fast_speed;	/* tenths of km/h */
+	int			 fast_time;	/* seconds, at fast_speed */
+	int			 turn;		/* degrees */
 	char			 symtable;
 	char			 symcode;
 	char			 text[APRS_STATUS_MAX + 1]; /* the comment, or
@@ -63,11 +77,19 @@ TAILQ_HEAD(beacon_conf_head, beacon_conf);
 #define BEACON_SLOT_IS		APRSD_MAX_PORTS
 #define BEACON_NSLOTS		(APRSD_MAX_PORTS + 1)
 
+/* For SmartBeaconing. */
+struct beacon_sent {
+	time_t			 when;		/* or 0 */
+	int			 speed;		/* tenths of km/h */
+	int			 course;	/* 0 if not known */
+};
+
 /* A beacon and when to send it. Times are from getmonotime(). */
 struct beacon {
 	TAILQ_ENTRY(beacon)	 entry;
 	struct beacon_conf	 conf;
 	struct net_slot		 slots[BEACON_NSLOTS];
+	struct beacon_sent	 sent[BEACON_NSLOTS];
 
 	/*
 	 * Set when an object or item is killed. It is sent as killed a few
@@ -95,6 +117,7 @@ int			 beacon_net_fits(const struct port_conf *, int, char *,
 			    size_t);
 void			 beacon_link(int);
 void			 beacon_fix(void);
+void			 beacon_moved(void);
 int			 beacon_where(const struct beacon *,
 			    struct aprs_position *);
 void			 beacon_run(void);

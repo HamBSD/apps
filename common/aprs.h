@@ -32,8 +32,11 @@
 
 /* APRS sends speeds in knots. They are kept in tenths of km/h. */
 #define APRS_KNOTS_TO_DKMH(kn)	(((kn) * 1852 + 50) / 100)
+#define APRS_DKMH_TO_KNOTS(s)	(((s) * 100 + 926) / 1852)
 
 #define APRS_ALT_LEN		9		/* of "/A=000394" */
+#define APRS_CS_LEN		7		/* of "088/036" */
+#define APRS_SPEED_MAX		18500		/* tenths of km/h; 999 knots */
 #define APRS_ALT_MIN		(-30479)	/* metres */
 #define APRS_ALT_MAX		304799		/* metres */
 
@@ -133,6 +136,7 @@ int	 aprs_parse_symbol(const char *, char *, char *);
 
 void	 aprs_decode(const char *, const char *, size_t,
 	    struct aprs_packet *);
+int	 aprs_course(long, long, long, long);
 double	 aprs_km(long, long, long, long);
 int	 aprs_parse_wide(const char *, int *, int *);
 int	 aprs_parse_position(const char *, size_t, struct aprs_position *,

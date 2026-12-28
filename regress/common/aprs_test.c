@@ -92,6 +92,28 @@ test_position(void)
 	p.alt--;
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) == -1);
 
+	/* Course and speed go before the altitude. */
+	p = mkpos(1000834, 1000834, 0, "/>", "HamBSD");
+	p.has_cs = 1;
+	p.course = 88;
+	p.speed = 667;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E>088/036HamBSD");
+	p.has_alt = 1;
+	p.alt = 120000;
+	p.course = 360;
+	p.speed = APRS_SPEED_MAX;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E>360/999/A=000394HamBSD");
+	p.course = p.speed = 0;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
+	CHECK_STR(buf, "!0100.05N/00100.05E>000/000/A=000394HamBSD");
+	p.speed = APRS_SPEED_MAX + 1;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) == -1);
+	p.speed = 0;
+	p.course = 361;
+	CHECK(aprs_compose_position(buf, sizeof(buf), &p) == -1);
+
 	/* The extremes. */
 	p = mkpos(90000000, -180000000, 0, "/&", NULL);
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);

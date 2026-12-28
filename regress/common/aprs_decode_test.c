@@ -539,6 +539,12 @@ test_km(void)
 	km = aprs_km(57150000, -2100000, 51500000, -120000);
 	CHECK(km > 635 && km < 645);
 	CHECK(aprs_km(1, 1, 1, 1) < 0.001);
+	CHECK(aprs_course(57150000, -2100000, 57151000, -2100000) == 360);
+	CHECK(aprs_course(0, 0, 0, 1000) == 90);
+	CHECK(aprs_course(0, 0, -1000, 0) == 180);
+	CHECK(aprs_course(0, 0, 0, -1000) == 270);
+	CHECK(aprs_course(0, 179999000, 0, -179999000) == 90);
+	CHECK(aprs_course(60000000, 0, 60001000, 2000) == 45);
 	km = aprs_km(0, 179000000, 0, -179000000);
 	CHECK(km > 222 && km < 223);
 }

@@ -35,6 +35,8 @@ int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
 int			 fake_fix;
+int			 fake_speed;
+int			 fake_course;
 char			 fake_last[AX25_MAX_INFO + 1];
 
 /* Add a port that is up, with the defaults of aprsd.conf(5). */
@@ -146,5 +148,8 @@ gps_get_position(struct aprs_position *p)
 	p->lon = -120000;
 	p->has_alt = 1;
 	p->alt = 45400;
+	p->has_cs = 1;
+	p->course = fake_course;
+	p->speed = fake_speed;
 	return fake_fix;
 }
