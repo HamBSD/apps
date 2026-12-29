@@ -204,7 +204,6 @@ static int		 aprsis_opts;
 #define BLK_TRANSMIT	0		/* the top-level transmit line */
 #define BLK_BEACON	1
 #define BLK_OBJECT	2
-#define BLK_ITEM	3
 
 #define B_POSITION	0x01
 #define B_COMMENT	0x02
@@ -248,7 +247,8 @@ typedef struct {
 %token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
 %token	TRANSMIT ON VIA NONE
-%token	BEACON OBJECT ITEM POSITION NMEA SENSOR COMMENT STATUS
+%token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
+%token	POSITION NMEA SENSOR COMMENT STATUS
 %token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
 %token	MAXERROR
 %token	ERROR
@@ -259,7 +259,7 @@ typedef struct {
 %token	<v.number>	NUMBER
 %type	<v.string>	string optaddr altitude
 %type	<v.number>	optdelay optisport optmaxhops optpreempt
-%type	<v.number>	time nettime heard speed optspeed
+%type	<v.number>	time nettime heard speed optspeed objectkind
 
 %%
 
@@ -356,20 +356,25 @@ main		: MYCALL STRING {
 			if (block_end() == -1)
 				YYERROR;
 		}
-		| OBJECT STRING {
-			block_begin(BLK_OBJECT, $2);
-			free($2);
+		| OBJECT objectkind STRING {
+			block_begin(BLK_OBJECT, $3);
+			free($3);
+			pb->bc.kind = $2;
 		} '{' optnl blockopts_l '}' {
 			if (block_end() == -1)
 				YYERROR;
 		}
 		| ITEM STRING {
-			block_begin(BLK_ITEM, $2);
 			free($2);
-		} '{' optnl blockopts_l '}' {
-			if (block_end() == -1)
-				YYERROR;
+			yyerror("items are not sent any more: use object");
+			YYERROR;
 		}
+		;
+
+objectkind	: /* empty */		{ $$ = OBJECT_TEMPORARY; }
+		| PERMANENT		{ $$ = OBJECT_PERMANENT; }
+		| TEMPORARY		{ $$ = OBJECT_TEMPORARY; }
+		| MOBILE		{ $$ = OBJECT_MOBILE; }
 		;
 
 ttyopts		: /* empty */
@@ -1146,6 +1151,7 @@ lookup(char *s)
 		{ "listen",		LISTEN },
 		{ "max-dead-reckoning-error", MAXERROR },
 		{ "max-hops",		MAXHOPS },
+		{ "mobile",		MOBILE },
 		{ "mycall",		MYCALL },
 		{ "net-time",		NETTIME },
 		{ "nmea",		NMEA },
@@ -1158,6 +1164,7 @@ lookup(char *s)
 		{ "parity",		PARITY },
 		{ "passcode",		PASSCODE },
 		{ "path",		PATH },
+		{ "permanent",		PERMANENT },
 		{ "port",		PORT },
 		{ "position",		POSITION },
 		{ "preempt",		PREEMPT },
@@ -1174,6 +1181,7 @@ lookup(char *s)
 		{ "status",		STATUS },
 		{ "stop-bits",		STOPBITS },
 		{ "symbol",		SYMBOL },
+		{ "temporary",		TEMPORARY },
 		{ "to",			TO },
 		{ "transmit",		TRANSMIT },
 		{ "turn",		TURN },
@@ -2188,15 +2196,13 @@ block_end(void)
 			return -1;
 		break;
 	case BLK_OBJECT:
-	case BLK_ITEM:
 		if (pb->set & B_SENSOR) {
 			yyerror("only the beacon block takes its "
 			    "position from a GPS receiver");
 			return -1;
 		}
 		if (!(pb->set & B_POSITION) || !(pb->set & B_SYMBOL)) {
-			yyerror("%s needs a %s",
-			    pb->kind == BLK_OBJECT ? "object" : "item",
+			yyerror("object needs a %s",
 			    (pb->set & B_POSITION) ? "symbol" : "position");
 			return -1;
 		}
@@ -2204,16 +2210,12 @@ block_end(void)
 			yyerror("only the beacon block has a status");
 			return -1;
 		}
-		if (block_check(pb->kind == BLK_OBJECT ? BEACON_OBJECT :
-		    BEACON_ITEM) == -1)
+		if (block_check(BEACON_OBJECT) == -1)
 			return -1;
 		break;
 	}
 	TAILQ_FOREACH(o, &pblocks, entry) {
-		/* Objects and items share their names: maps key on them. */
-		if ((o->kind != pb->kind && !((o->kind == BLK_OBJECT ||
-		    o->kind == BLK_ITEM) && (pb->kind == BLK_OBJECT ||
-		    pb->kind == BLK_ITEM))) ||
+		if (o->kind != pb->kind ||
 		    strcmp(o->bc.name, pb->bc.name) != 0)
 			continue;
 		switch (pb->kind) {
@@ -2224,8 +2226,7 @@ block_end(void)
 			yyerror("beacon defined twice");
 			break;
 		default:
-			yyerror("%s already used by an %s", pb->bc.name,
-			    o->kind == BLK_OBJECT ? "object" : "item");
+			yyerror("object %s defined twice", pb->bc.name);
 			break;
 		}
 		return -1;
@@ -2266,7 +2267,7 @@ add_beacon(struct pblock *p, enum beacon_type type, int *n)
 		fatal("add_beacon");
 	*bc = block_conf(p, type);
 	if (++*n > BEACON_MAX) {
-		log_warnx("%s: too many objects and items (at most %d)",
+		log_warnx("%s: too many objects (at most %d)",
 		    file_name, BEACON_MAX);
 		free(bc);
 		return -1;
@@ -2322,19 +2323,15 @@ finish_beacons(void)
 			if (add_beacon(p, BEACON_OBJECT, &n) == -1)
 				return -1;
 			break;
-		case BLK_ITEM:
-			if (add_beacon(p, BEACON_ITEM, &n) == -1)
-				return -1;
-			break;
 		}
 	}
-	/* For objects and items added with aprsctl. */
+	/* For objects added with aprsctl. */
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		pc->reports = (def->bc.ports & (1U << pc->id)) != 0;
 	return 0;
 }
 
-/* Can each port send its beacons, objects and items in its net time? */
+/* Can each port send its beacons and objects in its net time? */
 static int
 finish_net_times(void)
 {

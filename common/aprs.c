@@ -24,9 +24,12 @@
 
 /*
  * Composition of APRS information fields, following the APRS Protocol
- * Reference 1.0.1 chapters 6 (time formats), 8 (positions), 11 (objects and
- * items) and 16 (status reports).
+ * Reference 1.0.1 chapters 6 (time formats), 8 (positions), 11 (objects) and
+ * 16 (status reports).
  */
+
+/* The timestamp that marks a permanent object. */
+#define PERMANENT	"111111z"
 
 static int	 aprs_comment_valid(const char *);
 static void	 aprs_coord(char *, size_t, long, int, char, char);
@@ -34,7 +37,6 @@ static void	 aprs_ambiguate(char *, int, int);
 static long	 aprs_feet(long);
 static ssize_t	 aprs_base(char *, size_t, const struct aprs_position *);
 static ssize_t	 aprs_timestamp(char *, size_t, time_t);
-static int	 aprs_name_valid(const char *, size_t, int);
 
 static int
 aprs_comment_valid(const char *s)
@@ -146,10 +148,15 @@ aprs_timestamp(char *buf, size_t len, time_t t)
 {
 	struct tm tm;
 
+	if (t == APRS_TIME_PERM)
+		return strlcpy(buf, PERMANENT, len) < len ? 7 : -1;
 	if (gmtime_r(&t, &tm) == NULL)
 		return -1;
 	if (strftime(buf, len, "%d%H%Mz", &tm) != 7)
 		return -1;
+	/* One minute a month looks permanent, so be a minute early. */
+	if (strcmp(buf, PERMANENT) == 0)
+		buf[5] = '0';
 	return 7;
 }
 
@@ -171,27 +178,25 @@ aprs_compose_position(char *buf, size_t len, const struct aprs_position *p)
 	return 1 + n;
 }
 
-static int
-aprs_name_valid(const char *name, size_t min, int item)
+int
+aprs_object_name_valid(const char *name)
 {
 	size_t i, n;
 
 	n = strlen(name);
 	/* Spaces at the end of an object's name are only padding. */
-	if (n < min || n > APRS_NAME_MAX || name[n - 1] == ' ')
+	if (n < 1 || n > APRS_NAME_MAX || name[n - 1] == ' ')
 		return 0;
-	for (i = 0; i < n; i++) {
+	for (i = 0; i < n; i++)
 		if (name[i] < ' ' || name[i] > '~')
 			return 0;
-		if (item && (name[i] == '!' || name[i] == '_'))
-			return 0;
-	}
 	return 1;
 }
 
 /*
- * Compose an object report. Objects always carry a timestamp. Clear alive
- * to kill the object. Returns the length, or -1 on error.
+ * Compose an object report. ts is the time that it carries, or
+ * APRS_TIME_PERM for a permanent object. Clear alive to kill the object.
+ * Returns the length, or -1 on error.
  */
 ssize_t
 aprs_compose_object(char *buf, size_t len, const char *name, int alive,
@@ -199,7 +204,7 @@ aprs_compose_object(char *buf, size_t len, const char *name, int alive,
 {
 	ssize_t n, r;
 
-	if (!aprs_position_valid(p) || !aprs_name_valid(name, 1, 0))
+	if (!aprs_position_valid(p) || !aprs_object_name_valid(name))
 		return -1;
 	if (len < 1 + APRS_NAME_MAX + 1 + 1)
 		return -1;
@@ -209,27 +214,6 @@ aprs_compose_object(char *buf, size_t len, const char *name, int alive,
 	if ((r = aprs_timestamp(&buf[n], len - n, ts)) == -1)
 		return -1;
 	n += r;
-	if ((r = aprs_base(&buf[n], len - n, p)) == -1)
-		return -1;
-	return n + r;
-}
-
-/*
- * Compose an item report. Item names are 3 to 9 characters and may not
- * contain '!' or '_'. Returns the length, or -1 on error.
- */
-ssize_t
-aprs_compose_item(char *buf, size_t len, const char *name, int alive,
-    const struct aprs_position *p)
-{
-	ssize_t r;
-	int n;
-
-	if (!aprs_position_valid(p) || !aprs_name_valid(name, 3, 1))
-		return -1;
-	n = snprintf(buf, len, ")%s%c", name, alive ? '!' : '_');
-	if (n < 0 || (size_t)n >= len)
-		return -1;
 	if ((r = aprs_base(&buf[n], len - n, p)) == -1)
 		return -1;
 	return n + r;
@@ -315,18 +299,6 @@ int
 aprs_text_valid(const char *s, size_t max)
 {
 	return strlen(s) <= max && aprs_comment_valid(s);
-}
-
-int
-aprs_object_name_valid(const char *name)
-{
-	return aprs_name_valid(name, 1, 0);
-}
-
-int
-aprs_item_name_valid(const char *name)
-{
-	return aprs_name_valid(name, 3, 1);
 }
 
 /*

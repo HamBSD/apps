@@ -160,6 +160,7 @@ mkbeacon(enum beacon_type type, const char *name, const char *text)
 
 	memset(&bc, 0, sizeof(bc));
 	bc.type = type;
+	bc.kind = OBJECT_PERMANENT;	/* for its fixed time */
 	strlcpy(bc.name, name, sizeof(bc.name));
 	strlcpy(bc.text, text, sizeof(bc.text));
 	bc.lat = 57150000;
@@ -581,16 +582,18 @@ test_queries(void)
 	SENT("");
 	rf(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSS"));
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:>up\n");
-	mkbeacon(BEACON_ITEM, "CAR", "");
-	mkbeacon(BEACON_ITEM, "VAN", "");
+	mkbeacon(BEACON_OBJECT, "CAR", "");
+	mkbeacon(BEACON_OBJECT, "VAN", "");
 	beacon_run();
 	out[0] = '\0';
 	ask(lora, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
 	CHECK(strstr(out, "lora") == NULL);
 	out[0] = '\0';
 	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:)CAR!5709.00N/00206.00W&\n"
-	    "vhf: N0CALL-10>APBSDD,WIDE1-1:)VAN!5709.00N/00206.00W&\n");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:;CAR      *111111z5709.00N/00206.00W&\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:;VAN      *111111z5709.00N/00206.00W&\n");
+	beacon_find(BEACON_OBJECT, "CAR")->conf.kind = OBJECT_TEMPORARY;
+	beacon_find(BEACON_OBJECT, "VAN")->conf.kind = OBJECT_TEMPORARY;
 	beacon_taken("G4AAA", "CAR", 1);
 	beacon_taken("G4AAA", "VAN", 1);
 	/* Others are ignored. */

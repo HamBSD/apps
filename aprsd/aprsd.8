@@ -35,7 +35,7 @@ software modems that serve KISS over TCP, such as Dire Wolf, and can:
 keep track of the stations, objects, items and messages that it hears;
 .It
 send the station's position, which may come from a GPS receiver, and its
-status, objects and items;
+status and objects;
 .It
 digipeat packets, on the port that heard them or on others;
 .It
@@ -54,7 +54,7 @@ What has been heard is kept in memory only, and is lost when
 .Nm
 stops.
 .Xr aprsctl 8
-shows it, and adds and kills objects and items.
+shows it, and adds and kills objects.
 .Pp
 .Nm
 must be started as root.
@@ -117,7 +117,7 @@ The station's position.
 .It ?APRSS
 Its status.
 .It ?APRSO
-Its objects and items that are sent on that port.
+Its objects that are sent on that port.
 .It ?APRST , ?PING?
 A message with the header of the query as it was heard, which shows the
 route that it took.
@@ -125,7 +125,7 @@ route that it took.
 .Pp
 At most one query a minute is answered on each port, and none for which there
 is nothing to send.
-The position, status, objects and items are those of
+The position, status and objects are those of
 .Xr aprsd.conf 5
 and
 .Xr aprsctl 8 .

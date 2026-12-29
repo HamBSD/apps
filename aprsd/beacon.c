@@ -33,19 +33,19 @@
 
 /*
  * The engine's beacons: the station's own position and status, and its
- * objects and items. Each is sent on its ports, and to APRS-IS when there
- * is an aprsis block, once in the net time of each. nettime.c works out
+ * objects. Each is sent on its ports, and to APRS-IS when there is an
+ * aprsis block, once in the net time of each. nettime.c works out
  * when; this keeps the list, and the timer that does the sending. The list
  * starts as aprsd.conf has it, and aprsctl can change it. It is kept in
  * memory only.
  *
- * A change to an object or item is repeated on each port so that it
- * spreads, and one that is killed is forgotten after that: nettime.c has the
+ * A change to an object is repeated on each port so that it spreads, and
+ * one that is killed is forgotten after that: nettime.c has the
  * schedule. APRS-IS is a TCP connection, not a radio channel where packets
  * are often lost, so a change is uploaded once.
  *
  * When another station sends an object or item with the name of one of
- * ours, alive or killed, ours is forgotten.
+ * ours, alive or killed, ours is forgotten, unless it is permanent.
  *
  * While a port or APRS-IS is down, what is due there waits until it is
  * back, so a change or a kill is not missed. So does our position while it
@@ -106,8 +106,6 @@ beacon_what(const struct beacon_conf *bc)
 		return "status";
 	case BEACON_OBJECT:
 		return "object";
-	case BEACON_ITEM:
-		return "item";
 	}
 	return "beacon";
 }
@@ -156,13 +154,10 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 			    "printable characters, and do not end in a space");
 			return -1;
 		}
-		break;
-	case BEACON_ITEM:
-		if (memchr(bc->name, '\0', sizeof(bc->name)) == NULL ||
-		    !aprs_item_name_valid(bc->name)) {
-			snprintf(err, errlen, "item names are 3 to 9 "
-			    "printable characters, without ! or _, and do not "
-			    "end in a space");
+		if (bc->kind != OBJECT_TEMPORARY &&
+		    bc->kind != OBJECT_PERMANENT &&
+		    bc->kind != OBJECT_MOBILE) {
+			snprintf(err, errlen, "unknown kind of object");
 			return -1;
 		}
 		break;
@@ -522,10 +517,8 @@ beacon_make_room(void)
 }
 
 /*
- * Add a beacon, or replace the one of the same type and name. Objects and
- * items share names, as maps key on the name, so either replaces the
- * other. A runtime change is sent at once. Returns 0, or -1 with the reason
- * in err.
+ * Add a beacon, or replace the one of the same type and name. A runtime
+ * change is sent at once. Returns 0, or -1 with the reason in err.
  */
 int
 beacon_add(const struct beacon_conf *bc, int runtime, char *err,
@@ -536,10 +529,6 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	if (beacon_conf_check(bc, err, errlen) == -1)
 		return -1;
 	b = beacon_find(bc->type, bc->name);
-	if (b == NULL && bc->type == BEACON_OBJECT)
-		b = beacon_find(BEACON_ITEM, bc->name);
-	else if (b == NULL && bc->type == BEACON_ITEM)
-		b = beacon_find(BEACON_OBJECT, bc->name);
 	if (started && !beacon_fits(bc, b, err, errlen))
 		return -1;
 	if (b == NULL) {
@@ -556,6 +545,8 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 		nbeacons++;
 	}
 	b->conf = *bc;
+	if (b->conf.set == 0)
+		b->conf.set = time(NULL);
 	b->killed = 0;
 	if (runtime)
 		log_info("%s %s set", beacon_what(bc), bc->name);
@@ -665,26 +656,20 @@ beacon_forget(struct beacon *b)
 }
 
 /*
- * Kill an object or item: send it killed a few times, then forget it.
- * The caller may not know which of the two it is, so the other type is
- * tried when there is no live one of the type given. Returns 0, or -1 if
- * there is no such object or item alive.
+ * Kill an object: send it killed a few times, then forget it. Returns 0, or
+ * -1 if there is no such object alive.
  */
 int
-beacon_kill(enum beacon_type type, const char *name)
+beacon_kill(const char *name)
 {
 	struct beacon *b;
-	enum beacon_type other;
 	int i, left = 0;
 
-	if (type != BEACON_OBJECT && type != BEACON_ITEM)
-		return -1;
-	other = (type == BEACON_OBJECT) ? BEACON_ITEM : BEACON_OBJECT;
-	if (((b = beacon_find(type, name)) == NULL || b->killed) &&
-	    ((b = beacon_find(other, name)) == NULL || b->killed))
+	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL || b->killed)
 		return -1;
 	log_info("%s %s killed", beacon_what(&b->conf), name);
 	b->killed = 1;
+	b->killed_time = time(NULL);
 	beacon_changed(b);
 	for (i = 0; i < BEACON_NSLOTS; i++) {
 		b->slots[i].killed = 1;
@@ -702,16 +687,16 @@ beacon_kill(enum beacon_type type, const char *name)
  * of one of ours, and src is not a callsign of this station, src has taken
  * the name over and ours is not sent any more, as APRS101 says. Nor is it
  * sent killed, even if it was being killed already: that would take src's
- * off the map.
+ * off the map. A permanent object is not taken over: others keep one from
+ * each station.
  */
 void
 beacon_taken(const char *src, const char *name, int alive)
 {
 	struct beacon *b;
 
-	if (((b = beacon_find(BEACON_OBJECT, name)) == NULL &&
-	    (b = beacon_find(BEACON_ITEM, name)) == NULL) ||
-	    engine_own_call(src))
+	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL ||
+	    b->conf.kind == OBJECT_PERMANENT || engine_own_call(src))
 		return;
 	log_info("%s %s %s by %s, not sent any more", beacon_what(&b->conf),
 	    name, alive ? "taken over" : "killed", src);
@@ -770,6 +755,7 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 {
 	struct aprs_position p;
 	const struct beacon_conf *bc = &b->conf;
+	time_t when;
 
 	if (!beacon_where(b, &p))
 		return -1;
@@ -783,11 +769,17 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 	case BEACON_STATUS:
 		return aprs_compose_status(buf, len, bc->text);
 	case BEACON_OBJECT:
+		/* Others take the time to be when it was there. */
+		if (bc->kind == OBJECT_PERMANENT)
+			when = APRS_TIME_PERM;
+		else if (b->killed)
+			when = b->killed_time;
+		else if (bc->kind == OBJECT_MOBILE)
+			when = bc->set;
+		else
+			when = time(NULL);
 		return aprs_compose_object(buf, len, bc->name, !b->killed,
-		    time(NULL), &p);
-	case BEACON_ITEM:
-		return aprs_compose_item(buf, len, bc->name, !b->killed,
-		    &p);
+		    when, &p);
 	}
 	return -1;
 }
@@ -795,7 +787,7 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 /*
  * The callsign a beacon is sent from on a port: the port's own for the
  * station's position and status, as each port may be a station on the map,
- * but mycall for objects and items, which must have one owner.
+ * but mycall for objects, which must have one owner.
  */
 static const struct ax25_addr *
 beacon_src(const struct beacon *b, const struct engine_port *ep)
@@ -806,7 +798,7 @@ beacon_src(const struct beacon *b, const struct engine_port *ep)
 }
 
 /*
- * Upload a beacon to APRS-IS: objects and items once, and the position and
+ * Upload a beacon to APRS-IS: objects once, and the position and
  * status once from each callsign in use. Returns 0 if any was uploaded, or
  * -1.
  */
@@ -858,7 +850,7 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	}
 }
 
-/* Is a beacon an object or item, not killed, that a port sends? */
+/* Is a beacon an object, not killed, that a port sends? */
 static int
 beacon_is_object(const struct beacon *b, const struct engine_port *ep)
 {
@@ -866,7 +858,7 @@ beacon_is_object(const struct beacon *b, const struct engine_port *ep)
 	    b->slots[ep->conf.id].active;
 }
 
-/* How many objects and items does a port send? */
+/* How many objects does a port send? */
 int
 beacon_objects(const struct engine_port *ep)
 {
@@ -880,7 +872,7 @@ beacon_objects(const struct engine_port *ep)
 }
 
 /*
- * Send the objects and items of a port as a reply to a query. They go out
+ * Send the objects of a port as a reply to a query. They go out
  * as if they were all due, so that they do not flood the channel.
  */
 void

@@ -317,6 +317,7 @@ page_ports(void)
 static void
 page_beacons(void)
 {
+	static const char *kinds[] = { "temporary", "permanent", "mobile" };
 	const struct ctl_beacon *cb;
 	char buf[32];
 	size_t i;
@@ -330,7 +331,13 @@ page_beacons(void)
 	for (i = 0; i < nbeacons; i++) {
 		cb = &beacons[i];
 		printf("<tr>");
-		cell(beacon_name(cb->type));
+		if (cb->type == BEACON_OBJECT && cb->kind >= 0 &&
+		    cb->kind < 3) {
+			snprintf(buf, sizeof(buf), "%s object",
+			    kinds[cb->kind]);
+			cell(buf);
+		} else
+			cell(beacon_name(cb->type));
 		cell(cb->name[0] != '\0' ? cb->name : "-");
 		cell(cb->has_pos ? fmt_position(cb->lat, cb->lon) : "-");
 		snprintf(buf, sizeof(buf), "%.0f m", cb->alt / 1000.0);
@@ -730,8 +737,6 @@ beacon_name(int type)
 		return "status";
 	case BEACON_OBJECT:
 		return "object";
-	case BEACON_ITEM:
-		return "item";
 	}
 	return "unknown";
 }

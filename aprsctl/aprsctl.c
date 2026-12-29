@@ -41,15 +41,21 @@
 
 /*
  * aprsctl: show what a running aprsd(8) has heard and sends, send messages,
- * change the position, objects and items it sends, and reset its ports, over
- * its control socket.
+ * change the position and objects it sends, and reset its ports, over its
+ * control socket.
  */
 
 static uint32_t			 request;	/* enum ctl_imsg_type */
-static struct ctl_beacon_req	 breq;
+static struct ctl_object_req	 oreq;
 static struct ctl_position	 posreq;
 static struct ctl_reply		 reply;
-static int			 list_type = -1;	/* or -1 for all */
+static int			 objects_only;	/* of the beacons */
+
+/* The names of enum object_kind. */
+static const char *const	 object_kinds[] = {
+	"temporary", "permanent", "mobile"
+};
+#define NKINDS	((int)(sizeof(object_kinds) / sizeof(object_kinds[0])))
 
 /* For msg chat. */
 static struct termios		 tty_line;	/* as it was: a line at a time */
@@ -74,7 +80,8 @@ static void		 add_flag(char *, size_t, int, const char *);
 static void		 show_port(const struct ctl_port *);
 static void		 show_frame(struct imsg *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
-static void		 parse_beacon(int, char *[]);
+static int		 parse_kind(const char *);
+static void		 parse_object(int, char *[]);
 static void		 parse_callsign(const char *, char *, size_t);
 static int		 parse_to(int, char *[]);
 static void		 parse_reply(int, char *[]);
@@ -103,9 +110,9 @@ usage(void)
 	    "\tmonitor [port]\n"
 	    "\tbeacon list\n"
 	    "\tposition set lat lon [altitude metres]\n"
-	    "\tobject | item list\n"
-	    "\tobject | item add name lat lon symbol [comment ...]\n"
-	    "\tobject | item kill name\n", __progname);
+	    "\tobject list\n"
+	    "\tobject add [kind] name lat lon symbol [comment ...]\n"
+	    "\tobject kill name\n", __progname);
 	exit(1);
 }
 
@@ -154,9 +161,9 @@ main(int argc, char *argv[])
 
 	if (imsgbuf_init(&ibuf, fd) == -1)
 		err(1, "imsgbuf_init");
-	if (request == IMSG_CTL_BEACON_SET || request == IMSG_CTL_BEACON_KILL)
-		n = imsg_compose(&ibuf, request, 0, 0, -1, &breq,
-		    sizeof(breq));
+	if (request == IMSG_CTL_OBJECT_ADD || request == IMSG_CTL_OBJECT_KILL)
+		n = imsg_compose(&ibuf, request, 0, 0, -1, &oreq,
+		    sizeof(oreq));
 	else if (request == IMSG_CTL_POSITION_SET)
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &posreq,
 		    sizeof(posreq));
@@ -253,9 +260,8 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 	    strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_BEACON_LIST;
 		return;
-	} else if (strcmp(argv[0], "object") == 0 ||
-	    strcmp(argv[0], "item") == 0) {
-		parse_beacon(argc, argv);
+	} else if (strcmp(argv[0], "object") == 0) {
+		parse_object(argc, argv);
 		return;
 	} else if (strcmp(argv[0], "position") == 0) {
 		parse_position(argc, argv);
@@ -273,44 +279,57 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 		errx(1, "invalid port: %s", argv[i]);
 }
 
-/* Parse the arguments of the object and item commands into breq. */
-static void
-parse_beacon(int argc, char *argv[])
+/* Which kind of object does a word name? Returns -1 if it is not a kind. */
+static int
+parse_kind(const char *arg)
 {
-	const char *what = argv[0];
-	int valid;
+	int i;
 
-	memset(&breq, 0, sizeof(breq));
-	breq.type = (strcmp(what, "object") == 0) ? BEACON_OBJECT :
-	    BEACON_ITEM;
+	for (i = 0; i < NKINDS; i++)
+		if (strcmp(arg, object_kinds[i]) == 0)
+			return i;
+	return -1;
+}
+
+/* Parse the arguments of the object commands into oreq. */
+static void
+parse_object(int argc, char *argv[])
+{
+	int i = 2;
+
+	memset(&oreq, 0, sizeof(oreq));
+	oreq.kind = CTL_KIND_ANY;
 	if (argc == 2 && strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_BEACON_LIST;
-		list_type = breq.type;
+		objects_only = 1;
 		return;
 	}
-	if (argc == 3 && strcmp(argv[1], "kill") == 0)
-		request = IMSG_CTL_BEACON_KILL;
-	else if (argc >= 6 && strcmp(argv[1], "add") == 0)
-		request = IMSG_CTL_BEACON_SET;
-	else
+	if (argc < 3)
+		usage();
+	if (strcmp(argv[1], "kill") == 0)
+		request = IMSG_CTL_OBJECT_KILL;
+	else if (strcmp(argv[1], "add") == 0) {
+		request = IMSG_CTL_OBJECT_ADD;
+		if ((oreq.kind = parse_kind(argv[i])) != CTL_KIND_ANY)
+			i++;
+	} else
+		usage();
+	argc -= i;
+	argv += i;
+	if (request == IMSG_CTL_OBJECT_ADD ? argc < 4 : argc != 1)
 		usage();
 
-	/* kill looks for both types, and an item name is an object name. */
-	if (breq.type == BEACON_ITEM && request == IMSG_CTL_BEACON_SET)
-		valid = aprs_item_name_valid(argv[2]);
-	else
-		valid = aprs_object_name_valid(argv[2]);
-	if (!valid)
-		errx(1, "invalid %s name: %s", what, argv[2]);
-	strlcpy(breq.name, argv[2], sizeof(breq.name));
-	if (request == IMSG_CTL_BEACON_KILL)
+	if (!aprs_object_name_valid(argv[0]))
+		errx(1, "invalid object name: %s", argv[0]);
+	strlcpy(oreq.name, argv[0], sizeof(oreq.name));
+	if (request == IMSG_CTL_OBJECT_KILL)
 		return;
 
-	parse_latlon(argv[3], argv[4], &breq.lat, &breq.lon);
-	if (aprs_parse_symbol(argv[5], &breq.symtable, &breq.symcode) == -1)
-		errx(1, "invalid symbol: %s", argv[5]);
-	if (join_args(breq.text, sizeof(breq.text), argc - 6, argv + 6) ==
-	    -1 || !aprs_text_valid(breq.text, APRS_COMMENT_MAX))
+	parse_latlon(argv[1], argv[2], &oreq.lat, &oreq.lon);
+	if (aprs_parse_symbol(argv[3], &oreq.symtable, &oreq.symcode) == -1)
+		errx(1, "invalid symbol: %s", argv[3]);
+	if (join_args(oreq.text, sizeof(oreq.text), argc - 4, argv + 4) ==
+	    -1 || !aprs_text_valid(oreq.text, APRS_COMMENT_MAX))
 		errx(1, "comment must be at most %d printable characters, "
 		    "without | or ~", APRS_COMMENT_MAX);
 }
@@ -492,10 +511,10 @@ show(struct imsg *imsg, time_t now, int *header)
 		cb.text[sizeof(cb.text) - 1] = '\0';
 		cb.sensor[sizeof(cb.sensor) - 1] = '\0';
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
-		if (list_type != -1 && cb.type != list_type)
+		if (objects_only && cb.type != BEACON_OBJECT)
 			return 0;
 		if (!(*header)++)
-			printf("%-8s %-9s %-21s %-2s %9s %9s  %s\n",
+			printf("%-9s %-9s %-21s %-2s %9s %9s  %s\n",
 			    "TYPE", "NAME", "POSITION", "SY", "LAST", "NEXT",
 			    "PORTS");
 		show_beacon(&cb, now);
@@ -893,8 +912,7 @@ fmt_age(time_t t, time_t now)
 static void
 show_beacon(const struct ctl_beacon *cb, time_t now)
 {
-	static const char *types[] = { "position", "status", "object",
-	    "item" };
+	const char *type;
 	char alt[32], next[32], note[80], pos[48];
 	char text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
 
@@ -911,8 +929,14 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	else
 		strlcpy(next, fmt_age(now, cb->next > now ? cb->next : now),
 		    sizeof(next));
-	printf("%-8s %-9s %-21s %c%c %9s %9s  %s\n",
-	    (cb->type >= 0 && cb->type < 4) ? types[cb->type] : "?",
+	if (cb->type == BEACON_POSITION)
+		type = "position";
+	else if (cb->type == BEACON_STATUS)
+		type = "status";
+	else
+		type = (cb->kind >= 0 && cb->kind < NKINDS) ?
+		    object_kinds[cb->kind] : "?";
+	printf("%-9s %-9s %-21s %c%c %9s %9s  %s\n", type,
 	    cb->name[0] != '\0' ? cb->name : "-", pos,
 	    cb->type == BEACON_STATUS ? ' ' : cb->symtable,
 	    cb->type == BEACON_STATUS ? '-' : cb->symcode,
@@ -932,7 +956,7 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		snprintf(note, sizeof(note), "(%s)", alt);
 	if (cb->text[0] != '\0' || note[0] != '\0') {
 		util_vis(text, cb->text, strlen(cb->text));
-		printf("%-8s %s%s%s\n", "", note,
+		printf("%-9s %s%s%s\n", "", note,
 		    note[0] != '\0' && text[0] != '\0' ? " " : "", text);
 	}
 }

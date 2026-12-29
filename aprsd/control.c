@@ -95,7 +95,7 @@ static void	 control_port_list(struct ctl_conn *);
 static int	 control_port_reset(struct ctl_conn *,
 		    const struct ctl_filter *);
 static void	 control_beacon_list(struct ctl_conn *);
-static int	 control_beacon_change(struct ctl_conn *, struct imsg *);
+static int	 control_object_change(struct ctl_conn *, struct imsg *);
 static int	 control_msg_reply(struct ctl_conn *, struct imsg *);
 static int	 control_position_set(struct ctl_conn *, struct imsg *);
 static void	 control_error(struct ctl_conn *, const char *);
@@ -320,9 +320,9 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_BEACON_LIST:
 		control_beacon_list(c);
 		break;
-	case IMSG_CTL_BEACON_SET:
-	case IMSG_CTL_BEACON_KILL:
-		if (control_beacon_change(c, imsg) == -1)
+	case IMSG_CTL_OBJECT_ADD:
+	case IMSG_CTL_OBJECT_KILL:
+		if (control_object_change(c, imsg) == -1)
 			return;		/* error already sent */
 		break;
 	case IMSG_CTL_POSITION_SET:
@@ -641,6 +641,7 @@ control_beacon_list(struct ctl_conn *c)
 		memset(&cb, 0, sizeof(cb));
 		cb.type = b->conf.type;
 		strlcpy(cb.name, b->conf.name, sizeof(cb.name));
+		cb.kind = b->conf.kind;
 		if (b->conf.type != BEACON_STATUS && beacon_where(b, &p)) {
 			cb.has_pos = 1;
 			cb.lat = p.lat;
@@ -672,38 +673,43 @@ control_beacon_list(struct ctl_conn *c)
 	}
 }
 
-/* Set or kill an object or item. Returns -1 once an error is sent. */
+/* Add, replace or kill an object. Returns -1 once an error is sent. */
 static int
-control_beacon_change(struct ctl_conn *c, struct imsg *imsg)
+control_object_change(struct ctl_conn *c, struct imsg *imsg)
 {
-	struct ctl_beacon_req req;
+	struct ctl_object_req req;
 	struct engine_port *ep;
+	struct beacon *b;
 	struct beacon_conf bc;
 	char err[128];
 
 	if (c->uid != 0) {
-		control_error(c, "only root may change beacons");
+		control_error(c, "only root may change objects");
 		return -1;
 	}
-	if (imsg_get_data(imsg, &req, sizeof(req)) == -1 ||
-	    (req.type != BEACON_OBJECT && req.type != BEACON_ITEM)) {
+	if (imsg_get_data(imsg, &req, sizeof(req)) == -1) {
 		control_error(c, "bad request");
 		return -1;
 	}
 	req.name[sizeof(req.name) - 1] = '\0';
 	req.text[sizeof(req.text) - 1] = '\0';
 
-	if (imsg_get_type(imsg) == IMSG_CTL_BEACON_KILL) {
-		if (beacon_kill(req.type, req.name) == -1) {
-			control_error(c, "no such object or item");
+	if (imsg_get_type(imsg) == IMSG_CTL_OBJECT_KILL) {
+		if (beacon_kill(req.name) == -1) {
+			control_error(c, "no such object");
 			return -1;
 		}
 		return 0;
 	}
 
 	memset(&bc, 0, sizeof(bc));
-	bc.type = req.type;
+	bc.type = BEACON_OBJECT;
 	strlcpy(bc.name, req.name, sizeof(bc.name));
+	if (req.kind != CTL_KIND_ANY)
+		bc.kind = req.kind;
+	else if ((b = beacon_find(BEACON_OBJECT, req.name)) != NULL &&
+	    !b->killed)
+		bc.kind = b->conf.kind;
 	bc.lat = req.lat;
 	bc.lon = req.lon;
 	bc.symtable = req.symtable;

@@ -49,7 +49,11 @@ struct port_conf;
 struct beacon_conf {
 	TAILQ_ENTRY(beacon_conf) entry;		/* used by the parser only */
 	enum beacon_type	 type;
-	char			 name[APRS_NAME_MAX + 1]; /* objects, items */
+	char			 name[APRS_NAME_MAX + 1]; /* of an object */
+	enum object_kind	 kind;		/* of an object */
+	time_t			 set;		/* when a mobile object was
+						   there, by the clock, or 0
+						   for when it is added */
 	long			 lat;		/* microdegrees */
 	long			 lon;		/* microdegrees */
 	int			 has_alt;
@@ -94,10 +98,11 @@ struct beacon {
 	struct beacon_sent	 sent[BEACON_NSLOTS];
 
 	/*
-	 * Set when an object or item is killed. It is sent as killed a few
-	 * times, and then this structure is freed.
+	 * Set when an object is killed, with the time by the clock. It is
+	 * sent as killed a few times, and then this structure is freed.
 	 */
 	int			 killed;
+	time_t			 killed_time;
 
 	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
 	time_t			 last;
@@ -128,7 +133,7 @@ int			 beacon_add(const struct beacon_conf *, int, char *,
 			    size_t);
 int			 beacon_set_position(long, long, int, long, char *,
 			    size_t);
-int			 beacon_kill(enum beacon_type, const char *);
+int			 beacon_kill(const char *);
 void			 beacon_taken(const char *, const char *, int);
 struct beacon		*beacon_first(void);
 struct beacon		*beacon_next(struct beacon *);

@@ -141,7 +141,7 @@ If the connection cannot be made or is lost, the port is down and
 .Xr aprsd 8
 tries again after 5 seconds, waiting longer after each failed attempt,
 up to a minute.
-Beacons, objects and items wait until the port is up, but anything else
+Beacons and objects wait until the port is up, but anything else
 that would have been sent on it is dropped.
 .Pp
 Settings such as TXDELAY must be made in the TNC or modem.
@@ -263,7 +263,7 @@ The callsign of this port, by default
 .Ic mycall .
 The station's position and status are sent from it, and it is the callsign
 that a digipeated packet carries.
-Everything else, including objects, items, messages and the APRS-IS login,
+Everything else, including objects, messages and the APRS-IS login,
 uses
 .Ic mycall .
 .It Ic receive-only
@@ -296,10 +296,10 @@ The default is 15 seconds.
 .It Ic queue Ar number
 How many packets may wait to be sent, from 0 to 64.
 When the queue is full, new packets are dropped and that is logged.
-The station's own beacons, objects and items do not use the queue.
+The station's own beacons and objects do not use the queue.
 The default is 8.
 .It Ic net-time Ar time
-How often to send each beacon, object and item on this port, from 5 minutes
+How often to send each beacon and object on this port, from 5 minutes
 to 24 hours.
 This is also the longest that a station that has just started to listen
 should wait to hear them all.
@@ -317,7 +317,7 @@ The default depends on the
 path: 10 minutes for one hop or none, 20 minutes for two and 30 minutes for
 more.
 .It Ic transmit via Ar path | Ic none
-The digipeater path of the beacons, objects, items and replies to queries
+The digipeater path of the beacons, objects and replies to queries
 sent on this port, such as
 .Qq WIDE2-1
 or
@@ -624,7 +624,7 @@ or with
 .Ic gate from aprsis
 in a port.
 .It Ic net-time Ar time
-How often to upload each of the station's beacons, objects and items, from 5
+How often to upload each of the station's beacons and objects, from 5
 minutes to 24 hours.
 The default is 10 minutes.
 .It Xo
@@ -656,8 +656,8 @@ filter {
 	# Keep VHF objects, and anything far away, off a slow channel.
 	block from vhf0 to lora0 type object
 	block to lora0 distance over 50km
-	# Do not send our own objects and items on HF.
-	block from engine to hf0 type { object, item }
+	# Do not send our own objects on HF.
+	block from engine to hf0 type object
 	# Do not upload anything from this callsign.
 	block source "N0CALL-7" to aprsis
 }
@@ -732,7 +732,7 @@ There may be 64 rules.
 A blocked packet is logged, with the line number of a rule that blocks it.
 .Ss Beacons
 .Xr aprsd 8
-can send the station's position and status, and objects and items, on
+can send the station's position and status, and its objects, on
 its ports, and to APRS-IS when there is an
 .Ic aprsis
 block.
@@ -749,7 +749,7 @@ They are uploaded to APRS-IS from
 and from each other callsign that a port has, so that each shows on maps.
 .Bl -tag -width Ds
 .It Ic transmit on Ar port | Brq Ar port ... | Ic none
-The ports that beacons, objects and items are sent on, unless their block
+The ports that beacons and objects are sent on, unless their block
 says otherwise.
 Those added with
 .Xr aprsctl 8
@@ -828,7 +828,11 @@ A status report of up to 62 such characters.
 .It Ic transmit on Ar port | Brq Ar port ... | Ic none
 As above, for this block only.
 .El
-.It Ic object Ar name Brq ...
+.It Xo
+.Ic object
+.Op Ic permanent | temporary | mobile
+.Ar name Brq ...
+.Xc
 An object, named with 1 to 9 printable characters, the last of which is not a
 space.
 It needs a
@@ -837,16 +841,30 @@ and takes a
 .Ic comment
 and
 .Ic transmit on .
-.It Ic item Ar name Brq ...
-An item, named with 3 to 9 printable characters other than
-.Sq \&!
-and
-.Sq _ ,
-and otherwise like an object.
-An object and an item may not have the same name.
+.Pp
+The kind says what the object stands for:
+.Bl -tag -width Ds
+.It Ic permanent
+Something fixed that is always there, such as a repeater.
+Other stations that know this kind keep it for longer, and do not take the
+name over.
+.It Ic temporary
+Something fixed that will go again, such as a checkpoint at an event.
+It is sent with the current time.
+This is the default.
+.It Ic mobile
+Something that moves, such as the lead car of a rally.
+It is sent with the time that its position was last set, so that others can
+tell how old that is.
+For a position in
+.Nm ,
+that is when
+.Xr aprsd 8
+started.
+.El
 .El
 .Pp
-Objects and items can also be added, replaced and killed with
+Objects can also be added, replaced and killed with
 .Xr aprsctl 8 .
 Such a change is sent at once and repeated at growing intervals, starting at
 a 32nd of the port's
@@ -857,14 +875,19 @@ whichever is longer, until they reach the
 .Ic net-time .
 It is uploaded to APRS-IS once.
 .Pp
-If another station sends or kills an object or item with the same name as one
-of this station's, on RF or on APRS-IS, it has taken the name over.
+If another station sends or kills an object or item with the same name as a
+temporary or mobile object of this station, on RF or on APRS-IS, it has taken
+the name over.
 This station then stops sending its own, and logs that.
 To take the name back, add it again with
 .Xr aprsctl 8 .
 One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.
+.Pp
+A permanent object is sent whatever others do.
+Its name should say whose it is, as many programs show only the one that they
+heard last.
 .Ss Position from a GPS receiver
 With
 .Ic position nmea ,
@@ -940,7 +963,7 @@ reckoning and would otherwise lead to errors when sharply reducing speed or
 stopping.
 Each port still waits for its
 .Ic gap .
-The status, objects and items are not sent more often.
+The status and objects are not sent more often.
 .Pp
 The default is
 .Ic fast 100km/h every 3m turn 30 ,
@@ -1055,22 +1078,22 @@ port vhf1 {
 }
 .Ed
 .Pp
-Two objects, the second sent to APRS-IS only, and an item:
+A permanent object, one that is sent to APRS-IS only, and a temporary one:
 .Bd -literal -offset indent
-object "PARK" {
+object permanent "PARK" {
 	position 57.1303N 2.1039W symbol "\e;"
 	comment "Duthie Park"
 }
 
-object "EGPD" {
+object permanent "EGPD" {
 	position 57.2025N 2.1981W symbol "AD"
 	comment "Aberdeen Airport"
 	transmit on none
 }
 
-item "MARISCHAL" {
-	position 57.1495N 2.0964W symbol "Gz"
-	comment "Marischal College"
+object "NET" {
+	position 57.1495N 2.0964W symbol "En"
+	comment "Net tonight 2000 145.500"
 }
 .Ed
 .Sh SEE ALSO

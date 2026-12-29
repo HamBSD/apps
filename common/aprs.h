@@ -27,6 +27,7 @@
 
 #define APRS_WIDE_MAX		7	/* the largest n of WIDEn-N */
 #define APRS_NAME_MAX		9	/* object and item names */
+#define APRS_TIME_PERM		((time_t)-1)	/* of a permanent object */
 #define APRS_COMMENT_MAX	43	/* position, object and item comments */
 #define APRS_STATUS_MAX		62	/* status text, without a timestamp */
 
@@ -129,8 +130,6 @@ int	 aprs_position_valid(const struct aprs_position *);
 ssize_t	 aprs_compose_position(char *, size_t, const struct aprs_position *);
 ssize_t	 aprs_compose_object(char *, size_t, const char *, int, time_t,
 	    const struct aprs_position *);
-ssize_t	 aprs_compose_item(char *, size_t, const char *, int,
-	    const struct aprs_position *);
 ssize_t	 aprs_compose_status(char *, size_t, const char *);
 ssize_t	 aprs_compose_ack(char *, size_t, const char *,
 	    const struct aprs_message *);
@@ -140,7 +139,6 @@ int	 aprs_text_valid(const char *, size_t);
 int	 aprs_addressee_valid(const char *);
 int	 aprs_msg_text_valid(const char *);
 int	 aprs_object_name_valid(const char *);
-int	 aprs_item_name_valid(const char *);
 int	 aprs_parse_coord(const char *, int, long *);
 int	 aprs_parse_symbol(const char *, char *, char *);
 

@@ -50,8 +50,8 @@ enum ctl_imsg_type {
 	IMSG_CTL_END,			/* aprsd -> aprsctl: reply complete */
 	IMSG_CTL_ERROR,			/* aprsd -> aprsctl: NUL-ended text */
 	IMSG_CTL_BEACON_LIST,		/* aprsctl -> aprsd */
-	IMSG_CTL_BEACON_SET,		/* aprsctl -> aprsd: ctl_beacon_req */
-	IMSG_CTL_BEACON_KILL,		/* aprsctl -> aprsd: ctl_beacon_req */
+	IMSG_CTL_OBJECT_ADD,		/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_KILL,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_POSITION_SET,		/* aprsctl -> aprsd: ctl_position */
@@ -59,18 +59,22 @@ enum ctl_imsg_type {
 	IMSG_CTL_MSG_CHAT		/* aprsctl -> aprsd: ctl_filter */
 };
 
+/* As the object was, or temporary if it is new. */
+#define CTL_KIND_ANY		(-1)
+
 #define CTL_CHAT_LAST		3	/* messages shown from before a chat */
 
 /* The names of every port, with commas. */
 #define CTL_PORTS_MAX		(APRSD_MAX_PORTS * (APRSD_PORT_NAME_MAX + 1))
 
 /*
- * Set or kill an object or item. It is sent on the ports of the top-level
+ * Add, replace or kill an object. It is sent on the ports of the top-level
  * transmit line in aprsd.conf.
  */
-struct ctl_beacon_req {
-	int		 type;			/* enum beacon_type */
+struct ctl_object_req {
 	char		 name[APRS_NAME_MAX + 1];
+	int		 kind;			/* enum object_kind, or
+						   CTL_KIND_ANY */
 	long		 lat;			/* microdegrees */
 	long		 lon;
 	char		 symtable;
@@ -89,6 +93,7 @@ struct ctl_position {
 struct ctl_beacon {
 	int		 type;			/* enum beacon_type */
 	char		 name[APRS_NAME_MAX + 1];
+	int		 kind;			/* enum object_kind */
 	int		 has_pos;
 	long		 lat;
 	long		 lon;

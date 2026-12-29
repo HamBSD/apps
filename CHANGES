@@ -1,3 +1,10 @@
+* hambsd-apps 0.3; unreleased
+- aprsd, aprsctl: objects are permanent, temporary or mobile, which decides the
+  time that they are sent with; a permanent one is not taken over by other
+  stations
+- aprsd, aprsctl: do not send items any more: change "item" in aprsd.conf to
+  "object"; items from others are still shown and passed on
+
 * hambsd-apps 0.2; 2026-12-28
 - aprsd: set the station's position and altitude from a GPS receiver, with
   "position nmea" for a serial device or "position sensor" for hw.sensors

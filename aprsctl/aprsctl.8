@@ -33,7 +33,7 @@ over its control socket.
 Root and members of the
 .Dq _aprsd
 group may use it, but only root may send messages, set the position, add and
-kill objects and items, and reset ports.
+kill objects, and reset ports.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -149,7 +149,7 @@ List the ports, and
 if there is an
 .Ic aprsis
 block, with their callsign, type, address, flags, the number of packets heard,
-sent and lost, net time, and the path of the beacons, objects and items sent
+sent and lost, net time, and the path of the beacons and objects sent
 there.
 Lost packets are those that a port heard but could not read, and those that
 should have been uploaded to APRS-IS but were not, as it was down or too slow.
@@ -192,14 +192,14 @@ After the time and the port,
 marks a packet that was heard, and
 .Dq tx
 one that was sent.
-Sent packets are beacons, objects and items, replies to queries, messages,
+Sent packets are beacons and objects, replies to queries, messages,
 acknowledgements of messages, and what is digipeated or gated from APRS-IS.
 A packet that has to wait is shown when it is sent, and one that is dropped is
 not shown.
 Anything but printable ASCII is shown as an octal escape.
 Traffic to and from APRS-IS cannot be monitored.
 .It Cm beacon list
-List the station's position and status, and its objects and items: where
+List the station's position and status, and its objects by their kind: where
 each is, when it was last sent, how long until it is next sent, and its
 ports, with its comment or status text below.
 The next time is not shown while there is nowhere up to send it, or while the
@@ -232,11 +232,19 @@ block of
 .Xr aprsd.conf 5 ,
 which also gives the symbol and comment.
 .It Cm object list
-.It Cm item list
-List only the objects, or only the items.
-.It Cm object add Ar name lat lon symbol Op Ar comment ...
-.It Cm item add Ar name lat lon symbol Op Ar comment ...
-Add an object or item, or replace the object or item with that name.
+List only the objects.
+.It Cm object add Oo Ar kind Oc Ar name lat lon symbol Op Ar comment ...
+Add an object, or replace the object with that name.
+.Ar kind
+is
+.Cm permanent ,
+.Cm temporary
+or
+.Cm mobile ,
+as described in
+.Xr aprsd.conf 5 .
+Without it, a new object is temporary, and one that is replaced stays the kind
+that it was.
 Upper and lower case are different in
 .Ar name .
 .Ar lat
@@ -260,15 +268,14 @@ uses the same name.
 It is refused if one of the ports has no room for it in its
 .Ic net-time .
 .It Cm object kill Ar name
-.It Cm item kill Ar name
-Kill the object or item with that name, so that it is taken off maps.
+Kill the object with that name, so that it is taken off maps.
 It is sent marked as killed at once, again more often for a while, and a last
 time after the port's
 .Ic net-time ,
 and then forgotten.
 .El
 .Pp
-The position, and objects and items added or killed with
+The position, and objects added or killed with
 .Nm ,
 are not saved: when
 .Xr aprsd 8

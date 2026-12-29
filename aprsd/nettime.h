@@ -57,7 +57,7 @@ struct net_slot {
 	int		 steady;
 
 	/*
-	 * Set when the report is an object or item that has been killed.
+	 * Set when the report is an object that has been killed.
 	 * The slot stops being active after the kill has been repeated.
 	 */
 	int		 killed;

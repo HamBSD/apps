@@ -47,13 +47,22 @@ enum msg_event {
 	MSG_FAILED			/* ours will not be repeated */
 };
 
-#define BEACON_MAX		64	/* beacons, objects and items at once */
+#define BEACON_MAX		64	/* beacons and objects at once */
 
 enum beacon_type {
 	BEACON_POSITION,		/* the station's own position */
 	BEACON_STATUS,			/* the station's own status */
-	BEACON_OBJECT,
-	BEACON_ITEM
+	BEACON_OBJECT
+};
+
+/*
+ * What an object stands for. This decides the time that it carries, and
+ * whether another station can take it over.
+ */
+enum object_kind {
+	OBJECT_TEMPORARY,		/* fixed, but not for good */
+	OBJECT_PERMANENT,
+	OBJECT_MOBILE
 };
 
 #endif /* SHARED_H */

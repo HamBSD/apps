@@ -74,8 +74,8 @@ test_position(void)
 	p.alt = 120000;
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
 	CHECK_STR(buf, "!0100.05N/00100.05E&/A=000394HamBSD");
-	CHECK(aprs_compose_item(buf, sizeof(buf), "CAR", 1, &p) > 0);
-	CHECK_STR(buf, ")CAR!0100.05N/00100.05E&/A=000394HamBSD");
+	CHECK(aprs_compose_object(buf, sizeof(buf), "CAR", 1, 0, &p) > 0);
+	CHECK_STR(buf, ";CAR      *010000z0100.05N/00100.05E&/A=000394HamBSD");
 	p.comment = NULL;
 	p.alt = -3658;
 	CHECK(aprs_compose_position(buf, sizeof(buf), &p) > 0);
@@ -185,7 +185,7 @@ test_invalid(void)
 }
 
 static void
-test_object_item(void)
+test_object(void)
 {
 	struct aprs_position p;
 	char buf[APRS_MAX_INFO];
@@ -200,13 +200,16 @@ test_object_item(void)
 	CHECK(aprs_compose_object(buf, sizeof(buf), "TENCHARSXX", 1, 0, &p) ==
 	    -1);
 
-	CHECK(aprs_compose_item(buf, sizeof(buf), "AID#2", 1, &p) > 0);
-	CHECK_STR(buf, ")AID#2!5722.49N/00223.09W&Net tonight");
-	CHECK(aprs_compose_item(buf, sizeof(buf), "AID#2", 0, &p) > 0);
-	CHECK_STR(buf, ")AID#2_5722.49N/00223.09W&Net tonight");
-	CHECK(aprs_compose_item(buf, sizeof(buf), "AB", 1, &p) == -1);
-	CHECK(aprs_compose_item(buf, sizeof(buf), "A!B", 1, &p) == -1);
-	CHECK(aprs_compose_item(buf, sizeof(buf), "A_B", 1, &p) == -1);
+	/* A permanent one, and never by chance: 11:11 UTC on the 11th. */
+	CHECK(aprs_compose_object(buf, sizeof(buf), "LEADER", 1,
+	    APRS_TIME_PERM, &p) > 0);
+	CHECK_STR(buf, ";LEADER   *111111z5722.49N/00223.09W&Net tonight");
+	CHECK(aprs_compose_object(buf, sizeof(buf), "LEADER", 1, 904279,
+	    &p) > 0);
+	CHECK_STR(buf, ";LEADER   *111110z5722.49N/00223.09W&Net tonight");
+	CHECK(aprs_compose_object(buf, sizeof(buf), "LEADER", 1, 904320,
+	    &p) > 0);
+	CHECK_STR(buf, ";LEADER   *111112z5722.49N/00223.09W&Net tonight");
 
 	/* 776700 seconds after the epoch is 23:45 UTC on the 9th. */
 	p = mkpos(49058334, -72029167, 0, "/>", "088/036");
@@ -219,28 +222,28 @@ test_object_item(void)
 
 	/* A name with a space or a slash, and symbols of the other table. */
 	p = mkpos(49058334, -72029167, 0, "/A", "");
-	n = aprs_compose_item(buf, sizeof(buf), "AID #2", 1, &p);
+	n = aprs_compose_object(buf, sizeof(buf), "AID #2", 1, 0, &p);
 	CHECK(n == (ssize_t)strlen(buf));
-	CHECK_STR(buf, ")AID #2!4903.50N/07201.75WA");
-	n = aprs_compose_item(buf, sizeof(buf), "AID #2", 0, &p);
+	CHECK_STR(buf, ";AID #2   *010000z4903.50N/07201.75WA");
+	n = aprs_compose_object(buf, sizeof(buf), "AID #2", 0, 0, &p);
 	CHECK(n == (ssize_t)strlen(buf));
-	CHECK_STR(buf, ")AID #2_4903.50N/07201.75WA");
+	CHECK_STR(buf, ";AID #2   _010000z4903.50N/07201.75WA");
 	p = mkpos(53000000, -2000000, 4, "\\d", NULL);
-	n = aprs_compose_item(buf, sizeof(buf), "G/WB4APR", 1, &p);
+	n = aprs_compose_object(buf, sizeof(buf), "G/WB4APR", 1, 0, &p);
 	CHECK(n == (ssize_t)strlen(buf));
-	CHECK_STR(buf, ")G/WB4APR!53  .  N\\002  .  Wd");
+	CHECK_STR(buf, ";G/WB4APR *010000z53  .  N\\002  .  Wd");
 	p = mkpos(49058334, -72029167, 0, "\\m", "{55}");
-	n = aprs_compose_item(buf, sizeof(buf), "I91 3N", 1, &p);
+	n = aprs_compose_object(buf, sizeof(buf), "I91 3N", 1, 0, &p);
 	CHECK(n == (ssize_t)strlen(buf));
-	CHECK_STR(buf, ")I91 3N!4903.50N\\07201.75Wm{55}");
+	CHECK_STR(buf, ";I91 3N   *010000z4903.50N\\07201.75Wm{55}");
 
 	/* A comment longer than APRS101 allows, which is up to the caller. */
 	p = mkpos(57017715, -2359003, 0, "/r",
 	    "145.775MHz T067 -060 Banchory www.grampianrepeatergroup.co.uk");
-	n = aprs_compose_item(buf, sizeof(buf), "GB3GN", 1, &p);
+	n = aprs_compose_object(buf, sizeof(buf), "GB3GN", 1, 0, &p);
 	CHECK(n == (ssize_t)strlen(buf));
-	CHECK_STR(buf, ")GB3GN!5701.06N/00221.54Wr145.775MHz T067 -060 "
-	    "Banchory www.grampianrepeatergroup.co.uk");
+	CHECK_STR(buf, ";GB3GN    *010000z5701.06N/00221.54Wr145.775MHz "
+	    "T067 -060 Banchory www.grampianrepeatergroup.co.uk");
 }
 
 static void
@@ -317,11 +320,6 @@ test_symbol_names(void)
 	CHECK(aprs_object_name_valid("A B"));
 	CHECK(!aprs_object_name_valid("   "));
 	CHECK(!aprs_object_name_valid("NET "));
-	CHECK(!aprs_item_name_valid("NET "));
-	CHECK(aprs_item_name_valid("WX1"));
-	CHECK(!aprs_item_name_valid("AB"));
-	CHECK(!aprs_item_name_valid("NO_GO"));
-	CHECK(!aprs_item_name_valid("NO!GO"));
 
 	CHECK(aprs_text_valid("Tue 2000 145.500", APRS_COMMENT_MAX));
 	CHECK(!aprs_text_valid("pipe|", APRS_COMMENT_MAX));
@@ -336,6 +334,6 @@ main(void)
 	test_position();
 	test_ambiguity();
 	test_invalid();
-	test_object_item();
+	test_object();
 	TEST_DONE();
 }

@@ -33,14 +33,13 @@
 
 /*
  * When beacons are sent, how many there may be, and what happens to our own
- * objects and items when another station sends one with the same name.
+ * objects when another station sends one with the same name.
  */
 
-static int
-try_add(enum beacon_type type, const char *name, int runtime, uint32_t ports)
+static struct beacon_conf
+mkconf(enum beacon_type type, const char *name, uint32_t ports)
 {
 	struct beacon_conf bc;
-	char err[128];
 
 	memset(&bc, 0, sizeof(bc));
 	bc.type = type;
@@ -48,6 +47,15 @@ try_add(enum beacon_type type, const char *name, int runtime, uint32_t ports)
 	bc.symtable = '/';
 	bc.symcode = 'r';
 	bc.ports = ports;
+	return bc;
+}
+
+static int
+try_add(enum beacon_type type, const char *name, int runtime, uint32_t ports)
+{
+	struct beacon_conf bc = mkconf(type, name, ports);
+	char err[128];
+
 	return beacon_add(&bc, runtime, err, sizeof(err));
 }
 
@@ -55,6 +63,18 @@ static void
 add(enum beacon_type type, const char *name, int runtime)
 {
 	CHECK(try_add(type, name, runtime, 1) == 0);
+}
+
+static struct beacon *
+add_kind(const char *name, enum object_kind kind, time_t set)
+{
+	struct beacon_conf bc = mkconf(BEACON_OBJECT, name, 1);
+	char err[128];
+
+	bc.kind = kind;
+	bc.set = set;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	return beacon_find(BEACON_OBJECT, name);
 }
 
 /* How many packets does the port send of all that is due? */
@@ -103,17 +123,71 @@ test_taken(void)
 	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
 	CHECK(!sends());
 
-	/* Items share the names of objects. */
-	add(BEACON_ITEM, "CAR", 1);
-	beacon_taken("G4AAA", "CAR", 1);
-	CHECK(beacon_find(BEACON_ITEM, "CAR") == NULL);
-
 	/* The kill of one that is taken over is not sent. */
 	add(BEACON_OBJECT, "NET", 1);
-	CHECK(beacon_kill(BEACON_OBJECT, "NET") == 0);
+	CHECK(beacon_kill("NET") == 0);
 	beacon_taken("G4AAA", "NET", 1);
 	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
 	CHECK(!sends());
+}
+
+/* The kind decides the time that is sent, and what may take the name. */
+static void
+test_kinds(void)
+{
+	struct beacon_conf bc = mkconf(BEACON_OBJECT, "NET", 1);
+	struct beacon *b;
+	char err[128], old[8], now[8], *ts = fake_last + 11;
+	time_t t;
+
+	/* 1970-01-09 23:45, which is not a time that it could be now. */
+	b = add_kind("RALLY", OBJECT_MOBILE, 776700);
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, ";RALLY    *092345z0000.00N/00000.00Er");
+	fake_now = b->next;
+	sends();
+	CHECK_STR(fake_last, ";RALLY    *092345z0000.00N/00000.00Er");
+
+	/* A kill has the time of the kill. */
+	CHECK(beacon_kill("RALLY") == 0);
+	b->killed_time = 86400;
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, ";RALLY    _020000z0000.00N/00000.00Er");
+	beacon_taken("G4AAA", "RALLY", 0);
+
+	/* A temporary one has the current time, whatever it was set to. */
+	add_kind("PARK", OBJECT_TEMPORARY, 776700);
+	do {
+		t = time(NULL);
+		strftime(old, sizeof(old), "%d%H%Mz", gmtime(&t));
+		beacon_send_now(beacon_find(BEACON_OBJECT, "PARK"),
+		    &fake_ports[0]);
+		t = time(NULL);
+		strftime(now, sizeof(now), "%d%H%Mz", gmtime(&t));
+	} while (strcmp(old, now) != 0);
+	CHECK(strncmp(ts, now, strcmp(now, "111111z") == 0 ? 5 : 7) == 0);
+	beacon_taken("G4AAA", "PARK", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "PARK") == NULL);
+
+	/* Nobody takes a permanent one, even while it is being killed. */
+	add_kind("GB3AA", OBJECT_PERMANENT, 776700);
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, ";GB3AA    *111111z0000.00N/00000.00Er");
+	beacon_taken("G4AAA", "GB3AA", 1);
+	beacon_taken("G4AAA", "GB3AA", 0);
+	CHECK(beacon_find(BEACON_OBJECT, "GB3AA") != NULL);
+	CHECK(beacon_kill("GB3AA") == 0);
+	beacon_taken("G4AAA", "GB3AA", 1);
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, ";GB3AA    _111111z0000.00N/00000.00Er");
+	add_kind("GB3AA", OBJECT_TEMPORARY, 0);
+	beacon_taken("G4AAA", "GB3AA", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "GB3AA") == NULL);
+
+	bc.kind = -1;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
+	bc.kind = OBJECT_MOBILE + 1;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
 }
 
 /*
@@ -127,12 +201,12 @@ test_schedule(void)
 	time_t last;
 	int n;
 
-	add(BEACON_ITEM, "CAR", 1);
+	add_kind("CAR", OBJECT_PERMANENT, 0);
 	fake_nuploads = 0;
 	CHECK(sends() == 1);
 	CHECK(fake_nuploads == 1);
-	CHECK_STR(fake_last, ")CAR!0000.00N/00000.00Er");
-	b = beacon_find(BEACON_ITEM, "CAR");
+	CHECK_STR(fake_last, ";CAR      *111111z0000.00N/00000.00Er");
+	b = beacon_find(BEACON_OBJECT, "CAR");
 	CHECK(b->last == fake_now);
 	CHECK(b->next > fake_now);
 	CHECK(b->next - fake_now < NET_TIME_DEFAULT / 2);
@@ -156,12 +230,12 @@ test_schedule(void)
 	CHECK(b->last == fake_now);
 
 	/* A kill is repeated until the regular turn has passed. */
-	CHECK(beacon_kill(BEACON_ITEM, "CAR") == 0);
-	CHECK(beacon_kill(BEACON_ITEM, "CAR") == -1);
+	CHECK(beacon_kill("CAR") == 0);
+	CHECK(beacon_kill("CAR") == -1);
 	CHECK(sends() == 1);
-	CHECK_STR(fake_last, ")CAR_0000.00N/00000.00Er");
+	CHECK_STR(fake_last, ";CAR      _111111z0000.00N/00000.00Er");
 	last = fake_now;
-	for (n = 1; (b = beacon_find(BEACON_ITEM, "CAR")) != NULL &&
+	for (n = 1; (b = beacon_find(BEACON_OBJECT, "CAR")) != NULL &&
 	    n < 20; n++) {
 		CHECK(b->next > fake_now);
 		fake_now = b->next;
@@ -465,11 +539,10 @@ test_net_time(void)
 		add(BEACON_OBJECT, name, 1);
 	}
 	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 1) == -1);
-	/* One of the same name takes its place, even as an item. */
-	add(BEACON_ITEM, "OBJ1", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "OBJ1") == NULL);
+	/* One of the same name takes its place. */
+	add(BEACON_OBJECT, "OBJ1", 1);
 	/* Killed ones do not count. */
-	CHECK(beacon_kill(BEACON_OBJECT, "OBJ1") == 0);
+	CHECK(beacon_kill("OBJ1") == 0);
 	add(BEACON_OBJECT, "MORE", 1);
 	CHECK(try_add(BEACON_OBJECT, "MORE2", 1, 1) == -1);
 
@@ -505,7 +578,7 @@ test_room(void)
 	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 0) == -1);
 
 	/* Not while its kill is still to be sent. */
-	CHECK(beacon_kill(BEACON_OBJECT, "OBJ1") == 0);
+	CHECK(beacon_kill("OBJ1") == 0);
 	CHECK(try_add(BEACON_OBJECT, "MORE", 1, 0) == -1);
 	/* Unless that waits for a connection that is down. */
 	fake_aprsis_up = 0;
@@ -537,6 +610,7 @@ main(void)
 	beacon_init();
 
 	test_taken();
+	test_kinds();
 	test_schedule();
 	test_gps();
 	test_smart();

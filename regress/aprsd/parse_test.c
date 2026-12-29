@@ -169,10 +169,26 @@ test_options(void)
 	free_config(conf);
 
 	/* The symbol may be on a line of its own. */
-	conf = good(BASE("item \"CAR\" {\nsymbol \"/>\"\nposition 57N 2W\n}"));
+	conf = good(BASE("object mobile \"CAR\" {\nsymbol \"/>\"\n"
+	    "position 57N 2W\n}"));
 	bc = TAILQ_FIRST(&conf->beacons);
 	CHECK(bc->symtable == '/' && bc->symcode == '>');
 	CHECK(bc->lat == 57000000);
+	CHECK(bc->kind == OBJECT_MOBILE);
+	free_config(conf);
+
+	/* The kind of an object, which its name may look like. */
+	conf = good(BASE("object permanent \"GB3AA\" {\n" POS "}\n"
+	    "object temporary \"mobile\" {\n" POS "}\n"
+	    "object \"permanent\" {\n" POS "}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->kind == OBJECT_PERMANENT);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->kind == OBJECT_TEMPORARY);
+	CHECK_STR(bc->name, "mobile");
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->kind == OBJECT_TEMPORARY);
+	CHECK_STR(bc->name, "permanent");
 	free_config(conf);
 
 	/* A position from a GPS, with and without a fixed one. */
@@ -458,7 +474,7 @@ test_mistakes(void)
 	bad(BASE("filter {\nblock direct digipeated\n}"),
 	    "direct or digipeated given twice");
 
-	/* Beacons, objects and items. */
+	/* Beacons and objects. */
 	bad(BASE("beacon {\ncomment \"x\"\n}"),
 	    "beacon needs a position or a status");
 	bad(BASE("object \"NET\" {\ncomment \"x\"\n}"),
@@ -469,7 +485,6 @@ test_mistakes(void)
 	    "object names are");
 	bad(BASE("object \"  \" {\n" POS "}"), "object names are");
 	bad(BASE("object \"NET \" {\n" POS "}"), "do not end in a space");
-	bad(BASE("item \"NET \" {\n" POS "}"), "do not end in a space");
 	bad(BASE("beacon {\n" POS "comment \"a\"\ncomment \"b\"\n}"),
 	    "comment given twice");
 	bad(BASE("beacon {\nstatus \"a\"\nstatus \"b\"\n}"),
@@ -480,9 +495,10 @@ test_mistakes(void)
 	bad(BASE("beacon {\nstatus \"1234567890123456789012345678901234"
 	    "56789012345678901234567890123456789\"\n}"),
 	    "status must be at most 62");
-	bad(BASE("item \"AB\" {\n" POS "}"), "item names are");
-	bad(BASE("object \"NET\" {\n" POS "}\nitem \"NET\" {\n" POS "}"),
-	    "NET already used by an object");
+	bad(BASE("item \"NET\" {\n" POS "}"), "use object");
+	bad(BASE("object fixed \"NET\" {\n" POS "}"), "syntax error");
+	bad(BASE("object \"NET\" {\n" POS "}\nobject mobile \"NET\" {\n" POS
+	    "}"), "object NET defined twice");
 	bad(BASE("beacon {\n" POS "comment \"a|b\"\n}"),
 	    "comment must be at most");
 	bad(BASE("beacon {\nposition 91N 2W symbol \"/&\"\n}"),

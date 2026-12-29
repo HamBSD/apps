@@ -47,7 +47,7 @@ The rest is part of the engine:
 	digi.c		which packets are digipeated, and with what path
 	gate.c		what is gated, each way
 	filter.c	which packets are dropped by filters
-	beacon.c	our own position, status, objects and items
+	beacon.c	our own position, status and objects
 	gps.c		our position, from a GPS receiver
 	nettime.c	packet timings for the net cycle time
 	state.c		stations and messages heard
