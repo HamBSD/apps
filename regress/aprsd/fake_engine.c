@@ -138,7 +138,8 @@ engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 }
 
 int
-engine_ack(int port, const char *src, const struct aprs_message *m)
+engine_ack(const struct route *r, const char *src,
+    const struct aprs_message *m, int wide)
 {
 	return 0;
 }

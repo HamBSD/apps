@@ -34,6 +34,7 @@
 #include "aprsd.h"
 #include "log.h"
 #include "outbox.h"
+#include "sent.h"
 #include "state.h"
 
 /*
@@ -72,24 +73,28 @@ struct heard {
 	const char	*info;
 	size_t		 len;
 	time_t		 now;
+	struct route	 route;
 };
 
 static struct station *station_get(int, const char *, time_t);
 static void	 station_remove(struct station *);
-static void	 heard(const struct heard *);
+static void	 heard(struct heard *);
 static void	 heard_how(struct station *, const struct heard *);
 static void	 heard_pos(struct station *, const struct heard *,
 		    const struct aprs_packet *);
 static void	 heard_info(struct station *, const struct heard *);
+static void	 heard_route(struct station *, const struct route *);
+static int	 is_worse(const struct route *, const struct route *);
 static void	 heard_object(const struct heard *, const struct aprs_packet *);
 static void	 heard_thirdparty(struct station *, const struct heard *);
 static struct msg_entry *msg_find(const char *, const char *, const char *,
 		    const char *);
-static void	 msg_heard(const char *, const struct aprs_message *, int,
-		    time_t);
+static void	 msg_heard(const char *, const struct aprs_message *,
+		    const struct route *);
 static struct msg_entry *msg_store(const char *, const struct aprs_message *,
 		    int, time_t);
-static void	 msg_ack(struct msg_entry *, const struct aprs_message *, int);
+static void	 msg_ack(struct msg_entry *, const struct aprs_message *,
+		    const struct route *);
 static void	 copy_text(char *, size_t, const char *, size_t);
 static void	 base_call(char *, size_t, const char *);
 static int	 is_alias(const char *);
@@ -210,6 +215,8 @@ state_heard(int port, const struct ax25_frame *f, time_t now)
 	h.info = (const char *)f->info;
 	h.len = f->infolen;
 	h.now = now;
+	h.route.kind = ROUTE_RF;
+	h.route.hops = h.hops;
 	heard(&h);
 }
 
@@ -244,17 +251,21 @@ state_heard_is(const struct aprsis_packet *p, time_t now)
 	h.info = p->info;
 	h.len = p->infolen;
 	h.now = now;
+	h.route.kind = ROUTE_IS;
 	heard(&h);
 }
 
 static void
-heard(const struct heard *h)
+heard(struct heard *h)
 {
 	struct station *st;
 
 	if ((st = station_get(STATION_STATION, h->src, h->now)) == NULL)
 		return;
+	h->route.port = h->port;
+	h->route.time = h->now;
 	heard_how(st, h);
+	heard_route(st, &h->route);
 	if (h->port != PORT_APRSIS) {
 		st->rf_last = h->now;
 		st->rf_port = h->port;
@@ -265,6 +276,28 @@ heard(const struct heard *h)
 	if (h->internet)
 		st->is_last = h->now;
 	heard_info(st, h);
+}
+
+/* Was one packet heard in a way that says less about where its sender is? */
+static int
+is_worse(const struct route *a, const struct route *b)
+{
+	return a->kind > b->kind || (a->kind == b->kind && a->hops > b->hops);
+}
+
+/*
+ * Note where to send to a station. Copies of its packets go on arriving for
+ * some time from digipeaters, IGates and APRS-IS, and do not mean that it has
+ * moved. If only those are heard for longer than that, it has.
+ */
+static void
+heard_route(struct station *st, const struct route *r)
+{
+	if (st->route.kind != ROUTE_NONE &&
+	    r->time - st->route.time <= ECHO_WINDOW &&
+	    is_worse(r, &st->route))
+		return;
+	st->route = *r;
 }
 
 /* Note how the latest packet of a station, or about an object, was heard. */
@@ -317,7 +350,7 @@ heard_info(struct station *st, const struct heard *h)
 		break;
 	case APRS_MESSAGE:
 		if (pkt.has_msg)
-			msg_heard(h->src, &pkt.msg, h->port, h->now);
+			msg_heard(h->src, &pkt.msg, &h->route);
 		break;
 	case APRS_THIRDPARTY:
 		heard_thirdparty(st, h);
@@ -365,17 +398,19 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
 
 /*
  * A third-party packet carries another station's packet, which igate has
- * passed on. Its sender was not heard here, so only any message and the
- * name of any object or item are taken from it. With TCPIP or TCPXX in its
- * path it came from the Internet, and then the IGate rules count igate as
- * heard via the Internet. Its sender may well be on RF here, as an IGate also
- * passes on what others have uploaded from RF.
+ * passed on. Its sender was not heard here, so only any message, the name of
+ * any object or item, and the way it came are taken from it. With TCPIP or
+ * TCPXX in its path it came from the Internet, and then the IGate rules count
+ * igate as heard via the Internet. Its sender may well be on RF here, as an
+ * IGate also passes on what others have uploaded from RF.
  */
 static void
 heard_thirdparty(struct station *igate, const struct heard *h)
 {
 	struct aprsis_packet p;
 	struct aprs_packet pkt;
+	struct route r = h->route;
+	struct station *st;
 	int i;
 
 	if (aprsis_parse(h->info + 1, h->len - 1, &p) == -1)
@@ -385,9 +420,16 @@ heard_thirdparty(struct station *igate, const struct heard *h)
 			break;
 	if (i < p.npath)
 		igate->is_last = h->now;
+	if (r.kind == ROUTE_RF) {
+		if (i < p.npath)
+			r.kind = ROUTE_IGATE;
+		r.hops = AX25_MAX_DIGIS;
+	}
+	if ((st = station_find(STATION_STATION, p.src)) != NULL)
+		heard_route(st, &r);
 	aprs_decode(p.dst, p.info, p.infolen, &pkt);
 	if (pkt.has_msg)
-		msg_heard(p.src, &pkt.msg, h->port, h->now);
+		msg_heard(p.src, &pkt.msg, &r);
 	else if (pkt.has_pos && pkt.type != APRS_POSITION)
 		beacon_taken(p.src, pkt.name, pkt.alive);
 }
@@ -419,12 +461,11 @@ msg_find(const char *src, const char *addressee, const char *msgno,
  * A message heard: store it, unless it is a copy (a retry, or another
  * digipeater's copy) of one already stored. Acks and rejects mark the
  * message they answer, and so does an ack inside a reply. That may differ
- * between copies of the reply, so it is looked for in each. Every copy of a
- * message to one of our callsigns is acked.
+ * between copies of the reply, so it is looked for in each.
  */
 static void
-msg_heard(const char *src, const struct aprs_message *m, int port,
-    time_t now)
+msg_heard(const char *src, const struct aprs_message *m,
+    const struct route *r)
 {
 	struct msg_entry *e;
 
@@ -447,17 +488,17 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 		e->acked = 1;
 
 	if ((e = msg_find(src, m->addressee, m->msgno, m->text)) != NULL) {
-		e->time = now;
+		e->time = r->time;
 		e->count++;
-		if (port == PORT_APRSIS)
+		if (r->port == PORT_APRSIS)
 			e->is_count++;
-		msg_ack(e, m, port);
+		msg_ack(e, m, r);
 		return;
 	}
 
-	e = msg_store(src, m, port, now);
-	e->is_count = port == PORT_APRSIS;
-	msg_ack(e, m, port);
+	e = msg_store(src, m, r->port, r->time);
+	e->is_count = r->port == PORT_APRSIS;
+	msg_ack(e, m, r);
 }
 
 /* Keep a message, in place of the oldest if there is no room. */
@@ -489,15 +530,47 @@ msg_sent(const struct aprs_message *m, int port, time_t now)
 		msg_store(call, m, port, now);
 }
 
-/* Ack a copy of a message, if it is for this station and has a number. */
+/*
+ * Ack a copy of a message, if it is for this station and has a number. When
+ * its sender repeats it, the last ack may have been lost, so it is acked
+ * again, and more widely. Other copies are only echoes.
+ */
 static void
-msg_ack(struct msg_entry *e, const struct aprs_message *m, int port)
+msg_ack(struct msg_entry *e, const struct aprs_message *m,
+    const struct route *r)
 {
+	time_t age;
+	int again;
+
 	if (m->number[0] == '\0' || !engine_own_call(m->addressee) ||
 	    engine_own_call(e->src))
 		return;
-	if (engine_ack(port, e->src, m) == 0)
-		e->acked = 1;
+	again = e->via.kind != ROUTE_NONE;
+	age = r->time - e->via.time;
+	if (again && (age < SENT_WINDOW ||
+	    (age <= ECHO_WINDOW && (r->kind != ROUTE_RF ||
+	    is_worse(r, &e->via)))))
+		return;
+	if (engine_ack(r, e->src, m, again) == -1)
+		return;
+	e->acked = 1;
+	e->via = *r;
+}
+
+/*
+ * How the last message for this station from src came here, or NULL. This is
+ * all that is known of one that only IGates have been heard to send for.
+ */
+const struct route *
+msg_route(const char *src)
+{
+	const struct msg_entry *e;
+	int i;
+
+	for (i = 0; (e = msg_get(i)) != NULL; i++)
+		if (e->via.kind != ROUTE_NONE && strcasecmp(e->src, src) == 0)
+			return &e->via;
+	return NULL;
 }
 
 /* The i'th most recent message, from 0, or NULL. */

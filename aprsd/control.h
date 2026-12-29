@@ -142,6 +142,7 @@ struct ctl_msg {
 struct ctl_reply {
 	char		 to[APRS_ADDRESSEE_LEN + 1];
 	char		 text[APRS_MSG_TEXT_MAX + 1];
+	char		 port[APRSD_PORT_NAME_MAX];	/* "" for any */
 };
 
 /* A port, or APRS-IS, which is listed after them. */

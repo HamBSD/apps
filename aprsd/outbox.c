@@ -30,7 +30,6 @@
 
 #include "aprs.h"
 #include "aprsd.h"
-#include "gate.h"
 #include "log.h"
 #include "outbox.h"
 #include "state.h"
@@ -45,6 +44,7 @@
 struct outmsg {
 	TAILQ_ENTRY(outmsg)	 entry;
 	struct aprs_message	 msg;
+	int			 only;		/* port, or PORT_ANY */
 	int			 tries;		/* made so far */
 	struct event		 ev;		/* the next one */
 };
@@ -59,11 +59,12 @@ static void	 outbox_wait(struct outmsg *);
 static void	 outbox_drop(struct outmsg *);
 
 /*
- * Send a message from mycall. Returns 0, or -1 with the reason in err if it
- * cannot be sent anywhere now.
+ * Send a message from mycall, on one port unless only is PORT_ANY. Returns 0,
+ * or -1 with the reason in err if it cannot be sent anywhere now.
  */
 int
-outbox_add(const char *to, const char *text, char *err, size_t errlen)
+outbox_add(const char *to, const char *text, int only, char *err,
+    size_t errlen)
 {
 	struct outmsg *o;
 	int port;
@@ -94,14 +95,16 @@ outbox_add(const char *to, const char *text, char *err, size_t errlen)
 	if (lastno == 0)
 		lastno = arc4random_uniform(OUTBOX_NUMBER_MAX);
 	lastno = lastno % OUTBOX_NUMBER_MAX + 1;
+	o->only = only;
 	o->msg.type = APRS_MSG;
 	strlcpy(o->msg.addressee, to, sizeof(o->msg.addressee));
 	strlcpy(o->msg.text, text, sizeof(o->msg.text));
 	snprintf(o->msg.msgno, sizeof(o->msg.msgno), "%u", lastno);
 
 	if (outbox_send(o, &port) == 0) {
-		snprintf(err, errlen, "%s was not heard lately on a port that "
-		    "can send, and APRS-IS is not available", to);
+		snprintf(err, errlen, "%s", only == PORT_ANY ?
+		    "no port can send now, and APRS-IS is not available" :
+		    "that port cannot send now");
 		free(o);
 		return -1;
 	}
@@ -114,41 +117,21 @@ outbox_add(const char *to, const char *text, char *err, size_t errlen)
 }
 
 /*
- * Send a message on every port that heard its addressee lately. It goes to
- * APRS-IS if there is none, or if the addressee was heard via the Internet
- * lately too. Returns how many places it went to, and sets port to the first.
+ * Send a message, and more widely after the first try. Returns how many
+ * places it went to, and sets port to the first.
  */
 static int
 outbox_send(struct outmsg *o, int *port)
 {
 	char buf[APRS_MAX_INFO];
-	struct engine_port *ep;
-	struct station *st;
-	time_t now;
 	ssize_t len;
-	int internet = 0, n = 0;
 
 	o->tries++;
+	*port = o->only;
 	if ((len = aprs_compose_message(buf, sizeof(buf), &o->msg)) == -1)
 		return 0;
-	now = getmonotime();
-	if ((st = station_find(STATION_STATION, o->msg.addressee)) != NULL)
-		for (ep = engine_port_first(); ep != NULL;
-		    ep = engine_port_next(ep)) {
-			if (!ep->up || !gate_heard_on(st, ep, now) ||
-			    engine_tx(ep, engine_mycall(), ep->conf.gate_path,
-			    ep->conf.gate_npath, buf, len) == -1)
-				continue;
-			if (n++ == 0)
-				*port = ep->conf.id;
-			if (st->is_last != 0 &&
-			    now - st->is_last <= gate_within(ep))
-				internet = 1;
-		}
-	if ((n == 0 || internet) &&
-	    engine_upload(engine_mycall(), buf, len) == 0 && n++ == 0)
-		*port = PORT_APRSIS;
-	return n;
+	return engine_send_to(engine_mycall(), o->msg.addressee,
+	    msg_route(o->msg.addressee), o->tries > 1, 0, buf, len, port);
 }
 
 static void

@@ -655,7 +655,9 @@ static int
 control_msg_reply(struct ctl_conn *c, struct imsg *imsg)
 {
 	struct ctl_reply cr;
+	struct engine_port *ep;
 	char err[128];
+	int only = PORT_ANY;
 
 	if (c->uid != 0) {
 		control_error(c, "only root may send messages");
@@ -667,7 +669,17 @@ control_msg_reply(struct ctl_conn *c, struct imsg *imsg)
 	}
 	cr.to[sizeof(cr.to) - 1] = '\0';
 	cr.text[sizeof(cr.text) - 1] = '\0';
-	if (outbox_add(cr.to, cr.text, err, sizeof(err)) == -1) {
+	cr.port[sizeof(cr.port) - 1] = '\0';
+	if (cr.port[0] != '\0' && !port_known(cr.port)) {
+		control_error(c, "no such port");
+		return -1;
+	}
+	if (strcmp(cr.port, APRSD_PORT_APRSIS) == 0)
+		only = PORT_APRSIS;
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		if (strcmp(ep->conf.name, cr.port) == 0)
+			only = ep->conf.id;
+	if (outbox_add(cr.to, cr.text, only, err, sizeof(err)) == -1) {
 		control_error(c, err);
 		return -1;
 	}

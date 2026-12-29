@@ -237,6 +237,8 @@ void			 free_config(struct aprsd_conf *);
 /* port.c */
 __dead void	 port_main(int, int, struct passwd *);
 
+struct route;
+
 /* engine.c */
 struct engine_txq;
 
@@ -277,8 +279,11 @@ int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
 int			 engine_upload(const struct ax25_addr *, const char *,
 			    size_t);
-int			 engine_ack(int, const char *,
-			    const struct aprs_message *);
+int			 engine_send_to(const struct ax25_addr *,
+			    const char *, const struct route *, int, int,
+			    const char *, size_t, int *);
+int			 engine_ack(const struct route *, const char *,
+			    const struct aprs_message *, int);
 
 /* control.c */
 void	 control_init(int, int);

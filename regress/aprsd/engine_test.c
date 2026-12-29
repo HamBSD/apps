@@ -320,12 +320,19 @@ test_ack(void)
 	rf(vhf, "G4ACK", "WIDE1-1", S(":N0CALL-10:hello{1"));
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack1\n");
 	CHECK(msg_get(0)->acked);
-	/* A copy from a digipeater is not, but a later retry is. */
+	/* Echoes are not acked. */
 	rf(vhf, "G4ACK", "DIGI*", S(":N0CALL-10:hello{1"));
+	now += ECHO_WINDOW;
+	rf(lora, "G4ACK", "DIGI*", S(":N0CALL-10:hello{1"));
+	rf(lora, "G4BBB", NULL,
+	    S("}G4ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{1"));
+	is("G4ACK>APRS,WIDE1-1,qAR,G4BBB::N0CALL-10:hello{1");
 	SENT("");
-	now += SENT_WINDOW;
+	/* A repeat is, more widely. */
 	rf(vhf, "G4ACK", "WIDE1-1", S(":N0CALL-10:hello{1"));
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack1\n");
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4ACK    :ack1\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack1\n"
+	    "lora: N0CALL-10>APBSDD::G4ACK    :ack1\n");
 
 	/* The ack is from the callsign that the message was for. */
 	rf(vhf, "G4ACK", NULL, S(":N0CALL-11:hello{2}1"));
@@ -338,25 +345,41 @@ test_ack(void)
 	rf(vhf, "N0CALL-11", "DIGI*", S(":N0CALL-10:hello{5"));
 	SENT("");
 
-	/* One that an IGate sent on RF is acked there. */
-	rf(vhf, "G4BBB", NULL,
-	    S("}M0ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{6"));
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::M0ACK    :ack6\n");
+	/* It moves out of range, and another IGate hears it. */
+	now += ECHO_WINDOW + 1;
+	is("G4ACK>APRS,WIDE1-1,qAR,G4BBB::N0CALL-10:hello{6");
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4ACK    :ack6\n");
+	/* That sends it on RF too, which is only an echo. */
+	now += SENT_WINDOW;
+	rf(lora, "G4BBB", NULL,
+	    S("}G4ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{6"));
+	SENT("");
+	/* Then it is back, through a digipeater. */
+	rf(vhf, "G4ACK", "DIGI*", S(":N0CALL-10:hello{7"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack7\n");
 
-	/* One from APRS-IS is acked there, unless its sender is local. */
-	is("M0ACK>APRS,TCPIP*,qAC,T2::N0CALL-11:hello{7");
-	SENT("aprsis: N0CALL-11>APBSDD,TCPIP*::M0ACK    :ack7\n");
-	is("G4ACK>APRS,WIDE1-1,qAO,G4BBB::N0CALL-10:hello{8");
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack8\n");
+	/* One heard only from an IGate is on APRS-IS, or behind the IGate. */
+	rf(lora, "G4BBB", NULL,
+	    S("}M0ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{8"));
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::M0ACK    :ack8\n");
+	aprsis_up = 0;
+	rf(lora, "G4BBB", NULL,
+	    S("}M0ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{9"));
+	SENT("lora: N0CALL-10>APBSDD::M0ACK    :ack9\n");
+	aprsis_up = 1;
 
-	/* A receive-only port leaves it to APRS-IS, if that is up. */
+	/* A receive-only port leaves it to APRS-IS, or to other ports. */
 	vhf->conf.rxonly = 1;
 	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello{9"));
 	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4ACK    :ack9\n");
 	aprsis_up = 0;
 	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello{10"));
+	SENT("lora: N0CALL-10>APBSDD::G4ACK    :ack10\n");
+	lora->up = 0;
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello{11"));
 	SENT("");
 	CHECK(!msg_get(0)->acked);
+	lora->up = 1;
 	aprsis_up = 1;
 	vhf->conf.rxonly = 0;
 
@@ -368,7 +391,7 @@ test_ack(void)
 		CHECK((out[0] != '\0') == (i < GATE_RATE));
 		out[0] = '\0';
 	}
-	CHECK(strstr(fake_logged, "did not ack") != NULL);
+	CHECK(strstr(fake_logged, "did not send an ack") != NULL);
 	now += 60;
 	vhf->conf.gate_rf_to_is = lora->conf.gate_rf_to_is = 1;
 }
@@ -382,19 +405,27 @@ test_outbox(void)
 	int i;
 
 	vhf->conf.gate_rf_to_is = 0;
-	CHECK(outbox_add("N0CALL-11", "hi", err, sizeof(err)) == -1);
-	CHECK(outbox_add("g4out", "hi", err, sizeof(err)) == -1);
-	CHECK(outbox_add("G4OUT", "a{1", err, sizeof(err)) == -1);
-	CHECK(outbox_add("G4OUT", "", err, sizeof(err)) == -1);
+	CHECK(outbox_add("N0CALL-11", "hi", PORT_ANY, err, sizeof(err)) == -1);
+	CHECK(outbox_add("g4out", "hi", PORT_ANY, err, sizeof(err)) == -1);
+	CHECK(outbox_add("G4OUT", "a{1", PORT_ANY, err, sizeof(err)) == -1);
+	CHECK(outbox_add("G4OUT", "", PORT_ANY, err, sizeof(err)) == -1);
 
-	/* One that was never heard here goes to APRS-IS, if that is up. */
+	/* One that was never heard here is sent everywhere. */
 	aprsis_up = 0;
-	CHECK(outbox_add("G4OUT", "hi", err, sizeof(err)) == -1);
+	vhf->up = lora->up = 0;
+	CHECK(outbox_add("G4OUT", "hi", PORT_ANY, err, sizeof(err)) == -1);
 	CHECK(TAILQ_EMPTY(&outbox));
+	vhf->up = lora->up = 1;
+	lastno = OUTBOX_NUMBER_MAX - 2;
+	CHECK(outbox_add("G4OUT", "hi", PORT_ANY, err, sizeof(err)) == 0);
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4OUT    :hi{99998\n"
+	    "lora: N0CALL-10>APBSDD::G4OUT    :hi{99998\n");
+	outbox_drop(TAILQ_FIRST(&outbox));
 	aprsis_up = 1;
-	lastno = OUTBOX_NUMBER_MAX - 1;
-	CHECK(outbox_add("G4OUT", "hi", err, sizeof(err)) == 0);
-	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4OUT    :hi{99999\n");
+	CHECK(outbox_add("G4OUT", "hi", PORT_ANY, err, sizeof(err)) == 0);
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4OUT    :hi{99999\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1::G4OUT    :hi{99999\n"
+	    "lora: N0CALL-10>APBSDD::G4OUT    :hi{99999\n");
 	CHECK_STR(msg_get(0)->src, "N0CALL-10");
 	CHECK(msg_ours(msg_get(0)) && !msg_get(0)->acked);
 	is("G4OUT>APRS,TCPIP*,qAC,T2::N0CALL-10:ack99999");
@@ -402,55 +433,58 @@ test_outbox(void)
 	CHECK(TAILQ_EMPTY(&outbox) && noutbox == 0);
 	CHECK(msg_get(0)->acked);
 
-	/* One that is local is sent there, and the numbers wrap. */
+	/* One heard here is sent there, and the numbers wrap. */
 	rf(vhf, "G4NEW", NULL, S(">here"));
-	CHECK(outbox_add("G4NEW", "hi", err, sizeof(err)) == 0);
+	CHECK(outbox_add("G4NEW", "hi", PORT_ANY, err, sizeof(err)) == 0);
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{1\n");
+	CHECK(msg_get(0)->port == vhf->conf.id);
 	/* Others cannot ack it, but a reject ends it, and so does a reply. */
 	rf(vhf, "G4AAA", NULL, S(":N0CALL-10:ack1"));
 	rf(vhf, "G4NEW", NULL, S(":N0CALL-10:ack99999"));
 	CHECK(noutbox == 1);
 	rf(vhf, "G4NEW", NULL, S(":N0CALL-10:rej1"));
 	CHECK(noutbox == 0 && msg_get(0)->rejected);
-	CHECK(outbox_add("G4NEW", "again", err, sizeof(err)) == 0);
+	CHECK(outbox_add("G4NEW", "again", PORT_ANY, err, sizeof(err)) == 0);
 	rf(vhf, "G4NEW", NULL, S(":N0CALL-10:hello{AB}2"));
 	CHECK(noutbox == 0 && msg_get(1)->acked);
 	out[0] = '\0';
 
-	/* One heard via the Internet too, or through more hops, is not local. */
-	is("G4NEW>APRS,TCPIP*,qAC,T2:>here");
-	CHECK(outbox_add("G4NEW", "both", err, sizeof(err)) == 0);
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :both{3\n"
-	    "aprsis: N0CALL-10>APBSDD,TCPIP*::G4NEW    :both{3\n");
-	CHECK(msg_get(0)->port == vhf->conf.id);
-	rf(vhf, "G4NEW", NULL, S(":N0CALL-10:ack3"));
-	CHECK(noutbox == 0);
-	station_find(STATION_STATION, "G4NEW")->is_last = 0;
-	rf(vhf, "G4FAR", "G4DGA*,G4DGB*,G4DGC*", S(">here"));
-	out[0] = '\0';
-	CHECK(outbox_add("G4FAR", "far", err, sizeof(err)) == 0);
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4FAR    :far{4\n");
-	outbox_drop(TAILQ_FIRST(&outbox));
-
-	/* With no answer it is sent OUTBOX_TRIES times. */
-	CHECK(outbox_add("G4NEW", "hi", err, sizeof(err)) == 0);
+	/* With no answer it is sent OUTBOX_TRIES times, and more widely. */
+	CHECK(outbox_add("G4NEW", "hi", PORT_ANY, err, sizeof(err)) == 0);
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{3\n");
 	o = TAILQ_FIRST(&outbox);
 	for (i = 1; i < OUTBOX_TRIES; i++) {
 		CHECK(o->tries == i);
 		CHECK(evtimer_pending(&o->ev, NULL));
-		SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{5\n");
 		outbox_try(-1, 0, o);
+		SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4NEW    :hi{3\n"
+		    "vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{3\n");
 	}
-	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{5\n");
 	outbox_try(-1, 0, o);
 	SENT("");
 	CHECK(noutbox == 0 && !msg_get(0)->acked);
 	CHECK(strstr(fake_logged, "not acked after 5 tries") != NULL);
 
+	/* A port may be asked for, and then every try is there. */
+	CHECK(outbox_add("G4NEW", "hi", lora->conf.id, err, sizeof(err)) == 0);
+	o = TAILQ_FIRST(&outbox);
+	outbox_try(-1, 0, o);
+	SENT("lora: N0CALL-10>APBSDD::G4NEW    :hi{4\n"
+	    "lora: N0CALL-10>APBSDD::G4NEW    :hi{4\n");
+	outbox_drop(o);
+	CHECK(outbox_add("G4NEW", "hi", PORT_APRSIS, err, sizeof(err)) == 0);
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4NEW    :hi{5\n");
+	CHECK(msg_get(0)->port == PORT_APRSIS);
+	outbox_drop(TAILQ_FIRST(&outbox));
+	lora->up = 0;
+	CHECK(outbox_add("G4NEW", "hi", lora->conf.id, err, sizeof(err)) ==
+	    -1);
+	lora->up = 1;
+
 	/* No more than OUTBOX_MAX wait at once. */
 	for (i = 0; i < OUTBOX_MAX; i++)
-		CHECK(outbox_add("G4NEW", "hi", err, sizeof(err)) == 0);
-	CHECK(outbox_add("G4NEW", "hi", err, sizeof(err)) == -1);
+		CHECK(outbox_add("G4NEW", "hi", PORT_ANY, err, sizeof(err)) == 0);
+	CHECK(outbox_add("G4NEW", "hi", PORT_ANY, err, sizeof(err)) == -1);
 	while ((o = TAILQ_FIRST(&outbox)) != NULL)
 		outbox_drop(o);
 	out[0] = '\0';

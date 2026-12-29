@@ -25,7 +25,7 @@
 #define OUTBOX_WAIT	30	/* seconds to the second try, then doubled;
 				   APRS-IS drops copies sent sooner */
 
-int	 outbox_add(const char *, const char *, char *, size_t);
+int	 outbox_add(const char *, const char *, int, char *, size_t);
 void	 outbox_answered(const char *, const char *);
 
 #endif /* OUTBOX_H */

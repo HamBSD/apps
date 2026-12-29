@@ -33,11 +33,34 @@
 #define STATION_EXPIRE		7200	/* seconds; see state_init() */
 #define MSG_MAX			500	/* ring buffer of messages */
 #define PORT_APRSIS		(-1)	/* "port" of what APRS-IS sent */
+#define PORT_ANY		(-2)	/* wherever a station may be */
 
 /*
  * A station, or another station's object or item, keyed by kind and name.
  * Times are from getmonotime(), and are 0 if it never happened.
  */
+/*
+ * How a packet from a station came here. One heard from the station itself
+ * says more about where it is than a copy sent on RF by an IGate, or than one
+ * from APRS-IS, and fewer digipeaters say more than many.
+ */
+enum route_kind {
+	ROUTE_NONE = 0,
+	ROUTE_RF,
+	ROUTE_IGATE,		/* it came from the Internet to an IGate */
+	ROUTE_IS
+};
+
+struct route {
+	enum route_kind		 kind;
+	int			 port;	/* port id, or PORT_APRSIS */
+	int			 hops;	/* digipeaters, for ROUTE_RF */
+	time_t			 time;
+};
+
+/* A worse copy this many seconds after a better one is only an echo of it. */
+#define ECHO_WINDOW	60
+
 struct station {
 	RB_ENTRY(station)	 rb;
 	TAILQ_ENTRY(station)	 lru;		/* most recently heard first */
@@ -81,6 +104,9 @@ struct station {
 	 */
 	time_t			 is_last;
 
+	/* Where to send to it first: how it was last heard, without echoes. */
+	struct route		 route;
+
 	/*
 	 * The last position report from APRS-IS as it was sent, with its
 	 * destination. It is sent on RF after a message from the station is
@@ -120,6 +146,9 @@ struct msg_entry {
 	/* Set when an ack or a reject has been heard, or we have acked it. */
 	int			 acked;
 	int			 rejected;
+
+	/* How the copy that we last acked was heard. */
+	struct route		 via;
 };
 
 void			 state_init(const struct ax25_addr *, int);
@@ -130,6 +159,7 @@ struct station		*station_first(void);
 struct station		*station_next(struct station *);
 struct station		*station_find(int, const char *);
 const struct msg_entry	*msg_get(int);
+const struct route	*msg_route(const char *);
 void			 msg_sent(const struct aprs_message *, int, time_t);
 int			 msg_ours(const struct msg_entry *);
 int			 msg_unanswered(const char *,

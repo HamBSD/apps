@@ -72,7 +72,7 @@ usage(void)
 	    "\tstation list [port]\n"
 	    "\tstation show name\n"
 	    "\tmsg list [-a] [port]\n"
-	    "\tmsg reply callsign text ...\n"
+	    "\tmsg reply [-p port] callsign text ...\n"
 	    "\tport list\n"
 	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
@@ -291,16 +291,26 @@ static void
 parse_reply(int argc, char *argv[])
 {
 	char *p;
+	int i = 2;
 
 	request = IMSG_CTL_MSG_REPLY;
 	memset(&reply, 0, sizeof(reply));
-	if (strlcpy(reply.to, argv[2], sizeof(reply.to)) >= sizeof(reply.to))
-		errx(1, "invalid callsign: %s", argv[2]);
+	if (strcmp(argv[i], "-p") == 0) {
+		if (argc < 6)
+			usage();
+		if (argv[3][0] == '\0' || strlcpy(reply.port, argv[3],
+		    sizeof(reply.port)) >= sizeof(reply.port))
+			errx(1, "invalid port: %s", argv[3]);
+		i += 2;
+	}
+	if (strlcpy(reply.to, argv[i], sizeof(reply.to)) >= sizeof(reply.to))
+		errx(1, "invalid callsign: %s", argv[i]);
 	for (p = reply.to; *p != '\0'; p++)
 		*p = toupper((unsigned char)*p);
 	if (!aprs_addressee_valid(reply.to))
-		errx(1, "invalid callsign: %s", argv[2]);
-	if (join_args(reply.text, sizeof(reply.text), argc - 3, argv + 3) ==
+		errx(1, "invalid callsign: %s", argv[i]);
+	i++;
+	if (join_args(reply.text, sizeof(reply.text), argc - i, argv + i) ==
 	    -1 || !aprs_msg_text_valid(reply.text))
 		errx(1, "a message is 1 to %d printable characters, without "
 		    "{, | or ~", APRS_MSG_TEXT_MAX);

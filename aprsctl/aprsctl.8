@@ -97,7 +97,7 @@ if it was for this station,
 if it has been rejected, and
 .Dq no
 if neither has been heard.
-.It Cm msg reply Ar callsign text ...
+.It Cm msg reply Oo Fl p Ar port Oc Ar callsign text ...
 Send a message from
 .Ic mycall
 to
@@ -110,16 +110,15 @@ without
 and
 .Sq ~ .
 .Pp
-It goes out on every port that has heard the station within three times the
-port's
-.Ic net-time .
-It takes the path that the port uses for messages from APRS-IS, described in
-.Xr aprsd.conf 5 ,
-which may have too few hops to reach a station that was heard through
-digipeaters.
-.Pp
-It goes to APRS-IS too if the station was also heard via the Internet in that
-time, or if no port that can send has heard it.
+It goes first to where the station was last heard, on a port or through
+APRS-IS, and then more widely, as described in
+.Xr aprsd 8 .
+With
+.Fl p ,
+it goes out only on
+.Ar port ,
+or only to APRS-IS if that is
+.Cm aprsis .
 If it cannot be sent anywhere, it is refused.
 .Pp
 Until it is acknowledged or rejected, it is sent up to 5 times in 7.5 minutes,

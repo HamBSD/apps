@@ -150,17 +150,36 @@ in
 .Xr aprsctl 8
 shows the messages for this station.
 .Pp
-The acknowledgement goes out on the port that heard the message, by its
-.Ic transmit via
-path.
-For a message from APRS-IS, it goes to APRS-IS, or on the port that last heard
-the sender if the sender is local to it, as described in
+Acknowledgements, and messages sent with
+.Xr aprsctl 8 ,
+go first to where the station was last heard:
+.Bl -bullet
+.It
+If it was heard on a port, on that port only.
+.It
+If it was heard through APRS-IS, or only in packets that an IGate sent on RF,
+to APRS-IS only.
+With no connection to APRS-IS, the port that heard the IGate is used.
+.It
+If it has not been heard, or was last heard on a port longer ago than three
+times the port's
+.Ic net-time ,
+on every port and to APRS-IS.
+.El
+.Pp
+A packet is often heard again from a digipeater, an IGate or APRS-IS.
+For a minute after a station has been heard, copies that came a longer way do
+not change where it is, and are not acknowledged.
+After that they do, so a mobile station is followed from one IGate to the next.
+.Pp
+If the first try was not enough, because a message is not answered or the
+other station repeats one that was acknowledged, the next goes out on every
+port that has heard the station within three times the port's
+.Ic net-time ,
+and to APRS-IS.
+.Pp
+Both use the port's path for messages from APRS-IS, which is described in
 .Xr aprsd.conf 5 .
-If the port is
-.Ic receive-only ,
-it goes to APRS-IS instead.
-A repeated message is acknowledged again, but on each port at most once in 30
-seconds.
 .Sh FILES
 .Bl -tag -width "/var/run/aprsd.sock" -compact
 .It Pa /etc/aprsd.conf

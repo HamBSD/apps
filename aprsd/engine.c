@@ -122,7 +122,8 @@ static void	 engine_gate_is(const struct aprsis_packet *, time_t);
 static int	 engine_gate_send(struct engine_port *, const char *,
 		    const char *, const char *, size_t, time_t);
 static int	 engine_rate(struct engine_port *, time_t);
-static struct engine_port *engine_ack_port(int, const char *, time_t);
+static int	 engine_tx_to(struct engine_port *, const struct ax25_addr *,
+		    int, const char *, size_t);
 
 __dead void
 engine_main(int parent_fd, int port_fd, struct passwd *pw)
@@ -646,70 +647,115 @@ engine_rate(struct engine_port *ep, time_t now)
 }
 
 /*
- * The port to send an ack on: the one that heard the message, or for one
- * from APRS-IS, the port that last heard its sender, if that is local to it.
- * Returns NULL if the ack should go to APRS-IS.
+ * Send a message or an ack on a port. Returns 1 if it was sent or queued, 0 if
+ * the port cannot send it, or -1 for an ack that is over GATE_RATE.
  */
-static struct engine_port *
-engine_ack_port(int port, const char *src, time_t now)
+static int
+engine_tx_to(struct engine_port *ep, const struct ax25_addr *src, int ack,
+    const char *buf, size_t len)
 {
-	struct engine_port *ep;
-	struct station *st = NULL;
+	time_t now = getmonotime();
 
-	if (port == PORT_APRSIS) {
-		if ((st = station_find(STATION_STATION, src)) == NULL ||
-		    st->rf_last == 0)
-			return NULL;
-		port = st->rf_port;
+	if (!ep->up || ep->conf.rxonly)
+		return 0;
+	if (ack && !engine_rate(ep, now)) {
+		log_warnx("port %s: more than %d gated packets and acks a "
+		    "minute; did not send an ack", ep->conf.name, GATE_RATE);
+		return -1;
 	}
-	if ((ep = engine_port_find(port)) == NULL || ep->conf.rxonly ||
-	    !ep->up || (st != NULL && !gate_local(st, ep, now)))
-		return NULL;
-	return ep;
+	if (engine_tx(ep, src, ep->conf.gate_path, ep->conf.gate_npath, buf,
+	    len) == -1)
+		return 0;
+	if (ack)
+		ep->gate_count++;
+	return 1;
 }
 
 /*
- * Ack a message from src to one of our callsigns. Each copy is acked, as the
- * last ack may have been lost, except those heard within SENT_WINDOW seconds
- * of it, which digipeaters and other IGates add. APRS-IS drops acks repeated
- * that soon. Returns 0 if an ack was sent or queued, or had been, or -1.
+ * Send a message or an ack to a station. First try only where it was last
+ * heard: on that port, or on APRS-IS for one near another IGate. When wide is
+ * set that has failed, or its answer was lost, so send wherever it was heard
+ * lately, and to APRS-IS. If it was not heard lately, or if all that is
+ * nowhere, send on every port, as an IGate may hear.
+ *
+ * r is how a message from it came, which is used if the station itself has
+ * never been heard, or NULL. port is PORT_ANY, or the only one to send on, and
+ * is set to the first that it was sent on. Returns how many there were.
  */
 int
-engine_ack(int port, const char *src, const struct aprs_message *m)
+engine_send_to(const struct ax25_addr *src, const char *to,
+    const struct route *r, int wide, int ack, const char *buf, size_t len,
+    int *port)
+{
+	struct engine_port *ep;
+	const struct station *st;
+	time_t now;
+	int all, is, n = 0, ret;
+
+	if (*port == PORT_APRSIS)
+		return engine_upload(src, buf, len) == 0;
+	if (*port != PORT_ANY)
+		return (ep = engine_port_find(*port)) != NULL &&
+		    engine_tx_to(ep, src, ack, buf, len) == 1;
+
+	now = getmonotime();
+	if ((st = station_find(STATION_STATION, to)) != NULL &&
+	    st->route.kind != ROUTE_NONE)
+		r = &st->route;
+	all = r == NULL;
+	if (r != NULL && r->kind == ROUTE_RF) {
+		if ((ep = engine_port_find(r->port)) == NULL ||
+		    now - r->time > gate_within(ep))
+			all = 1;
+		else if (!wide &&
+		    (ret = engine_tx_to(ep, src, ack, buf, len)) != 0) {
+			*port = ep->conf.id;
+			return ret == 1;
+		}
+	}
+
+	is = engine_upload(src, buf, len) == 0;
+	*port = PORT_APRSIS;
+	for (;;) {
+		TAILQ_FOREACH(ep, &eports, entry) {
+			if (!all && !(wide && st != NULL &&
+			    gate_heard_on(st, ep, now)) &&
+			    !(!is && r->kind == ROUTE_IGATE &&
+			    r->port == ep->conf.id))
+				continue;
+			if (engine_tx_to(ep, src, ack, buf, len) == 1 &&
+			    n++ == 0)
+				*port = ep->conf.id;
+		}
+		if (n > 0 || is || all)
+			break;
+		all = 1;
+	}
+	return n + is;
+}
+
+/*
+ * Ack a message from src to one of our callsigns, which came by r. Returns -1
+ * if it could not be sent.
+ */
+int
+engine_ack(const struct route *r, const char *src,
+    const struct aprs_message *m, int wide)
 {
 	struct ax25_addr a;
-	struct ax25_frame f;
-	struct engine_port *ep;
 	char buf[APRS_MAX_INFO];
-	time_t now;
 	ssize_t n;
+	int port = PORT_ANY;
 
 	if (!ax25_aton(m->addressee, &a) ||
-	    (n = aprs_compose_ack(buf, sizeof(buf), src, m)) == -1)
+	    (n = aprs_compose_ack(buf, sizeof(buf), src, m)) == -1 ||
+	    engine_send_to(&a, src, r, wide, 1, buf, n, &port) == 0)
 		return -1;
-	now = getmonotime();
-	if ((ep = engine_ack_port(port, src, now)) == NULL) {
-		if (engine_upload(&a, buf, n) == -1)
-			return -1;
+	if (port == PORT_APRSIS)
 		log_info("aprsis: acked message %s from %s", m->number, src);
-		return 0;
-	}
-
-	if (engine_frame(&f, &a, ep->conf.path, ep->conf.npath, buf, n) == -1)
-		return -1;
-	if (engine_sent(ep, &f, now))
-		return 0;
-	if (!engine_rate(ep, now)) {
-		log_warnx("port %s: more than %d gated packets and acks a "
-		    "minute; did not ack a message from %s", ep->conf.name,
-		    GATE_RATE, src);
-		return -1;
-	}
-	if (engine_send(ep, FILTER_ENGINE, HEARD_NOT, &f) == -1)
-		return -1;
-	ep->gate_count++;
-	log_info("port %s: acked message %s from %s", ep->conf.name,
-	    m->number, src);
+	else
+		log_info("port %s: acked message %s from %s",
+		    engine_port_find(port)->conf.name, m->number, src);
 	return 0;
 }
 
