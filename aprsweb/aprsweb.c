@@ -350,7 +350,12 @@ page_beacons(void)
 			printf("<td>%s ago", fmt_span(cb->last, now));
 		else
 			cell("never");
-		if (cb->killed)
+		if (cb->replaced) {
+			snprintf(buf, sizeof(buf), "%s by %s",
+			    cb->other_killed ? "killed" : "replaced",
+			    cb->other);
+			cell(buf);
+		} else if (cb->killed)
 			cell("killed");
 		else if (cb->next != 0)
 			printf("<td>in %s", fmt_span(now, cb->next));
@@ -433,7 +438,7 @@ page_json(void)
 	sep = "";
 	for (i = 0; i < nbeacons; i++) {
 		cb = &beacons[i];
-		if (!cb->has_pos || cb->killed)
+		if (!cb->has_pos || cb->killed || cb->replaced)
 			continue;
 		printf("%s{", sep);
 		name = cb->name;
@@ -571,6 +576,7 @@ receive(struct imsg *imsg)
 		cb->sensor[sizeof(cb->sensor) - 1] = '\0';
 		cb->text[sizeof(cb->text) - 1] = '\0';
 		cb->ports[sizeof(cb->ports) - 1] = '\0';
+		cb->other[sizeof(cb->other) - 1] = '\0';
 		return 0;
 	case IMSG_CTL_END:
 		return 1;
@@ -684,7 +690,7 @@ is_ours(const struct ctl_station *cs)
 		return 0;
 	for (i = 0; i < nbeacons; i++) {
 		cb = &beacons[i];
-		if (!cb->has_pos || cb->killed)
+		if (!cb->has_pos || cb->killed || cb->replaced)
 			continue;
 		if (cs->kind == STATION_STATION ?
 		    cb->type == BEACON_POSITION :

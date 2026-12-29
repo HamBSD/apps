@@ -45,10 +45,10 @@
 static char	 taken[64];
 
 void
-beacon_taken(const char *src, const char *name, int alive)
+beacon_taken(const char *src, const struct aprs_packet *pkt)
 {
-	snprintf(taken, sizeof(taken), "%s %s%s", src, name,
-	    alive ? "" : " killed");
+	snprintf(taken, sizeof(taken), "%s %s%s", src, pkt->name,
+	    pkt->alive ? "" : " killed");
 }
 
 /* A message from APRS-IS, or an ack on RF. Is it to go out everywhere? */

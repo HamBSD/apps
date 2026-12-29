@@ -26,11 +26,17 @@
 #include "aprs.h"
 #include "shared.h"
 
-/* An object to add, or to replace the one of the same name with. */
+/*
+ * An object to add, or to replace the one of the same name with. Adopting one
+ * uses only the name, kind, ports and path, moving one the name and position,
+ * and killing one the name and force.
+ */
 struct object_req {
 	char			 name[APRS_NAME_MAX + 1];
 	int			 kind;		/* enum object_kind, or
 						   OBJECT_KIND_ANY */
+	int			 force;		/* whatever another station
+						   sends with the name */
 	long			 lat;		/* microdegrees */
 	long			 lon;
 	char			 symtable;
@@ -50,5 +56,11 @@ struct object_req {
 };
 
 int			 object_add(const struct object_req *, char *, size_t);
+int			 object_move(const struct object_req *, char *, size_t);
+int			 object_kill(const struct object_req *, char *, size_t);
+int			 object_rm(const char *, char *, size_t);
+int			 object_adopt(const struct object_req *, char *,
+			    size_t);
+int			 object_restore(const char *, char *, size_t);
 
 #endif /* OBJECT_H */

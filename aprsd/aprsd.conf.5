@@ -877,7 +877,7 @@ started.
 .El
 .El
 .Pp
-Objects can also be added, replaced and killed with
+Objects can also be added, changed and killed with
 .Xr aprsctl 8 .
 Such a change is sent at once and repeated at growing intervals, starting at
 a 32nd of the port's
@@ -892,8 +892,10 @@ If another station sends or kills an object or item with the same name as a
 temporary or mobile object of this station, on RF or on APRS-IS, it has taken
 the name over.
 This station then stops sending its own, and logs that.
-To take the name back, add it again with
-.Xr aprsctl 8 .
+The object is kept as replaced:
+.Xr aprsctl 8
+shows by whom, and can restore it, adopt the other station's in its place, or
+remove it.
 One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.

@@ -45,7 +45,8 @@
  * are often lost, so a change is uploaded once.
  *
  * When another station sends an object or item with the name of one of
- * ours, alive or killed, ours is forgotten, unless it is permanent.
+ * ours, alive or killed, ours is not sent any more, unless it is permanent.
+ * It is kept as replaced, and can be sent again or killed: see object.c.
  *
  * While a port or APRS-IS is down, what is due there waits until it is
  * back, so a change or a kill is not missed. So does our position while it
@@ -88,7 +89,6 @@ static void	 beacon_record(struct beacon *, int, time_t, const char *,
 		    size_t);
 static void	 beacon_earliest(struct beacon *);
 static void	 beacon_send(struct beacon *, time_t);
-static void	 beacon_forget(struct beacon *);
 static void	 beacon_rearm(int);
 static ssize_t	 beacon_compose(const struct beacon *, char *, size_t);
 static int	 beacon_uploads(const struct beacon_conf *);
@@ -610,7 +610,7 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	b->conf = *bc;
 	if (b->conf.set == 0)
 		b->conf.set = time(NULL);
-	b->killed = 0;
+	b->killed = b->replaced = 0;
 	if (runtime)
 		log_info("%s %s set", beacon_what(bc), bc->name);
 	if (started) {
@@ -665,13 +665,18 @@ beacon_set_position(long lat, long lon, int has_alt, long alt, char *err,
 	return 0;
 }
 
-/* Note where a beacon goes: its ports, and APRS-IS. */
+/*
+ * Note where a beacon goes: its ports, and APRS-IS, or nowhere if it is
+ * replaced.
+ */
 static void
 beacon_slots(struct beacon *b)
 {
 	struct engine_port *ep;
 
 	memset(b->slots, 0, sizeof(b->slots));
+	if (b->replaced)
+		return;
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if ((b->conf.ports & (1U << ep->conf.id)) && !ep->conf.rxonly)
 			b->slots[ep->conf.id].active = 1;
@@ -710,7 +715,8 @@ beacon_earliest(struct beacon *b)
 			b->next = b->slots[i].next;
 }
 
-static void
+/* Drop a beacon, and send nothing more about it. */
+void
 beacon_forget(struct beacon *b)
 {
 	TAILQ_REMOVE(&beacons, b, entry);
@@ -719,8 +725,9 @@ beacon_forget(struct beacon *b)
 }
 
 /*
- * Kill an object: send it killed a few times, then forget it. Returns 0, or
- * -1 if there is no such object alive.
+ * Kill an object: send it killed a few times, then forget it. If it was
+ * replaced, this takes the other station's off maps. Returns 0, or -1 if there
+ * is no such object alive.
  */
 int
 beacon_kill(const char *name)
@@ -731,6 +738,10 @@ beacon_kill(const char *name)
 	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL || b->killed)
 		return -1;
 	log_info("%s %s killed", beacon_what(&b->conf), name);
+	if (b->replaced) {
+		b->replaced = 0;
+		beacon_slots(b);
+	}
 	b->killed = 1;
 	b->killed_time = time(NULL);
 	beacon_changed(b);
@@ -754,16 +765,33 @@ beacon_kill(const char *name)
  * each station.
  */
 void
-beacon_taken(const char *src, const char *name, int alive)
+beacon_taken(const char *src, const struct aprs_packet *pkt)
 {
 	struct beacon *b;
+	struct beacon_other *o;
 
-	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL ||
+	if ((b = beacon_find(BEACON_OBJECT, pkt->name)) == NULL ||
 	    b->conf.kind == OBJECT_PERMANENT || engine_own_call(src))
 		return;
-	log_info("%s %s %s by %s, not sent any more", beacon_what(&b->conf),
-	    name, alive ? "taken over" : "killed", src);
-	beacon_forget(b);
+	if (!b->replaced)
+		log_info("object %s %s by %s, not sent any more", pkt->name,
+		    pkt->alive ? "replaced" : "killed", src);
+	if (b->killed)
+		beacon_forget(b);
+	else {
+		b->replaced = 1;
+		o = &b->other;
+		strlcpy(o->owner, src, sizeof(o->owner));
+		o->alive = pkt->alive;
+		o->permanent = pkt->permanent;
+		o->heard = getmonotime();
+		o->pos = pkt->pos;
+		o->pos.comment = NULL;
+		snprintf(o->text, sizeof(o->text), "%.*s", (int)pkt->textlen,
+		    pkt->textlen > 0 ? pkt->text : "");
+		beacon_slots(b);
+		b->next = 0;
+	}
 	if (started)
 		beacon_rearm(0);
 }

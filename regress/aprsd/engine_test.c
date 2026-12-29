@@ -592,10 +592,16 @@ test_queries(void)
 	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:;CAR      *111111z5709.00N/00206.00W&\n"
 	    "vhf: N0CALL-10>APBSDD,WIDE1-1:;VAN      *111111z5709.00N/00206.00W&\n");
+	/* One that another station has replaced is not ours to send. */
 	beacon_find(BEACON_OBJECT, "CAR")->conf.kind = OBJECT_TEMPORARY;
 	beacon_find(BEACON_OBJECT, "VAN")->conf.kind = OBJECT_TEMPORARY;
-	beacon_taken("G4AAA", "CAR", 1);
-	beacon_taken("G4AAA", "VAN", 1);
+	rf(vhf, "G4AAA", NULL, S(";CAR      *111111z5709.00N/00206.00W&"));
+	rf(vhf, "G4AAA", NULL, S(";VAN      _291200z5709.00N/00206.00W&"));
+	out[0] = '\0';
+	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSO"));
+	SENT("");
+	beacon_forget(beacon_find(BEACON_OBJECT, "CAR"));
+	beacon_forget(beacon_find(BEACON_OBJECT, "VAN"));
 	/* Others are ignored. */
 	ask(vhf, "G4AAA", NULL, S(":N0CALL-10:?APRSD"));
 	ask(vhf, "G4AAA", NULL, S("?WX?"));

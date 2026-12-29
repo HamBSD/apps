@@ -82,7 +82,7 @@ static void		 show_frame(struct imsg *);
 static void		 add_note(char *, size_t, const char *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
 static int		 parse_kind(const char *);
-static int		 parse_object_opts(int, char *[]);
+static int		 parse_object_opts(int, char *[], const char *);
 static void		 parse_object(int, char *[]);
 static void		 parse_callsign(const char *, char *, size_t);
 static int		 parse_to(int, char *[]);
@@ -113,9 +113,13 @@ usage(void)
 	    "\tbeacon list\n"
 	    "\tposition set lat lon [altitude metres]\n"
 	    "\tobject list\n"
-	    "\tobject add [-p port] [-v path] [kind] name lat lon symbol\n"
+	    "\tobject add [-f] [-p port] [-v path] [kind] name lat lon symbol\n"
 	    "\t    [comment ...]\n"
-	    "\tobject kill name\n", __progname);
+	    "\tobject move name lat lon\n"
+	    "\tobject kill [-f] name\n"
+	    "\tobject rm name\n"
+	    "\tobject adopt [kind] name\n"
+	    "\tobject restore name\n", __progname);
 	exit(1);
 }
 
@@ -164,7 +168,7 @@ main(int argc, char *argv[])
 
 	if (imsgbuf_init(&ibuf, fd) == -1)
 		err(1, "imsgbuf_init");
-	if (request == IMSG_CTL_OBJECT_ADD || request == IMSG_CTL_OBJECT_KILL)
+	if (oreq.name[0] != '\0')
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &oreq,
 		    sizeof(oreq));
 	else if (request == IMSG_CTL_POSITION_SET)
@@ -295,17 +299,20 @@ parse_kind(const char *arg)
 }
 
 /*
- * Parse the options of object add, which start at argv[2]. Returns the index
- * of the argument after them.
+ * Parse the options of an object command, which start at argv[2]. Returns the
+ * index of the argument after them.
  */
 static int
-parse_object_opts(int argc, char *argv[])
+parse_object_opts(int argc, char *argv[], const char *opts)
 {
 	int ch, none = 0;
 
 	optreset = optind = 1;
-	while ((ch = getopt(argc - 1, argv + 1, "p:v:")) != -1) {
+	while ((ch = getopt(argc - 1, argv + 1, opts)) != -1) {
 		switch (ch) {
+		case 'f':
+			oreq.force = 1;
+			break;
 		case 'p':
 			oreq.has_ports = 1;
 			if (strcmp(optarg, "none") == 0) {
@@ -339,7 +346,22 @@ parse_object_opts(int argc, char *argv[])
 static void
 parse_object(int argc, char *argv[])
 {
-	int i;
+	/* The arguments after any kind: how few, and how many, or 0. */
+	static const struct {
+		const char	*name;
+		uint32_t	 request;
+		int		 min;
+		int		 max;
+	} cmds[] = {
+		{ "add",	IMSG_CTL_OBJECT_ADD,		4, 0 },
+		{ "adopt",	IMSG_CTL_OBJECT_ADOPT,		1, 1 },
+		{ "kill",	IMSG_CTL_OBJECT_KILL,		1, 1 },
+		{ "move",	IMSG_CTL_OBJECT_MOVE,		3, 3 },
+		{ "restore",	IMSG_CTL_OBJECT_RESTORE,	1, 1 },
+		{ "rm",		IMSG_CTL_OBJECT_RM,		1, 1 }
+	};
+	const int n = sizeof(cmds) / sizeof(cmds[0]);
+	int i, max, min;
 
 	memset(&oreq, 0, sizeof(oreq));
 	oreq.kind = OBJECT_KIND_ANY;
@@ -350,29 +372,39 @@ parse_object(int argc, char *argv[])
 	}
 	if (argc < 3)
 		usage();
-	i = 2;
-	if (strcmp(argv[1], "kill") == 0)
-		request = IMSG_CTL_OBJECT_KILL;
-	else if (strcmp(argv[1], "add") == 0) {
-		request = IMSG_CTL_OBJECT_ADD;
-		i = parse_object_opts(argc, argv);
-		if (i < argc &&
-		    (oreq.kind = parse_kind(argv[i])) != OBJECT_KIND_ANY)
-			i++;
-	} else
+	for (i = 0; i < n; i++)
+		if (strcmp(argv[1], cmds[i].name) == 0)
+			break;
+	if (i == n)
 		usage();
+	request = cmds[i].request;
+	min = cmds[i].min;
+	max = cmds[i].max;
+
+	i = 2;
+	if (request == IMSG_CTL_OBJECT_ADD)
+		i = parse_object_opts(argc, argv, "fp:v:");
+	else if (request == IMSG_CTL_OBJECT_KILL)
+		i = parse_object_opts(argc, argv, "f");
+	if (i < argc && (request == IMSG_CTL_OBJECT_ADD ||
+	    (request == IMSG_CTL_OBJECT_ADOPT && argc == 4)) &&
+	    (oreq.kind = parse_kind(argv[i])) != OBJECT_KIND_ANY)
+		i++;
 	argc -= i;
 	argv += i;
-	if (request == IMSG_CTL_OBJECT_ADD ? argc < 4 : argc != 1)
+	if (argc < min || (max != 0 && argc > max))
 		usage();
 
 	if (!aprs_object_name_valid(argv[0]))
 		errx(1, "invalid object name: %s", argv[0]);
 	strlcpy(oreq.name, argv[0], sizeof(oreq.name));
-	if (request == IMSG_CTL_OBJECT_KILL)
+	if (min < 3)
 		return;
 
 	parse_latlon(argv[1], argv[2], &oreq.lat, &oreq.lon);
+	if (request == IMSG_CTL_OBJECT_MOVE)
+		return;
+
 	if (aprs_parse_symbol(argv[3], &oreq.symtable, &oreq.symcode) == -1)
 		errx(1, "invalid symbol: %s", argv[3]);
 	if (join_args(oreq.text, sizeof(oreq.text), argc - 4, argv + 4) ==
@@ -559,6 +591,7 @@ show(struct imsg *imsg, time_t now, int *header)
 		cb.sensor[sizeof(cb.sensor) - 1] = '\0';
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
 		cb.path[sizeof(cb.path) - 1] = '\0';
+		cb.other[sizeof(cb.other) - 1] = '\0';
 		if (objects_only && cb.type != BEACON_OBJECT)
 			return 0;
 		if (!(*header)++)
@@ -964,8 +997,6 @@ fmt_age(time_t t, time_t now)
 static void
 add_note(char *note, size_t len, const char *text)
 {
-	if (text[0] == '\0')
-		return;
 	strlcat(note, note[0] == '\0' ? "(" : ", ", len);
 	strlcat(note, text, len);
 }
@@ -974,7 +1005,7 @@ static void
 show_beacon(const struct ctl_beacon *cb, time_t now)
 {
 	const char *type;
-	char buf[STATION_PATH_MAX + 4], next[32], note[256], pos[48];
+	char buf[STATION_PATH_MAX + 16], next[32], note[256], pos[48];
 	char text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
 
 	if (!cb->has_pos)
@@ -1004,7 +1035,12 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	    cb->last != 0 ? fmt_age(cb->last, now) : "never", next,
 	    cb->ports[0] != '\0' ? cb->ports : APRSD_PORT_APRSIS " only");
 	note[0] = '\0';
-	add_note(note, sizeof(note), cb->killed ? "killed" : "");
+	if (cb->replaced) {
+		snprintf(buf, sizeof(buf), "%s by %s",
+		    cb->other_killed ? "killed" : "replaced", cb->other);
+		add_note(note, sizeof(note), buf);
+	} else if (cb->killed)
+		add_note(note, sizeof(note), "killed");
 	if (cb->sensor[0] != '\0') {
 		snprintf(buf, sizeof(buf), "%s%s", cb->sensor,
 		    cb->fix ? "" : " has no fix");

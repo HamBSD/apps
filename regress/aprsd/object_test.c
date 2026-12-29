@@ -16,18 +16,22 @@
 
 #include <sys/types.h>
 #include <sys/queue.h>
+#include <sys/tree.h>
 
 #include <event.h>
 #include <imsg.h>
 #include <stdio.h>
 #include <string.h>
+#include <time.h>
 
 #include <ham/ax25.h>
 
 #include "aprs.h"
 #include "aprsd.h"
 #include "fake.h"
+#include "mkframe.h"
 #include "object.h"
+#include "state.h"
 #include "test.h"
 
 /* What aprsctl can do to our objects. */
@@ -105,6 +109,250 @@ test_add(void)
 	CHECK(bc->kind == OBJECT_TEMPORARY && bc->ports == 1 && !bc->has_path);
 }
 
+/* Hear a packet on RF. */
+static void
+hear(const char *src, const char *info)
+{
+	struct ax25_frame f;
+
+	mkframe(&f, src, "APRS", NULL, info, strlen(info));
+	state_heard(0, &f, fake_now);
+}
+
+#define THEIRS(name, k, ts)	";" name k ts "5709.00N/00205.00Wntheirs|x"
+
+/* What is sent under a name in use, and when a name can be taken. */
+static void
+test_add_taken(void)
+{
+	struct object_req req;
+
+	/* One that was only heard needs -f. */
+	hear("G4AAA", THEIRS("PARK     ", "*", "291200z"));
+	req = mkreq("PARK", 1000000, "ours");
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "G4AAA") != NULL && strstr(err, "-f") != NULL);
+	CHECK(beacon_find(BEACON_OBJECT, "PARK") == NULL);
+	req.kind = OBJECT_PERMANENT;
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	req.force = 1;
+	req.kind = OBJECT_KIND_ANY;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	/* Once we send it, a change does not. */
+	req.force = 0;
+	req.lat = 2000000;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(conf_of("PARK")->lat == 2000000);
+
+	/* It does if they send it again. */
+	hear("G4AAA", THEIRS("PARK     ", "*", "291200z"));
+	CHECK(beacon_find(BEACON_OBJECT, "PARK")->replaced);
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	/* But not once they kill it. */
+	hear("G4AAA", THEIRS("PARK     ", "_", "291200z"));
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(!beacon_find(BEACON_OBJECT, "PARK")->replaced);
+
+	/* An item counts as well, and our own copies do not. */
+	hear("G4AAA", ")CAR!5709.00N/00205.00Wn");
+	hear("N0CALL-10", ";VAN      *291200z5709.00N/00205.00Wn");
+	req = mkreq("CAR", 0, "");
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	req = mkreq("VAN", 0, "");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+
+	/* Theirs is permanent: only a permanent one goes beside it. */
+	hear("G4AAA", THEIRS("GB3AA    ", "*", "111111z"));
+	req = mkreq("GB3AA", 0, "");
+	req.force = 1;
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "permanent object of G4AAA") != NULL);
+	req.force = 0;
+	req.kind = OBJECT_PERMANENT;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	hear("G4AAA", THEIRS("GB3AA    ", "*", "111111z"));
+	CHECK(!beacon_find(BEACON_OBJECT, "GB3AA")->replaced);
+	/* Nor can ours be changed to another kind. */
+	req.kind = OBJECT_MOBILE;
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	CHECK(conf_of("GB3AA")->kind == OBJECT_PERMANENT);
+}
+
+static void
+test_move(void)
+{
+	struct object_req req;
+	struct beacon_conf *bc;
+
+	req = mkreq("RALLY", 1000000, "lead");
+	req.kind = OBJECT_MOBILE;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	bc = conf_of("RALLY");
+	bc->set = 1;
+	bc->has_alt = 1;
+	req = mkreq("RALLY", 3000000, "");
+	req.lon = 4000000;
+	req.symcode = 0;
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	bc = conf_of("RALLY");
+	CHECK(bc->lat == 3000000 && bc->lon == 4000000);
+	CHECK(!bc->has_alt);
+	CHECK(bc->symcode == 'r' && bc->kind == OBJECT_MOBILE);
+	CHECK_STR(bc->text, "lead");
+	CHECK(time(NULL) - bc->set < 60);
+
+	req.lat = 91000000;
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+	CHECK(conf_of("RALLY")->lat == 3000000);
+	req = mkreq("NONE", 0, "");
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+
+	hear("G4AAA", THEIRS("RALLY    ", "*", "291200z"));
+	/* It moves as the other station has it, and is ours again. */
+	req = mkreq("RALLY", 5000000, "");
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	bc = conf_of("RALLY");
+	CHECK(!beacon_find(BEACON_OBJECT, "RALLY")->replaced);
+	CHECK(bc->lat == 5000000 && bc->lon == 0);
+	CHECK(bc->symcode == 'n' && bc->kind == OBJECT_MOBILE);
+	CHECK_STR(bc->text, "theirs");
+	CHECK(time(NULL) - bc->set < 60);
+
+	/* Not if it is permanent or was killed. */
+	hear("G4AAA", THEIRS("RALLY    ", "*", "111111z"));
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+	CHECK_STR(err, "RALLY is a permanent object of G4AAA");
+	hear("G4AAA", THEIRS("RALLY    ", "_", "111111z"));
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+	CHECK_STR(err, "RALLY was killed by G4AAA: restore it first");
+}
+
+static void
+test_restore(void)
+{
+	struct beacon *b;
+	time_t set;
+
+	/* RALLY was replaced in test_move(). */
+	b = beacon_find(BEACON_OBJECT, "RALLY");
+	CHECK(b->replaced);
+	set = b->conf.set = 12345;
+	CHECK(object_restore("RALLY", err, sizeof(err)) == 0);
+	CHECK(!b->replaced && b->conf.lat == 5000000 && b->conf.set == set);
+	fake_ntx = 0;
+	beacon_run();
+	CHECK(fake_ntx > 0);
+	CHECK(object_restore("RALLY", err, sizeof(err)) == -1);
+	CHECK(object_restore("NONE", err, sizeof(err)) == -1);
+
+	/* After a kill, but not over a permanent one. */
+	hear("G4AAA", THEIRS("RALLY    ", "_", "291200z"));
+	CHECK(b->replaced && !b->other.alive);
+	CHECK(object_restore("RALLY", err, sizeof(err)) == 0);
+	hear("G4AAA", THEIRS("RALLY    ", "*", "111111z"));
+	CHECK(b->replaced);
+	CHECK(object_restore("RALLY", err, sizeof(err)) == -1);
+	CHECK(strstr(err, "permanent object of G4AAA") != NULL);
+	hear("G4AAA", THEIRS("RALLY    ", "_", "111111z"));
+	CHECK(object_restore("RALLY", err, sizeof(err)) == 0);
+}
+
+static void
+test_kill(void)
+{
+	struct object_req req;
+	struct beacon *b;
+
+	req = mkreq("BOAT", 1000000, "ours");
+	CHECK(object_kill(&req, err, sizeof(err)) == -1);
+	CHECK(object_rm("BOAT", err, sizeof(err)) == -1);
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(object_rm("BOAT", err, sizeof(err)) == -1);
+	CHECK(strstr(err, "kill it") != NULL);
+
+	/* Theirs is only killed by force. */
+	hear("G4AAA", THEIRS("BOAT     ", "*", "291200z"));
+	CHECK(object_kill(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "replaced by G4AAA") != NULL);
+	b = beacon_find(BEACON_OBJECT, "BOAT");
+	CHECK(b->replaced && !b->killed);
+	/* Let the others go out first. */
+	beacon_run();
+	fake_ntx = 0;
+	CHECK(object_rm("BOAT", err, sizeof(err)) == 0);
+	CHECK(beacon_find(BEACON_OBJECT, "BOAT") == NULL);
+	beacon_run();
+	CHECK(fake_ntx == 0);
+
+	req.force = 1;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	hear("G4AAA", THEIRS("BOAT     ", "*", "291200z"));
+	CHECK(fake_ntx == 0);
+	CHECK(object_kill(&req, err, sizeof(err)) == 0);
+	beacon_run();
+	CHECK(fake_ntx == 1);
+	CHECK(strncmp(fake_last, ";BOAT     _", 11) == 0);
+	/* Once it is being killed there is nothing left to do. */
+	CHECK(object_kill(&req, err, sizeof(err)) == -1);
+	CHECK(object_rm("BOAT", err, sizeof(err)) == -1);
+}
+
+static void
+test_adopt(void)
+{
+	struct object_req req;
+	struct beacon *b;
+	struct beacon_conf *bc;
+
+	/* One that was never ours. */
+	fake_now += 10;
+	hear("G4AAA", THEIRS("FETE     ", "*", "291200z"));
+	req = mkreq("FETE", 0, "");
+	req.kind = OBJECT_PERMANENT;
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+	req.kind = OBJECT_KIND_ANY;
+	fake_now += 100;
+	CHECK(object_adopt(&req, err, sizeof(err)) == 0);
+	bc = conf_of("FETE");
+	CHECK(bc->kind == OBJECT_TEMPORARY && bc->ports == 1);
+	CHECK(bc->lat == 57150000 && bc->symcode == 'n');
+	/* A | may not be sent, so the comment ends there. */
+	CHECK_STR(bc->text, "theirs");
+	/* That is where it was when we heard it. */
+	CHECK(time(NULL) - bc->set >= 100 && time(NULL) - bc->set < 160);
+	/* The one that we send now is not theirs. */
+	hear("N0CALL-10", ";FETE     *291200z5709.00N/00205.00Wn");
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+
+	/* Ours keeps its kind, ports and path. */
+	req = mkreq("BIKE", 1000000, "ours");
+	req.kind = OBJECT_MOBILE;
+	req.has_ports = 1;
+	req.ports = 2;
+	req.has_path = 1;
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "BIKE");
+	/* An IGate sent this one, so the station list does not have it. */
+	hear("AA1A", "}G4AAA>APRS,TCPIP,AA1A*:" THEIRS("BIKE     ", "*",
+	    "291200z"));
+	CHECK(station_find(STATION_OBJECT, "BIKE") == NULL);
+	CHECK(b->replaced);
+	req = mkreq("BIKE", 0, "");
+	CHECK(object_adopt(&req, err, sizeof(err)) == 0);
+	CHECK(!b->replaced && b->conf.lat == 57150000);
+	CHECK(b->conf.kind == OBJECT_MOBILE && b->conf.ports == 2);
+	CHECK(b->conf.has_path);
+	CHECK_STR(b->conf.text, "theirs");
+
+	/* Not one that is permanent, was killed or was never heard. */
+	hear("G4AAA", THEIRS("BIKE     ", "*", "111111z"));
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+	hear("G4AAA", THEIRS("BIKE     ", "_", "111111z"));
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+	req = mkreq("NONE", 0, "");
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+}
+
 int
 main(void)
 {
@@ -114,8 +362,14 @@ main(void)
 	fake_aprsis = fake_aprsis_up = 1;
 	event_init();
 	beacon_init();
+	state_init(&fake_mycall, 0);
 
 	test_add();
+	test_add_taken();
+	test_move();
+	test_restore();
+	test_kill();
+	test_adopt();
 
 	TEST_DONE();
 }

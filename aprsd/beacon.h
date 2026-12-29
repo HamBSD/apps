@@ -95,6 +95,16 @@ struct beacon_sent {
 	struct aprs_position	 pos;		/* rounded, as others get it */
 };
 
+/* What another station last sent under the name of an object of ours. */
+struct beacon_other {
+	char			 owner[STATION_NAME_MAX];
+	int			 alive;
+	int			 permanent;
+	time_t			 heard;		/* from getmonotime() */
+	struct aprs_position	 pos;		/* pos.comment is not used */
+	char			 text[STATION_TEXT_MAX];
+};
+
 /* A beacon and when to send it. Times are from getmonotime(). */
 struct beacon {
 	TAILQ_ENTRY(beacon)	 entry;
@@ -108,6 +118,13 @@ struct beacon {
 	 */
 	int			 killed;
 	time_t			 killed_time;
+
+	/*
+	 * Set when another station has taken over an object. It is not sent,
+	 * but is kept so that it can be restored.
+	 */
+	int			 replaced;
+	struct beacon_other	 other;
 
 	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
 	time_t			 last;
@@ -142,7 +159,8 @@ int			 beacon_add(const struct beacon_conf *, int, char *,
 int			 beacon_set_position(long, long, int, long, char *,
 			    size_t);
 int			 beacon_kill(const char *);
-void			 beacon_taken(const char *, const char *, int);
+void			 beacon_forget(struct beacon *);
+void			 beacon_taken(const char *, const struct aprs_packet *);
 struct beacon		*beacon_first(void);
 struct beacon		*beacon_next(struct beacon *);
 struct beacon		*beacon_find(enum beacon_type, const char *);

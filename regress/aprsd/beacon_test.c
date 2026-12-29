@@ -77,6 +77,34 @@ add_kind(const char *name, enum object_kind kind, time_t set)
 	return beacon_find(BEACON_OBJECT, name);
 }
 
+/* Another station sends an object, or kills it. */
+static void
+taken(const char *src, const char *name, int alive)
+{
+	struct aprs_packet pkt;
+
+	memset(&pkt, 0, sizeof(pkt));
+	pkt.type = APRS_OBJECT;
+	pkt.has_pos = 1;
+	strlcpy(pkt.name, name, sizeof(pkt.name));
+	pkt.alive = alive;
+	beacon_taken(src, &pkt);
+}
+
+/* Has another station replaced one of ours? Forget it if so. */
+static int
+replaced(const char *name)
+{
+	struct beacon *b;
+
+	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL || !b->replaced)
+		return 0;
+	CHECK(b->next == 0 && !b->killed);
+	beacon_forget(b);
+	CHECK(beacon_find(BEACON_OBJECT, name) == NULL);
+	return 1;
+}
+
 /* How many packets does the port send of all that is due? */
 static int
 sends(void)
@@ -93,40 +121,57 @@ test_taken(void)
 	add(BEACON_OBJECT, "NET", 1);
 	CHECK(sends());
 	add(BEACON_OBJECT, "NET", 1);
-	beacon_taken("G4AAA", "NET", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+	taken("G4AAA", "NET", 1);
+	CHECK(beacon_find(BEACON_OBJECT, "NET")->replaced);
 	CHECK(!sends());
+	CHECK(beacon_objects(&fake_ports[0]) == 0);
 
 	/* Adding it again takes the name back. */
 	add(BEACON_OBJECT, "NET", 1);
 	CHECK(sends());
+	CHECK(!beacon_find(BEACON_OBJECT, "NET")->replaced);
 
 	/* Our own copies, from mycall or a port's callsign, do not count. */
-	beacon_taken("N0CALL-10", "NET", 1);
-	beacon_taken("N0CALL-11", "NET", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
+	taken("N0CALL-10", "NET", 1);
+	taken("N0CALL-11", "NET", 1);
+	CHECK(!beacon_find(BEACON_OBJECT, "NET")->replaced);
 	/* Nor do other names, but another SSID is another station. */
-	beacon_taken("G4AAA", "NET2", 1);
-	beacon_taken("G4AAA", "net", 1);
-	beacon_taken("G4AAA", "", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
+	taken("G4AAA", "NET2", 1);
+	taken("G4AAA", "net", 1);
+	taken("G4AAA", "", 1);
+	CHECK(!beacon_find(BEACON_OBJECT, "NET")->replaced);
 	CHECK(beacon_find(BEACON_POSITION, "") != NULL);
-	beacon_taken("N0CALL-12", "NET", 1);
+	taken("N0CALL-12", "NET", 1);
+	CHECK_STR(beacon_find(BEACON_OBJECT, "NET")->other.owner, "N0CALL-12");
+	taken("G4AAA", "NET", 0);
+	CHECK_STR(beacon_find(BEACON_OBJECT, "NET")->other.owner, "G4AAA");
+	CHECK(!beacon_find(BEACON_OBJECT, "NET")->other.alive);
+	CHECK(replaced("NET"));
+	CHECK(!sends());
+
+	/* One that was replaced can still be killed. */
+	add_kind("NET", OBJECT_MOBILE, 0);
+	CHECK(sends());
+	taken("G4AAA", "NET", 1);
+	CHECK(beacon_kill("NET") == 0);
+	CHECK(sends() == 1);
+	CHECK(strncmp(fake_last, ";NET      _", 11) == 0);
+	taken("G4AAA", "NET", 1);
 	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
 
 	/* Another station's kill stops ours too, but our own does not. */
 	add(BEACON_OBJECT, "NET", 1);
-	beacon_taken("N0CALL-10", "NET", 0);
-	beacon_taken("N0CALL-11", "NET", 0);
-	CHECK(beacon_find(BEACON_OBJECT, "NET") != NULL);
-	beacon_taken("G4AAA", "NET", 0);
-	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
+	taken("N0CALL-10", "NET", 0);
+	taken("N0CALL-11", "NET", 0);
+	CHECK(!beacon_find(BEACON_OBJECT, "NET")->replaced);
+	taken("G4AAA", "NET", 0);
 	CHECK(!sends());
+	CHECK(replaced("NET"));
 
 	/* The kill of one that is taken over is not sent. */
 	add(BEACON_OBJECT, "NET", 1);
 	CHECK(beacon_kill("NET") == 0);
-	beacon_taken("G4AAA", "NET", 1);
+	taken("G4AAA", "NET", 1);
 	CHECK(beacon_find(BEACON_OBJECT, "NET") == NULL);
 	CHECK(!sends());
 }
@@ -153,7 +198,7 @@ test_kinds(void)
 	b->killed_time = 86400;
 	CHECK(sends() == 1);
 	CHECK_STR(fake_last, ";RALLY    _020000z0000.00N/00000.00Er");
-	beacon_taken("G4AAA", "RALLY", 0);
+	taken("G4AAA", "RALLY", 0);
 
 	/* A temporary one has the current time, whatever it was set to. */
 	add_kind("PARK", OBJECT_TEMPORARY, 776700);
@@ -166,23 +211,23 @@ test_kinds(void)
 		strftime(now, sizeof(now), "%d%H%Mz", gmtime(&t));
 	} while (strcmp(old, now) != 0);
 	CHECK(strncmp(ts, now, strcmp(now, "111111z") == 0 ? 5 : 7) == 0);
-	beacon_taken("G4AAA", "PARK", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "PARK") == NULL);
+	taken("G4AAA", "PARK", 1);
+	CHECK(replaced("PARK"));
 
 	/* Nobody takes a permanent one, even while it is being killed. */
 	add_kind("GB3AA", OBJECT_PERMANENT, 776700);
 	CHECK(sends() == 1);
 	CHECK_STR(fake_last, ";GB3AA    *111111z0000.00N/00000.00Er");
-	beacon_taken("G4AAA", "GB3AA", 1);
-	beacon_taken("G4AAA", "GB3AA", 0);
+	taken("G4AAA", "GB3AA", 1);
+	taken("G4AAA", "GB3AA", 0);
 	CHECK(beacon_find(BEACON_OBJECT, "GB3AA") != NULL);
 	CHECK(beacon_kill("GB3AA") == 0);
-	beacon_taken("G4AAA", "GB3AA", 1);
+	taken("G4AAA", "GB3AA", 1);
 	CHECK(sends() == 1);
 	CHECK_STR(fake_last, ";GB3AA    _111111z0000.00N/00000.00Er");
 	add_kind("GB3AA", OBJECT_TEMPORARY, 0);
-	beacon_taken("G4AAA", "GB3AA", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "GB3AA") == NULL);
+	taken("G4AAA", "GB3AA", 1);
+	CHECK(replaced("GB3AA"));
 
 	bc.kind = -1;
 	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
@@ -221,7 +266,8 @@ test_path(void)
 	bc.ports = 0;
 	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
 
-	beacon_taken("G4AAA", "NET", 1);
+	taken("G4AAA", "NET", 1);
+	CHECK(replaced("NET"));
 	fake_ports[0].conf.npath = 0;
 }
 
@@ -593,9 +639,13 @@ test_net_time(void)
 	CHECK(n == max);
 	for (i = 1; i < max; i++) {
 		snprintf(name, sizeof(name), "OBJ%d", i);
-		beacon_taken("G4AAA", name, 1);
+		taken("G4AAA", name, 1);
+		replaced(name);
 	}
-	beacon_taken("G4AAA", "MORE", 1);
+	taken("G4AAA", "MORE", 1);
+	/* Nor do replaced ones count. */
+	CHECK(beacon_objects(&fake_ports[0]) == 0);
+	CHECK(replaced("MORE"));
 }
 
 /* When the list is full, a killed one can make room for a new one. */
@@ -638,11 +688,11 @@ main(void)
 	event_init();
 	/* APRS-IS may be heard before the configuration is complete. */
 	add(BEACON_OBJECT, "EARLY", 0);
-	beacon_taken("G4AAA", "EARLY", 1);
-	CHECK(beacon_find(BEACON_OBJECT, "EARLY") == NULL);
+	taken("G4AAA", "EARLY", 1);
 	CHECK(beacon_set_position(0, 0, 0, 0, err, sizeof(err)) == -1);
 	add(BEACON_POSITION, "", 0);
 	beacon_init();
+	CHECK(replaced("EARLY"));
 
 	test_taken();
 	test_kinds();

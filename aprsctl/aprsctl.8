@@ -33,7 +33,7 @@ over its control socket.
 Root and members of the
 .Dq _aprsd
 group may use it, but only root may send messages, set the position, add and
-kill objects, and reset ports.
+change its objects, and reset ports.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -235,8 +235,11 @@ block of
 which also gives the symbol and comment.
 .It Cm object list
 List only the objects.
+One that another station has replaced or killed is not sent any more, and is
+shown with the callsign of that station.
 .It Xo
 .Cm object add
+.Op Fl f
 .Op Fl p Ar port
 .Op Fl v Ar path
 .Op Ar kind
@@ -293,15 +296,51 @@ describes how it is repeated, and what happens if another station
 uses the same name.
 It is refused if one of the ports has no room for it in its
 .Ic net-time .
-.It Cm object kill Ar name
+.Pp
+It is also refused if another station sends an object or item with that name.
+.Fl f
+takes the name over, unless the other is a permanent object.
+Two permanent objects may have the same name.
+.It Cm object move Ar name lat lon
+Change the position of an object, and nothing else.
+If another station has changed the object since, its symbol and comment are kept
+as that station has them, and this station sends the object from now on.
+.It Cm object kill Oo Fl f Oc Ar name
 Kill the object with that name, so that it is taken off maps.
 It is sent marked as killed at once, again more often for a while, and a last
 time after the port's
 .Ic net-time ,
 and then forgotten.
+.Pp
+It is refused if another station has replaced or killed the object, as this
+would take the other station's object off maps.
+.Fl f
+does that anyway, until the other is next heard.
+.It Cm object rm Ar name
+Remove an object that another station has replaced or killed from the list, and
+send nothing.
+.It Cm object restore Ar name
+Send an object again as it was before another station replaced or killed it.
+.It Cm object adopt Oo Ar kind Oc Ar name
+Send another station's object or item as an object of this station from now on,
+with its position, symbol and comment.
+The comment is cut to what may be sent.
+.Ar kind
+is
+.Cm temporary
+or
+.Cm mobile .
+Without it, and for its ports and path, an object that replaced one of this
+station's is sent as that was, and any other is temporary and is sent as one
+that is added without options.
 .El
 .Pp
-The position, and objects added or killed with
+A permanent object of another station cannot be adopted, and an object that it
+replaced cannot be restored until it is killed.
+If the other station goes on sending its own, it replaces this station's again
+the next time that it is heard.
+.Pp
+The position, and objects added or changed with
 .Nm ,
 are not saved: when
 .Xr aprsd 8
@@ -345,6 +384,18 @@ Put a picnic area on the map for an afternoon, then take it off:
 .Bd -literal -offset indent
 # aprsctl object add PARK 57.1303N 2.1039W '\e;' Duthie Park picnic
 # aprsctl object kill PARK
+.Ed
+.Pp
+Follow the lead car of a rally, on one port and not on APRS-IS:
+.Bd -literal -offset indent
+# aprsctl object add -p vhf0 -v WIDE1-1,RFONLY mobile LEADER \e
+    57.1303N 2.1039W '/>'
+# aprsctl object move LEADER 57.1495N 2.0964W
+.Ed
+.Pp
+Take back an object that another station has replaced:
+.Bd -literal -offset indent
+# aprsctl object restore LEADER
 .Ed
 .Pp
 Answer a message:

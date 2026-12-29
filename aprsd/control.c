@@ -324,7 +324,11 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		control_beacon_list(c);
 		break;
 	case IMSG_CTL_OBJECT_ADD:
+	case IMSG_CTL_OBJECT_MOVE:
 	case IMSG_CTL_OBJECT_KILL:
+	case IMSG_CTL_OBJECT_RM:
+	case IMSG_CTL_OBJECT_ADOPT:
+	case IMSG_CTL_OBJECT_RESTORE:
 		if (control_object_change(c, imsg) == -1)
 			return;		/* error already sent */
 		break;
@@ -678,7 +682,7 @@ control_beacon_list(struct ctl_conn *c)
 				strlcat(cb.ports, ",", sizeof(cb.ports));
 			strlcat(cb.ports, ep->conf.name, sizeof(cb.ports));
 		}
-		if (cb.ports[0] == '\0' &&
+		if (cb.ports[0] == '\0' && !b->replaced &&
 		    !b->slots[BEACON_SLOT_IS].active)
 			strlcpy(cb.ports, "-", sizeof(cb.ports));
 		cb.has_path = b->conf.has_path;
@@ -687,18 +691,22 @@ control_beacon_list(struct ctl_conn *c)
 		cb.last = wall_time(b->last);
 		cb.next = wall_time(b->next);
 		cb.killed = b->killed;
+		cb.replaced = b->replaced;
+		cb.other_killed = b->replaced && !b->other.alive;
+		strlcpy(cb.other, b->other.owner, sizeof(cb.other));
 		imsg_compose_event(&c->iev, IMSG_CTL_BEACON, 0, 0, -1, &cb,
 		    sizeof(cb));
 	}
 }
 
-/* Add, replace or kill an object. Returns -1 once an error is sent. */
+/* Make a change to an object. Returns -1 once an error is sent. */
 static int
 control_object_change(struct ctl_conn *c, struct imsg *imsg)
 {
 	struct ctl_object_req req;
 	struct object_req obj;
 	char err[128];
+	int r;
 
 	if (c->uid != 0) {
 		control_error(c, "only root may change objects");
@@ -713,17 +721,10 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 	req.ports[sizeof(req.ports) - 1] = '\0';
 	req.path[sizeof(req.path) - 1] = '\0';
 
-	if (imsg_get_type(imsg) == IMSG_CTL_OBJECT_KILL) {
-		if (beacon_kill(req.name) == -1) {
-			control_error(c, "no such object");
-			return -1;
-		}
-		return 0;
-	}
-
 	memset(&obj, 0, sizeof(obj));
 	strlcpy(obj.name, req.name, sizeof(obj.name));
 	obj.kind = req.kind;
+	obj.force = req.force;
 	obj.lat = req.lat;
 	obj.lon = req.lon;
 	obj.symtable = req.symtable;
@@ -741,11 +742,32 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 		control_error(c, "invalid path");
 		return -1;
 	}
-	if (object_add(&obj, err, sizeof(err)) == -1) {
-		control_error(c, err);
-		return -1;
+
+	switch (imsg_get_type(imsg)) {
+	case IMSG_CTL_OBJECT_ADD:
+		r = object_add(&obj, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_MOVE:
+		r = object_move(&obj, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_KILL:
+		r = object_kill(&obj, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_RM:
+		r = object_rm(obj.name, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_ADOPT:
+		r = object_adopt(&obj, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_RESTORE:
+		r = object_restore(obj.name, err, sizeof(err));
+		break;
+	default:
+		fatalx("control_object_change: unknown request");
 	}
-	return 0;
+	if (r == -1)
+		control_error(c, err);
+	return r;
 }
 
 /*

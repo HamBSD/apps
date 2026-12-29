@@ -51,7 +51,11 @@ enum ctl_imsg_type {
 	IMSG_CTL_ERROR,			/* aprsd -> aprsctl: NUL-ended text */
 	IMSG_CTL_BEACON_LIST,		/* aprsctl -> aprsd */
 	IMSG_CTL_OBJECT_ADD,		/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_MOVE,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_KILL,		/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_RM,		/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_ADOPT,		/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_RESTORE,	/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_POSITION_SET,		/* aprsctl -> aprsd: ctl_position */
@@ -64,11 +68,12 @@ enum ctl_imsg_type {
 /* The names of every port, with commas. */
 #define CTL_PORTS_MAX		(APRSD_MAX_PORTS * (APRSD_PORT_NAME_MAX + 1))
 
-/* Add, replace or kill an object: object.h says what the rest means. */
+/* A change to an object: object.h says what is used for each. */
 struct ctl_object_req {
 	char		 name[APRS_NAME_MAX + 1];
 	int		 kind;			/* enum object_kind, or
 						   OBJECT_KIND_ANY */
+	int		 force;
 	long		 lat;			/* microdegrees */
 	long		 lon;
 	char		 symtable;
@@ -109,6 +114,9 @@ struct ctl_beacon {
 	time_t		 last;			/* 0 never sent */
 	time_t		 next;			/* 0 if it cannot be sent */
 	int		 killed;
+	int		 replaced;		/* by another station */
+	int		 other_killed;		/* which killed it */
+	char		 other[STATION_NAME_MAX];
 };
 
 struct ctl_filter {

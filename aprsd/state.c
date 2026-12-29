@@ -416,7 +416,7 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
 	int kind;
 
 	kind = pkt->type == APRS_OBJECT ? STATION_OBJECT : STATION_ITEM;
-	beacon_taken(h->src, pkt->name, pkt->alive);
+	beacon_taken(h->src, pkt);
 	if ((!pkt->alive || !pkt->permanent) &&
 	    (st = station_lookup(kind, pkt->name, h->src)) != NULL)
 		station_remove(st);
@@ -468,7 +468,7 @@ heard_thirdparty(struct station *igate, const struct heard *h)
 	if (pkt.has_msg)
 		msg_heard(p.src, &pkt.msg, &r);
 	else if (pkt.has_pos && pkt.type != APRS_POSITION)
-		beacon_taken(p.src, pkt.name, pkt.alive);
+		beacon_taken(p.src, &pkt);
 }
 
 /*

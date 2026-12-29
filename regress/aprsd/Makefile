@@ -32,7 +32,7 @@ SRCS_gate_vectors_test =	gate_vectors_test.c \
 SRCS_gps_test =		gps_test.c gps.c aprs_decode.c
 SRCS_nettime_test =	nettime_test.c nettime.c aprs_decode.c
 SRCS_object_test =	object_test.c fake_engine.c fake_log.c object.c \
-			beacon.c nettime.c aprs.c aprs_decode.c
+			beacon.c nettime.c state.c aprs.c aprs_decode.c
 SRCS_parse_test =	parse_test.c fake_engine.c fake_log.c parse.y \
 			beacon.c chat.c digi.c filter.c nettime.c ucom.c \
 			aprs.c aprs_decode.c
