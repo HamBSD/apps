@@ -31,7 +31,6 @@
 struct engine_port;
 struct port_conf;
 
-#define BEACON_MAX		64	/* beacons, objects and items at once */
 #define BEACON_FAST_SPEED	100	/* km/h */
 #define BEACON_FAST_SPEED_MAX	1000	/* km/h */
 #define BEACON_FAST_TIME	180	/* seconds */

@@ -78,7 +78,8 @@ It is required.
 .It Ic socket Ar path Ic restricted
 Create a second control socket at the absolute
 .Ar path ,
-for programs that show others what the station hears.
+for programs that show others what the station hears, such as
+.Xr aprsweb 8 .
 Any local user can connect to it, but only to list stations, ports and the
 station's own beacons.
 It leaves out the devices and addresses of ports.
@@ -1047,5 +1048,6 @@ item "MARISCHAL" {
 .Xr ttys 5 ,
 .Xr aprsctl 8 ,
 .Xr aprsd 8 ,
+.Xr aprsweb 8 ,
 .Xr chat 8 ,
 .Xr ldattach 8

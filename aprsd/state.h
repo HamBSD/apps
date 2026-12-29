@@ -30,7 +30,6 @@
 #include "aprs.h"
 #include "shared.h"
 
-#define STATION_MAX		1024	/* oldest are dropped beyond this */
 #define STATION_EXPIRE		7200	/* seconds; see state_init() */
 #define MSG_MAX			500	/* ring buffer of messages */
 #define PORT_APRSIS		(-1)	/* "port" of what APRS-IS sent */

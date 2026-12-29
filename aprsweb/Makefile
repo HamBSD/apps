@@ -1,0 +1,33 @@
+PROG =		aprsweb
+SRCS =		aprsweb.c text.c
+MAN =		aprsweb.8
+
+.include "${.CURDIR}/../hambsd-apps-version.mk"
+
+CFLAGS +=	-Wall -I${.CURDIR} -I${.CURDIR}/../aprsd
+CFLAGS +=	-I${.CURDIR}/../common
+CFLAGS +=	-Wstrict-prototypes -Wmissing-prototypes
+CFLAGS +=	-Wmissing-declarations -Wshadow -Wpointer-arith
+CFLAGS +=	-Wsign-compare
+CFLAGS +=	-DHAMBSD_APPS_VERSION=\"${HAMBSD_APPS_VERSION}\"
+LDADD +=	-lutil
+DPADD +=	${LIBUTIL}
+# It runs in a chroot without shared libraries.
+LDSTATIC =	${STATIC}
+
+WWWDIR ?=	/var/www/htdocs/aprsweb
+BINDIR ?=	/var/www/cgi-bin
+# Off until the administrator changes the mode.
+BINMODE =	000
+MANDIR ?=	/usr/local/man/man
+
+FILES =		aprsweb.css
+
+afterinstall:
+	${INSTALL} -d -o ${BINOWN} -g ${BINGRP} -m 755 ${DESTDIR}${WWWDIR}
+.for f in ${FILES}
+	${INSTALL} ${INSTALL_COPY} -o ${BINOWN} -g ${BINGRP} -m 444 \
+	    ${.CURDIR}/${f} ${DESTDIR}${WWWDIR}
+.endfor
+
+.include <bsd.prog.mk>

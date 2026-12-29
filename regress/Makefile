@@ -1,3 +1,3 @@
-SUBDIR = libham common aprsd
+SUBDIR = libham common aprsd aprsweb
 
 .include <bsd.subdir.mk>

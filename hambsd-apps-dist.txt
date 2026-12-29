@@ -40,6 +40,13 @@
 /aprsd/state.h
 /aprsd/ucom.c
 /aprsd/ucom.h
+/aprsweb
+/aprsweb/Makefile
+/aprsweb/aprsweb.8
+/aprsweb/aprsweb.c
+/aprsweb/aprsweb.css
+/aprsweb/text.c
+/aprsweb/text.h
 /chat
 /chat/Makefile
 /chat/th-d74.chat
@@ -100,6 +107,9 @@
 /regress/aprsd/sent_test.c
 /regress/aprsd/state_test.c
 /regress/aprsd/ucom_test.c
+/regress/aprsweb
+/regress/aprsweb/Makefile
+/regress/aprsweb/text_test.c
 /regress/common
 /regress/common/Makefile
 /regress/common/aprs_decode_test.c

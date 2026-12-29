@@ -11,6 +11,7 @@ Layout
 
 	aprsd/		the daemon
 	aprsctl/	the program that controls it
+	aprsweb/	a CGI program that shows what it hears
 	common/		the APRS formats, logging and other helpers, compiled
 			into the programs that need them
 	lib/libham/	shared library for the KISS, AX.25, TNC2, APRS-IS
@@ -38,7 +39,7 @@ daemons in OpenBSD (e.g. OpenBGPD):
 	 KISS <--> port <--> engine <--> aprsis <--> APRS-IS
 	                       ^
 	                       |
-	                    aprsctl
+	                aprsctl, aprsweb
 
 The rest is part of the engine:
 
@@ -75,9 +76,9 @@ The tests of aprsd link the files that they test, with fake_engine.c and
 fake_log.c in place of the engine and the log. engine_test runs the real
 engine, with a fake clock and no other processes.
 
-There are currently no tests for aprsctl or the code that uses sockets
-(port.c, aprsis.c and control.c), so be sure to test changes to those by
-hand.
+There are currently no tests for aprsctl, the pages of aprsweb or the code that
+uses sockets (port.c, aprsis.c and control.c), so be sure to test changes to
+those by hand.
 
 Running it
 ----------
@@ -113,7 +114,7 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
 
  - A command of aprsctl has a request in control.h, which control.c answers
    and aprsctl.c sends, and is described in aprsctl.8. The structs are sent
-   as they are, so install aprsd and aprsctl from the same tree.
+   as they are, so install aprsd, aprsctl and aprsweb from the same tree.
 
  - A script for another TNC goes in chat/, named after the TNC, and in FILES
    in the Makefile there. Say in a comment which TNC it is for and the speed
@@ -121,7 +122,7 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
    should work whether or not the TNC is already in KISS mode. regress checks
    that aprsd can read every script.
 
- - A constant that both aprsd and aprsctl need goes in shared.h.
+ - A constant that aprsd and aprsctl or aprsweb need goes in shared.h.
 
  - A new function in libham has to be listed in Symbols.map and described
    in a manual page. Once in each release that changes the interface, update

@@ -1,4 +1,4 @@
-SUBDIR =	lib aprsd aprsctl chat
+SUBDIR =	lib aprsd aprsctl aprsweb chat
 
 .PHONY: release dist sign
 

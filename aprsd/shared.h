@@ -28,6 +28,7 @@
 #define APRSD_PORT_NAME_MAX	16
 #define APRSD_PORT_APRSIS	"aprsis"	/* APRS-IS, named like a port */
 
+#define STATION_MAX		1024	/* oldest are dropped beyond this */
 #define STATION_NAME_MAX	10	/* callsign or object name, and NUL */
 #define STATION_PATH_MAX	133	/* path, and NUL; longer ones are cut */
 #define STATION_TEXT_MAX	64	/* stored comment and status text */
@@ -37,6 +38,8 @@ enum station_kind {
 	STATION_OBJECT,
 	STATION_ITEM
 };
+
+#define BEACON_MAX		64	/* beacons, objects and items at once */
 
 enum beacon_type {
 	BEACON_POSITION,		/* the station's own position */

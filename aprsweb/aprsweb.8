@@ -1,0 +1,114 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 28 2026 $
+.Dt APRSWEB 8
+.Os
+.Sh NAME
+.Nm aprsweb
+.Nd web pages of the stations heard by the APRS daemon
+.Sh SYNOPSIS
+.Nm
+.Sh DESCRIPTION
+The
+.Nm
+CGI program shows what
+.Xr aprsd 8
+hears on web pages, which update themselves every minute:
+.Bl -tag -width "/stations"
+.It Pa /stations
+The stations, objects and items heard, with a link to the details of each.
+This is also the page shown when none is given.
+.It Pa /ports
+The ports, and how many packets each has heard and sent.
+.It Pa /beacons
+The station's own position, status, objects and items, when each was last
+sent, and whether the GPS receiver has a fix.
+.El
+.Pp
+What only came from APRS-IS is left out of the stations until the visitor asks for
+it.
+Messages, and the devices and addresses of ports, are never shown.
+.Pp
+If
+.Xr aprsd 8
+takes the station's position from a GPS receiver, the pages show where the
+receiver is now, which may be more recent than the last position sent on the
+air.
+.Pp
+.Nm
+is meant to be run by
+.Xr slowcgi 8
+in the
+.Xr chroot 2
+environment of
+.Xr httpd 8 .
+It is disabled by default.
+To enable it:
+.Bl -enum
+.It
+Allow it to be executed:
+.Pp
+.Dl # chmod 0555 /var/www/cgi-bin/aprsweb
+.It
+Add the socket that it uses to
+.Xr aprsd.conf 5 ,
+and restart
+.Xr aprsd 8 :
+.Pp
+.Dl socket \&"/var/www/run/aprsd.rsock\&" restricted
+.It
+Add the program to
+.Xr httpd.conf 5 .
+Its style sheet is in the default document root:
+.Bd -literal -offset indent
+server "aprs.example.net" {
+	listen on * port 80
+	location "/cgi-bin/aprsweb*" {
+		fastcgi
+		root ""
+	}
+}
+.Ed
+.It
+Enable and start
+.Xr slowcgi 8
+and
+.Xr httpd 8 :
+.Bd -literal -offset indent
+# rcctl enable slowcgi httpd
+# rcctl start slowcgi httpd
+.Ed
+.El
+.Pp
+The pages are then at
+.Lk http://aprs.example.net/cgi-bin/aprsweb .
+.Sh FILES
+.Bl -tag -width "/var/www/run/aprsd.rsock" -compact
+.It Pa /var/www/cgi-bin/aprsweb
+The CGI program.
+.It Pa /var/www/htdocs/aprsweb
+Style sheet.
+.It Pa /var/www/run/aprsd.rsock
+Restricted control socket of
+.Xr aprsd 8 .
+.El
+.Sh SEE ALSO
+.Xr aprsd.conf 5 ,
+.Xr httpd.conf 5 ,
+.Xr aprsctl 8 ,
+.Xr aprsd 8 ,
+.Xr httpd 8 ,
+.Xr slowcgi 8
