@@ -79,8 +79,10 @@ static void		 chat_show(const struct ctl_msg *);
 static void		 add_flag(char *, size_t, int, const char *);
 static void		 show_port(const struct ctl_port *);
 static void		 show_frame(struct imsg *);
+static void		 add_note(char *, size_t, const char *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
 static int		 parse_kind(const char *);
+static int		 parse_object_opts(int, char *[]);
 static void		 parse_object(int, char *[]);
 static void		 parse_callsign(const char *, char *, size_t);
 static int		 parse_to(int, char *[]);
@@ -111,7 +113,8 @@ usage(void)
 	    "\tbeacon list\n"
 	    "\tposition set lat lon [altitude metres]\n"
 	    "\tobject list\n"
-	    "\tobject add [kind] name lat lon symbol [comment ...]\n"
+	    "\tobject add [-p port] [-v path] [kind] name lat lon symbol\n"
+	    "\t    [comment ...]\n"
 	    "\tobject kill name\n", __progname);
 	exit(1);
 }
@@ -291,14 +294,55 @@ parse_kind(const char *arg)
 	return -1;
 }
 
+/*
+ * Parse the options of object add, which start at argv[2]. Returns the index
+ * of the argument after them.
+ */
+static int
+parse_object_opts(int argc, char *argv[])
+{
+	int ch, none = 0;
+
+	optreset = optind = 1;
+	while ((ch = getopt(argc - 1, argv + 1, "p:v:")) != -1) {
+		switch (ch) {
+		case 'p':
+			oreq.has_ports = 1;
+			if (strcmp(optarg, "none") == 0) {
+				none = 1;
+				break;
+			}
+			if (optarg[0] == '\0' || (oreq.ports[0] != '\0' &&
+			    strlcat(oreq.ports, ",", sizeof(oreq.ports)) >=
+			    sizeof(oreq.ports)) ||
+			    strlcat(oreq.ports, optarg, sizeof(oreq.ports)) >=
+			    sizeof(oreq.ports))
+				errx(1, "invalid port: %s", optarg);
+			break;
+		case 'v':
+			oreq.has_path = 1;
+			if (strlcpy(oreq.path, strcmp(optarg, "none") == 0 ?
+			    "" : optarg, sizeof(oreq.path)) >=
+			    sizeof(oreq.path))
+				errx(1, "invalid path: %s", optarg);
+			break;
+		default:
+			usage();
+		}
+	}
+	if (none && oreq.ports[0] != '\0')
+		errx(1, "-p none cannot be used with other ports");
+	return optind + 1;
+}
+
 /* Parse the arguments of the object commands into oreq. */
 static void
 parse_object(int argc, char *argv[])
 {
-	int i = 2;
+	int i;
 
 	memset(&oreq, 0, sizeof(oreq));
-	oreq.kind = CTL_KIND_ANY;
+	oreq.kind = OBJECT_KIND_ANY;
 	if (argc == 2 && strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_BEACON_LIST;
 		objects_only = 1;
@@ -306,11 +350,14 @@ parse_object(int argc, char *argv[])
 	}
 	if (argc < 3)
 		usage();
+	i = 2;
 	if (strcmp(argv[1], "kill") == 0)
 		request = IMSG_CTL_OBJECT_KILL;
 	else if (strcmp(argv[1], "add") == 0) {
 		request = IMSG_CTL_OBJECT_ADD;
-		if ((oreq.kind = parse_kind(argv[i])) != CTL_KIND_ANY)
+		i = parse_object_opts(argc, argv);
+		if (i < argc &&
+		    (oreq.kind = parse_kind(argv[i])) != OBJECT_KIND_ANY)
 			i++;
 	} else
 		usage();
@@ -511,6 +558,7 @@ show(struct imsg *imsg, time_t now, int *header)
 		cb.text[sizeof(cb.text) - 1] = '\0';
 		cb.sensor[sizeof(cb.sensor) - 1] = '\0';
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
+		cb.path[sizeof(cb.path) - 1] = '\0';
 		if (objects_only && cb.type != BEACON_OBJECT)
 			return 0;
 		if (!(*header)++)
@@ -909,11 +957,21 @@ fmt_age(time_t t, time_t now)
 	return buf;
 }
 
+/* Add to a list of notes, which the caller closes. */
+static void
+add_note(char *note, size_t len, const char *text)
+{
+	if (text[0] == '\0')
+		return;
+	strlcat(note, note[0] == '\0' ? "(" : ", ", len);
+	strlcat(note, text, len);
+}
+
 static void
 show_beacon(const struct ctl_beacon *cb, time_t now)
 {
 	const char *type;
-	char alt[32], next[32], note[80], pos[48];
+	char buf[STATION_PATH_MAX + 4], next[32], note[256], pos[48];
 	char text[UTIL_VIS_SIZE(APRS_STATUS_MAX)];
 
 	if (!cb->has_pos)
@@ -942,18 +1000,25 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	    cb->type == BEACON_STATUS ? '-' : cb->symcode,
 	    cb->last != 0 ? fmt_age(cb->last, now) : "never", next,
 	    cb->ports[0] != '\0' ? cb->ports : APRSD_PORT_APRSIS " only");
-	alt[0] = note[0] = '\0';
-	if (cb->has_alt)
-		snprintf(alt, sizeof(alt), "altitude %.0fm",
+	note[0] = '\0';
+	add_note(note, sizeof(note), cb->killed ? "killed" : "");
+	if (cb->sensor[0] != '\0') {
+		snprintf(buf, sizeof(buf), "%s%s", cb->sensor,
+		    cb->fix ? "" : " has no fix");
+		add_note(note, sizeof(note), buf);
+	}
+	if (cb->has_alt && !cb->killed) {
+		snprintf(buf, sizeof(buf), "altitude %.0fm",
 		    cb->alt / 1000.0);
-	if (cb->killed)
-		strlcpy(note, "(killed)", sizeof(note));
-	else if (cb->sensor[0] != '\0')
-		snprintf(note, sizeof(note), "(%s%s%s%s)", cb->sensor,
-		    cb->fix ? "" : " has no fix", alt[0] != '\0' ? ", " : "",
-		    alt);
-	else if (alt[0] != '\0')
-		snprintf(note, sizeof(note), "(%s)", alt);
+		add_note(note, sizeof(note), buf);
+	}
+	if (cb->has_path) {
+		snprintf(buf, sizeof(buf), "via %s",
+		    cb->path[0] != '\0' ? cb->path : "none");
+		add_note(note, sizeof(note), buf);
+	}
+	if (note[0] != '\0')
+		strlcat(note, ")", sizeof(note));
 	if (cb->text[0] != '\0' || note[0] != '\0') {
 		util_vis(text, cb->text, strlen(cb->text));
 		printf("%-9s %s%s%s\n", "", note,

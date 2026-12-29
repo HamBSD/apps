@@ -40,6 +40,7 @@ long			 fake_lat = 51500000;
 int			 fake_speed;
 int			 fake_course;
 char			 fake_last[AX25_MAX_INFO + 1];
+char			 fake_via[128];
 
 /* Add a port that is up, with the defaults of aprsd.conf(5). */
 struct engine_port *
@@ -113,7 +114,17 @@ int
 engine_tx(struct engine_port *ep, const struct ax25_addr *src,
     const struct ax25_addr *path, int npath, const char *info, size_t len)
 {
+	char call[AX25_ADDRSTRLEN];
+	int i;
+
 	fake_ntx++;
+	fake_via[0] = '\0';
+	for (i = 0; i < npath; i++) {
+		if (i > 0)
+			strlcat(fake_via, ",", sizeof(fake_via));
+		strlcat(fake_via, ax25_ntop(&path[i], call, sizeof(call)),
+		    sizeof(fake_via));
+	}
 	snprintf(fake_last, sizeof(fake_last), "%.*s", (int)len, info);
 	return 0;
 }

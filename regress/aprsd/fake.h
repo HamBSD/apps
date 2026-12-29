@@ -25,6 +25,7 @@ extern long			 fake_lat;
 extern int			 fake_speed;
 extern int			 fake_course;
 extern char			 fake_last[AX25_MAX_INFO + 1];
+extern char			 fake_via[128];	/* its path */
 
 struct engine_port	*fake_port(const char *, const char *);
 

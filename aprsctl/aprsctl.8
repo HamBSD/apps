@@ -205,7 +205,7 @@ ports, with its comment or status text below.
 The next time is not shown while there is nowhere up to send it, or while the
 position is not known.
 A GPS receiver that the position is taken from, whether it has no fix, and any
-altitude are shown before the comment.
+altitude are shown before the comment, and so is an object's own path.
 .It Cm position set Ar lat lon Op Cm altitude Ar number Ns m
 Change the station's position, and send it at once wherever the position is
 sent.
@@ -233,7 +233,14 @@ block of
 which also gives the symbol and comment.
 .It Cm object list
 List only the objects.
-.It Cm object add Oo Ar kind Oc Ar name lat lon symbol Op Ar comment ...
+.It Xo
+.Cm object add
+.Op Fl p Ar port
+.Op Fl v Ar path
+.Op Ar kind
+.Ar name lat lon symbol
+.Op Ar comment ...
+.Xc
 Add an object, or replace the object with that name.
 .Ar kind
 is
@@ -259,11 +266,28 @@ is the symbol table and code, such as
 for a park or picnic area.
 The remaining arguments form the comment.
 .Pp
-It is sent at once to APRS-IS and on the ports of the top-level
+It is sent on each
+.Ar port ,
+or with
+.Fl p Cm none
+on none, and to APRS-IS.
+Without
+.Fl p ,
+those are the ports of the top-level
 .Ic transmit on
 line in
-.Xr aprsd.conf 5 ,
-which also describes how it is repeated, and what happens if another station
+.Xr aprsd.conf 5 .
+.Fl v
+sets the digipeater path to use on all of them, such as
+.Ql WIDE1-1,RFONLY ,
+or
+.Cm none .
+Without it, the path is that of each port.
+An object that is replaced keeps its ports and path unless they are given.
+.Pp
+The change is sent at once:
+.Xr aprsd.conf 5
+describes how it is repeated, and what happens if another station
 uses the same name.
 It is refused if one of the ports has no room for it in its
 .Ic net-time .

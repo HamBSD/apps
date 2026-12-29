@@ -108,7 +108,6 @@ static int	 block_text(int, const char *, const char *, char *, size_t);
 static int	 block_nmea(const char *, int);
 static int	 block_check(enum beacon_type);
 static int	 block_end(void);
-static int	 parse_path(const char *, struct ax25_addr *, int *);
 static int	 finish_beacons(void);
 static int	 finish_net_times(void);
 struct plist;
@@ -212,6 +211,7 @@ static int		 aprsis_opts;
 #define B_SENSOR	0x10		/* position sensor or nmea */
 #define B_SYMBOL	0x20
 #define B_SMART		0x40
+#define B_VIA		0x80
 
 struct pblock {
 	TAILQ_ENTRY(pblock)	 entry;
@@ -633,7 +633,7 @@ via		: VIA NONE {
 		| VIA STRING {
 			int r;
 
-			r = parse_path($2, via_path, &via_npath);
+			r = beacon_path_parse($2, via_path, &via_npath);
 			if (r == -1)
 				yyerror("invalid path: %s", $2);
 			free($2);
@@ -824,6 +824,13 @@ blockopt	: POSITION STRING STRING {
 				YYERROR;
 		}
 		| TRANSMIT transmiton
+		| TRANSMIT via {
+			if (block_opt(B_VIA, "transmit via") == -1)
+				YYERROR;
+			pb->bc.has_path = 1;
+			pb->bc.npath = via_npath;
+			memcpy(pb->bc.path, via_path, sizeof(pb->bc.path));
+		}
 		;
 
 optaltitude	: /* empty */
@@ -2182,6 +2189,11 @@ block_end(void)
 			yyerror("beacon needs a position or a status");
 			return -1;
 		}
+		if (pb->set & B_VIA) {
+			yyerror("only objects have a path of their own: "
+			    "use transmit via in the port");
+			return -1;
+		}
 		if ((pb->set & (B_COMMENT | B_SYMBOL)) && !has_pos) {
 			yyerror("beacon %s needs a position",
 			    (pb->set & B_COMMENT) ? "comment" : "symbol");
@@ -2233,28 +2245,6 @@ block_end(void)
 	}
 	TAILQ_INSERT_TAIL(&pblocks, pb, entry);
 	pb = NULL;
-	return 0;
-}
-
-/* A path such as "WIDE1-1,WIDE2-1", or "" for none. */
-static int
-parse_path(const char *s, struct ax25_addr *path, int *npath)
-{
-	char buf[AX25_MAX_DIGIS * AX25_ADDRSTRLEN], *call, *p;
-	int n = 0;
-
-	if (strlcpy(buf, s, sizeof(buf)) >= sizeof(buf))
-		return -1;
-	p = buf;
-	if (*p != '\0') {
-		while ((call = strsep(&p, ",")) != NULL) {
-			if (n == AX25_MAX_DIGIS ||
-			    !ax25_aton(call, &path[n]))
-				return -1;
-			n++;
-		}
-	}
-	*npath = n;
 	return 0;
 }
 
@@ -2320,6 +2310,12 @@ finish_beacons(void)
 				return -1;
 			break;
 		case BLK_OBJECT:
+			if (beacon_goes_nowhere(&p->bc)) {
+				log_warnx("%s:%d: object %s has no ports, "
+				    "and its path keeps it off APRS-IS",
+				    file_name, p->lineno, p->bc.name);
+				return -1;
+			}
 			if (add_beacon(p, BEACON_OBJECT, &n) == -1)
 				return -1;
 			break;

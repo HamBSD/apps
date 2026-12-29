@@ -31,6 +31,8 @@
 /aprsd/gps.h
 /aprsd/nettime.c
 /aprsd/nettime.h
+/aprsd/object.c
+/aprsd/object.h
 /aprsd/outbox.c
 /aprsd/outbox.h
 /aprsd/parse.y
@@ -111,6 +113,7 @@
 /regress/aprsd/gate_vectors_test.c
 /regress/aprsd/gps_test.c
 /regress/aprsd/nettime_test.c
+/regress/aprsd/object_test.c
 /regress/aprsd/parse_test.c
 /regress/aprsd/sent_test.c
 /regress/aprsd/state_test.c

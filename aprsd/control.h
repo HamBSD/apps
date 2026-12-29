@@ -59,27 +59,26 @@ enum ctl_imsg_type {
 	IMSG_CTL_MSG_CHAT		/* aprsctl -> aprsd: ctl_filter */
 };
 
-/* As the object was, or temporary if it is new. */
-#define CTL_KIND_ANY		(-1)
-
 #define CTL_CHAT_LAST		3	/* messages shown from before a chat */
 
 /* The names of every port, with commas. */
 #define CTL_PORTS_MAX		(APRSD_MAX_PORTS * (APRSD_PORT_NAME_MAX + 1))
 
-/*
- * Add, replace or kill an object. It is sent on the ports of the top-level
- * transmit line in aprsd.conf.
- */
+/* Add, replace or kill an object: object.h says what the rest means. */
 struct ctl_object_req {
 	char		 name[APRS_NAME_MAX + 1];
 	int		 kind;			/* enum object_kind, or
-						   CTL_KIND_ANY */
+						   OBJECT_KIND_ANY */
 	long		 lat;			/* microdegrees */
 	long		 lon;
 	char		 symtable;
 	char		 symcode;
-	char		 text[APRS_STATUS_MAX + 1];
+	char		 text[APRS_COMMENT_MAX + 1];
+	int		 has_ports;
+	char		 ports[CTL_PORTS_MAX];	/* with commas, or "" for
+						   APRS-IS only */
+	int		 has_path;
+	char		 path[STATION_PATH_MAX];	/* "" for none */
 };
 
 /* The station's own position. */
@@ -105,6 +104,8 @@ struct ctl_beacon {
 	char		 symcode;
 	char		 text[APRS_STATUS_MAX + 1];
 	char		 ports[CTL_PORTS_MAX];	/* "" for APRS-IS only */
+	int		 has_path;		/* or else that of each port */
+	char		 path[STATION_PATH_MAX];
 	time_t		 last;			/* 0 never sent */
 	time_t		 next;			/* 0 if it cannot be sent */
 	int		 killed;

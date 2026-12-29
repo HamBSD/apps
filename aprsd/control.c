@@ -36,6 +36,7 @@
 #include "aprsd.h"
 #include "control.h"
 #include "log.h"
+#include "object.h"
 #include "outbox.h"
 #include "state.h"
 #include "util.h"
@@ -96,6 +97,8 @@ static int	 control_port_reset(struct ctl_conn *,
 		    const struct ctl_filter *);
 static void	 control_beacon_list(struct ctl_conn *);
 static int	 control_object_change(struct ctl_conn *, struct imsg *);
+static int	 parse_ports(const char *, uint32_t *, char *, size_t);
+static void	 fmt_path(const struct ax25_addr *, int, char *, size_t);
 static int	 control_msg_reply(struct ctl_conn *, struct imsg *);
 static int	 control_position_set(struct ctl_conn *, struct imsg *);
 static void	 control_error(struct ctl_conn *, const char *);
@@ -503,13 +506,29 @@ control_msg(const struct msg_entry *e, enum msg_event event)
 	}
 }
 
+/* A path as text, with commas. */
+static void
+fmt_path(const struct ax25_addr *path, int npath, char *buf, size_t len)
+{
+	char call[AX25_ADDRSTRLEN];
+	int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < npath; i++) {
+		if (ax25_ntop(&path[i], call, sizeof(call)) == NULL)
+			strlcpy(call, "?", sizeof(call));
+		if (i > 0)
+			strlcat(buf, ",", len);
+		strlcat(buf, call, len);
+	}
+}
+
 static void
 control_port_list(struct ctl_conn *c)
 {
 	struct engine_port *ep;
 	struct ctl_port cp;
-	char call[AX25_ADDRSTRLEN], chan[8];
-	int i;
+	char chan[8];
 
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
 		memset(&cp, 0, sizeof(cp));
@@ -549,14 +568,8 @@ control_port_list(struct ctl_conn *c)
 		cp.tx = ep->tx_frames;
 		cp.lost = ep->rx_errors;
 		cp.net_time = ep->conf.net_time;
-		for (i = 0; i < ep->conf.npath; i++) {
-			if (ax25_ntop(&ep->conf.path[i], call,
-			    sizeof(call)) == NULL)
-				strlcpy(call, "?", sizeof(call));
-			if (i > 0)
-				strlcat(cp.path, ",", sizeof(cp.path));
-			strlcat(cp.path, call, sizeof(cp.path));
-		}
+		fmt_path(ep->conf.path, ep->conf.npath, cp.path,
+		    sizeof(cp.path));
 		imsg_compose_event(&c->iev, IMSG_CTL_PORT, 0, 0, -1, &cp,
 		    sizeof(cp));
 	}
@@ -663,8 +676,12 @@ control_beacon_list(struct ctl_conn *c)
 				strlcat(cb.ports, ",", sizeof(cb.ports));
 			strlcat(cb.ports, ep->conf.name, sizeof(cb.ports));
 		}
-		if (cb.ports[0] == '\0' && engine_aprsis_net_time() == 0)
+		if (cb.ports[0] == '\0' &&
+		    !b->slots[BEACON_SLOT_IS].active)
 			strlcpy(cb.ports, "-", sizeof(cb.ports));
+		cb.has_path = b->conf.has_path;
+		fmt_path(b->conf.path, b->conf.npath, cb.path,
+		    sizeof(cb.path));
 		cb.last = wall_time(b->last);
 		cb.next = wall_time(b->next);
 		cb.killed = b->killed;
@@ -678,9 +695,7 @@ static int
 control_object_change(struct ctl_conn *c, struct imsg *imsg)
 {
 	struct ctl_object_req req;
-	struct engine_port *ep;
-	struct beacon *b;
-	struct beacon_conf bc;
+	struct object_req obj;
 	char err[128];
 
 	if (c->uid != 0) {
@@ -693,6 +708,8 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 	}
 	req.name[sizeof(req.name) - 1] = '\0';
 	req.text[sizeof(req.text) - 1] = '\0';
+	req.ports[sizeof(req.ports) - 1] = '\0';
+	req.path[sizeof(req.path) - 1] = '\0';
 
 	if (imsg_get_type(imsg) == IMSG_CTL_OBJECT_KILL) {
 		if (beacon_kill(req.name) == -1) {
@@ -702,25 +719,60 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 		return 0;
 	}
 
-	memset(&bc, 0, sizeof(bc));
-	bc.type = BEACON_OBJECT;
-	strlcpy(bc.name, req.name, sizeof(bc.name));
-	if (req.kind != CTL_KIND_ANY)
-		bc.kind = req.kind;
-	else if ((b = beacon_find(BEACON_OBJECT, req.name)) != NULL &&
-	    !b->killed)
-		bc.kind = b->conf.kind;
-	bc.lat = req.lat;
-	bc.lon = req.lon;
-	bc.symtable = req.symtable;
-	bc.symcode = req.symcode;
-	strlcpy(bc.text, req.text, sizeof(bc.text));
-	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
-		if (ep->conf.reports)
-			bc.ports |= 1U << ep->conf.id;
-	if (beacon_add(&bc, 1, err, sizeof(err)) == -1) {
+	memset(&obj, 0, sizeof(obj));
+	strlcpy(obj.name, req.name, sizeof(obj.name));
+	obj.kind = req.kind;
+	obj.lat = req.lat;
+	obj.lon = req.lon;
+	obj.symtable = req.symtable;
+	obj.symcode = req.symcode;
+	strlcpy(obj.text, req.text, sizeof(obj.text));
+	obj.has_ports = req.has_ports;
+	if (req.has_ports && parse_ports(req.ports, &obj.ports, err,
+	    sizeof(err)) == -1) {
 		control_error(c, err);
 		return -1;
+	}
+	obj.has_path = req.has_path;
+	if (req.has_path &&
+	    beacon_path_parse(req.path, obj.path, &obj.npath) == -1) {
+		control_error(c, "invalid path");
+		return -1;
+	}
+	if (object_add(&obj, err, sizeof(err)) == -1) {
+		control_error(c, err);
+		return -1;
+	}
+	return 0;
+}
+
+/*
+ * Find the ports in a list with commas, which may be empty. Returns 0, or -1
+ * with the reason in err.
+ */
+static int
+parse_ports(const char *list, uint32_t *ports, char *err, size_t errlen)
+{
+	struct engine_port *ep;
+	char buf[CTL_PORTS_MAX], *name, *p;
+
+	*ports = 0;
+	strlcpy(buf, list, sizeof(buf));
+	p = (buf[0] != '\0') ? buf : NULL;
+	while ((name = strsep(&p, ",")) != NULL) {
+		for (ep = engine_port_first(); ep != NULL;
+		    ep = engine_port_next(ep))
+			if (strcmp(ep->conf.name, name) == 0)
+				break;
+		if (ep == NULL) {
+			snprintf(err, errlen, "no such port: %s", name);
+			return -1;
+		}
+		if (ep->conf.rxonly) {
+			snprintf(err, errlen, "port %s is receive-only", name);
+			return -1;
+		}
+		*ports |= 1U << ep->conf.id;
 	}
 	return 0;
 }

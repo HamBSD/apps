@@ -65,4 +65,7 @@ enum object_kind {
 	OBJECT_MOBILE
 };
 
+/* In a request: leave the kind as it was, or temporary for a new object. */
+#define OBJECT_KIND_ANY	(-1)
+
 #endif /* SHARED_H */

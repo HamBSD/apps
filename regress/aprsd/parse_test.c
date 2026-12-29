@@ -191,6 +191,19 @@ test_options(void)
 	CHECK_STR(bc->name, "permanent");
 	free_config(conf);
 
+	/* A path of its own, in either order with the ports. */
+	conf = good(BASE("object \"NET\" {\ntransmit via \"WIDE1-1,RFONLY\"\n"
+	    POS "transmit on vhf\n}\n"
+	    "object \"GB3AA\" {\n" POS "transmit via none\n}\n"
+	    "object \"CAR\" {\n" POS "}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK(bc->has_path && bc->npath == 2);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->has_path && bc->npath == 0);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(!bc->has_path);
+	free_config(conf);
+
 	/* A position from a GPS, with and without a fixed one. */
 	conf = good(BASE("beacon {\nposition sensor nmea0\nsymbol \"/>\"\n"
 	    "status \"x\"\n}"));
@@ -496,6 +509,14 @@ test_mistakes(void)
 	    "56789012345678901234567890123456789\"\n}"),
 	    "status must be at most 62");
 	bad(BASE("item \"NET\" {\n" POS "}"), "use object");
+	bad(BASE("beacon {\n" POS "transmit via none\n}"),
+	    "use transmit via in the port");
+	bad(BASE("object \"NET\" {\n" POS "transmit via \"WIDE1-1,\"\n}"),
+	    "invalid path");
+	bad(BASE("object \"NET\" {\n" POS "transmit via none\n"
+	    "transmit via none\n}"), "transmit via given twice");
+	bad(BASE("object \"NET\" {\n" POS "transmit via \"RFONLY\"\n"
+	    "transmit on none\n}"), "keeps it off APRS-IS");
 	bad(BASE("object fixed \"NET\" {\n" POS "}"), "syntax error");
 	bad(BASE("object \"NET\" {\n" POS "}\nobject mobile \"NET\" {\n" POS
 	    "}"), "object NET defined twice");

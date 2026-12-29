@@ -190,6 +190,41 @@ test_kinds(void)
 	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
 }
 
+/* An object can have a path of its own, which can keep it off APRS-IS. */
+static void
+test_path(void)
+{
+	struct beacon_conf bc = mkconf(BEACON_OBJECT, "NET", 1);
+	char err[128];
+
+	CHECK(beacon_path_parse("WIDE1-1,WIDE2-1", fake_ports[0].conf.path,
+	    &fake_ports[0].conf.npath) == 0);
+	fake_nuploads = 0;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	CHECK(sends() == 1 && fake_nuploads == 1);
+	CHECK_STR(fake_via, "WIDE1-1,WIDE2-1");
+
+	bc.has_path = 1;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	CHECK(sends() == 1 && fake_nuploads == 2);
+	CHECK_STR(fake_via, "");
+
+	CHECK(beacon_path_parse("WIDE1-1,RFONLY", bc.path, &bc.npath) == 0);
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	CHECK(sends() == 1 && fake_nuploads == 2);
+	CHECK_STR(fake_via, "WIDE1-1,RFONLY");
+	beacon_send_now(beacon_find(BEACON_OBJECT, "NET"), &fake_ports[0]);
+	CHECK_STR(fake_via, "WIDE1-1,RFONLY");
+	CHECK(beacon_path_parse("NOGATE", bc.path, &bc.npath) == 0);
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	CHECK(sends() == 1 && fake_nuploads == 2);
+	bc.ports = 0;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == -1);
+
+	beacon_taken("G4AAA", "NET", 1);
+	fake_ports[0].conf.npath = 0;
+}
+
 /*
  * A change goes out at once, again within the net time, and then at each
  * regular turn.
@@ -611,6 +646,7 @@ main(void)
 
 	test_taken();
 	test_kinds();
+	test_path();
 	test_schedule();
 	test_gps();
 	test_smart();

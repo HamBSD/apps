@@ -91,6 +91,9 @@ static void	 beacon_send(struct beacon *, time_t);
 static void	 beacon_forget(struct beacon *);
 static void	 beacon_rearm(int);
 static ssize_t	 beacon_compose(const struct beacon *, char *, size_t);
+static int	 beacon_uploads(const struct beacon_conf *);
+static const struct ax25_addr *beacon_path(const struct beacon *,
+		    const struct engine_port *, int *);
 static const struct ax25_addr *beacon_src(const struct beacon *,
 		    const struct engine_port *);
 static int	 beacon_upload(const struct beacon *, const char *, size_t);
@@ -220,7 +223,62 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 		snprintf(err, errlen, "invalid ports");
 		return -1;
 	}
+	if (bc->npath < 0 || bc->npath > AX25_MAX_DIGIS) {
+		snprintf(err, errlen, "invalid path");
+		return -1;
+	}
 	return 0;
+}
+
+/* Read a path such as "WIDE1-1,WIDE2-1", or "" for none. */
+int
+beacon_path_parse(const char *s, struct ax25_addr *path, int *npath)
+{
+	char buf[AX25_MAX_DIGIS * AX25_ADDRSTRLEN], *call, *p;
+	int n = 0;
+
+	if (strlcpy(buf, s, sizeof(buf)) >= sizeof(buf))
+		return -1;
+	p = buf;
+	if (*p != '\0') {
+		while ((call = strsep(&p, ",")) != NULL) {
+			if (n == AX25_MAX_DIGIS ||
+			    !ax25_aton(call, &path[n]))
+				return -1;
+			n++;
+		}
+	}
+	*npath = n;
+	return 0;
+}
+
+/*
+ * May a beacon go to APRS-IS? NOGATE or RFONLY in its own path keeps it off
+ * there, by this station as by the IGates that hear it.
+ */
+static int
+beacon_uploads(const struct beacon_conf *bc)
+{
+	char call[AX25_ADDRSTRLEN];
+	int i;
+
+	if (!bc->has_path)
+		return 1;
+	for (i = 0; i < bc->npath; i++) {
+		if (ax25_ntop(&bc->path[i], call, sizeof(call)) == NULL)
+			continue;
+		call[strcspn(call, "*-")] = '\0';
+		if (strcmp(call, "NOGATE") == 0 || strcmp(call, "RFONLY") == 0)
+			return 0;
+	}
+	return 1;
+}
+
+/* Has a beacon no ports, and a path that keeps it off APRS-IS as well? */
+int
+beacon_goes_nowhere(const struct beacon_conf *bc)
+{
+	return bc->ports == 0 && !beacon_uploads(bc);
 }
 
 /*
@@ -528,6 +586,11 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 
 	if (beacon_conf_check(bc, err, errlen) == -1)
 		return -1;
+	if (beacon_goes_nowhere(bc)) {
+		snprintf(err, errlen, "%s has no ports, and its path keeps "
+		    "it off APRS-IS", beacon_what(bc));
+		return -1;
+	}
 	b = beacon_find(bc->type, bc->name);
 	if (started && !beacon_fits(bc, b, err, errlen))
 		return -1;
@@ -612,7 +675,7 @@ beacon_slots(struct beacon *b)
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if ((b->conf.ports & (1U << ep->conf.id)) && !ep->conf.rxonly)
 			b->slots[ep->conf.id].active = 1;
-	if (engine_aprsis_net_time() != 0)
+	if (engine_aprsis_net_time() != 0 && beacon_uploads(&b->conf))
 		b->slots[BEACON_SLOT_IS].active = 1;
 }
 
@@ -797,10 +860,17 @@ beacon_src(const struct beacon *b, const struct engine_port *ep)
 	return engine_mycall();
 }
 
+/* The path that a beacon is sent with on a port: its own, or the port's. */
+static const struct ax25_addr *
+beacon_path(const struct beacon *b, const struct engine_port *ep, int *npath)
+{
+	*npath = b->conf.has_path ? b->conf.npath : ep->conf.npath;
+	return b->conf.has_path ? b->conf.path : ep->conf.path;
+}
+
 /*
- * Upload a beacon to APRS-IS: objects once, and the position and
- * status once from each callsign in use. Returns 0 if any was uploaded, or
- * -1.
+ * Upload a beacon to APRS-IS: objects once, and the position and status once
+ * from each callsign in use. Returns 0 if any was uploaded, or -1.
  */
 static int
 beacon_upload(const struct beacon *b, const char *info, size_t len)
@@ -831,15 +901,17 @@ beacon_upload(const struct beacon *b, const char *info, size_t len)
 void
 beacon_send_now(struct beacon *b, struct engine_port *ep)
 {
+	const struct ax25_addr *path;
 	struct net_slot *s = &b->slots[ep->conf.id];
 	char info[APRS_MAX_INFO];
 	ssize_t n;
 	time_t now;
+	int npath;
 
 	now = getmonotime();
+	path = beacon_path(b, ep, &npath);
 	if ((n = beacon_compose(b, info, sizeof(info))) == -1 ||
-	    engine_tx(ep, beacon_src(b, ep), ep->conf.path, ep->conf.npath,
-	    info, n) == -1)
+	    engine_tx(ep, beacon_src(b, ep), path, npath, info, n) == -1)
 		return;
 	b->last = now;
 	beacon_record(b, ep->conf.id, now, info, n);
@@ -872,8 +944,8 @@ beacon_objects(const struct engine_port *ep)
 }
 
 /*
- * Send the objects of a port as a reply to a query. They go out
- * as if they were all due, so that they do not flood the channel.
+ * Send the objects of a port as a reply to a query. They go out as if they
+ * were all due, so that they do not flood the channel.
  */
 void
 beacon_objects_now(struct engine_port *ep)
@@ -935,11 +1007,12 @@ beacon_tick(int fd, short event, void *arg)
 static void
 beacon_send(struct beacon *b, time_t now)
 {
+	const struct ax25_addr *path;
 	struct engine_port *ep;
 	struct net_slot *s;
 	char info[APRS_MAX_INFO];
 	ssize_t n;
-	int i, r, sent = 0;
+	int i, npath, r, sent = 0;
 
 	/* Checked when added, so this should not fail. */
 	if ((n = beacon_compose(b, info, sizeof(info))) == -1)
@@ -955,9 +1028,11 @@ beacon_send(struct beacon *b, time_t now)
 			continue;
 		if (n == -1)
 			r = -1;
-		else if (ep != NULL)
-			r = engine_tx(ep, beacon_src(b, ep), ep->conf.path,
-			    ep->conf.npath, info, n);
+		else if (ep != NULL) {
+			path = beacon_path(b, ep, &npath);
+			r = engine_tx(ep, beacon_src(b, ep), path, npath,
+			    info, n);
+		}
 		else
 			r = beacon_upload(b, info, n);
 		if (r == 0)

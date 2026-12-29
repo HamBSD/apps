@@ -23,6 +23,8 @@
 #include <stdint.h>
 #include <time.h>
 
+#include <ham/ax25.h>
+
 #include "aprs.h"
 #include "gps.h"
 #include "nettime.h"
@@ -77,6 +79,9 @@ struct beacon_conf {
 						   the status if that is
 						   the type */
 	uint32_t		 ports;		/* 1 << id of each port */
+	int			 has_path;	/* or else that of each port */
+	int			 npath;
+	struct ax25_addr	 path[AX25_MAX_DIGIS];
 };
 TAILQ_HEAD(beacon_conf_head, beacon_conf);
 
@@ -120,6 +125,9 @@ struct beacon {
 
 int			 beacon_conf_check(const struct beacon_conf *,
 			    char *, size_t);
+int			 beacon_path_parse(const char *, struct ax25_addr *,
+			    int *);
+int			 beacon_goes_nowhere(const struct beacon_conf *);
 int			 beacon_net_fits(const struct port_conf *, int, char *,
 			    size_t);
 void			 beacon_link(int);
