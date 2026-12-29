@@ -29,6 +29,12 @@ td.n {
 	height: 75vh;
 }
 
+.symbol {
+	height: 24px;
+	position: absolute;
+	width: 24px;
+}
+
 .rf {
 	fill: #1565c0;
 	fill-opacity: 0.8;

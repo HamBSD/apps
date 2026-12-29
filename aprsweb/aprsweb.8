@@ -104,6 +104,18 @@ Its tile usage policy applies.
 .Pp
 Stations are shown as dots: blue if heard on RF, grey if they only came
 from APRS-IS, and red for the station's own beacons.
+Their APRS symbols are shown instead if the images of the aprs.fi set are
+installed.
+To download them, or update them later, run this as root:
+.Pp
+.Dl # aprsweb-download-symbols
+.Pp
+The licences of the symbols vary, and those of some are not known.
+See
+.Lk https://github.com/hessu/aprs-symbols
+before using them on a public server.
+To go back to dots, remove
+.Pa /var/www/htdocs/aprsweb/symbols .
 .Sh ENVIRONMENT
 These can be set with
 .Ic fastcgi param
@@ -127,10 +139,14 @@ The default credits OpenStreetMap.
 .El
 .Sh FILES
 .Bl -tag -width Ds
+.It Pa /usr/local/sbin/aprsweb-download-symbols
+Script that installs images of the APRS symbols.
 .It Pa /var/www/cgi-bin/aprsweb
 The CGI program.
 .It Pa /var/www/htdocs/aprsweb
 Style sheet and scripts, including Leaflet.
+.It Pa /var/www/htdocs/aprsweb/symbols
+Optional images of the APRS symbols.
 .It Pa /var/www/run/aprsd.rsock
 Restricted control socket of
 .Xr aprsd 8 .

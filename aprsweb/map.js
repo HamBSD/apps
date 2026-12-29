@@ -20,6 +20,9 @@
 	'use strict';
 
 	var REFRESH = 60;		/* seconds */
+	var SYMBOLS = '/aprsweb/symbols/aprs-symbols-24-';
+	var SYMBOL_SIZE = 24;		/* pixels */
+	var SYMBOL_COLUMNS = 16;
 
 	var div = document.getElementById('map');
 	var timer;
@@ -27,6 +30,7 @@
 	var note = document.getElementById('note');
 	var map = L.map(div).setView([0, 0], 2);
 	var markers = new Map();
+	var icons = false;
 	var fitted = false;
 
 	L.tileLayer(div.dataset.tiles, {
@@ -34,8 +38,41 @@
 		maxZoom: 19
 	}).addTo(map);
 
+	function sprite(sheet, chr) {
+		var el = document.createElement('div');
+		var n = chr.charCodeAt(0) - 33;
+
+		el.className = 'symbol';
+		if (n >= 0 && n < 94) {
+			el.style.backgroundImage =
+			    'url("' + SYMBOLS + sheet + '.png")';
+			el.style.backgroundPosition =
+			    -(n % SYMBOL_COLUMNS) * SYMBOL_SIZE + 'px ' +
+			    -Math.floor(n / SYMBOL_COLUMNS) * SYMBOL_SIZE +
+			    'px';
+		}
+		return el;
+	}
+
+	function icon(place) {
+		var el = sprite(place.symbol[0] === '/' ? 0 : 1,
+		    place.symbol[1]);
+
+		if (/^[0-9A-Z]/.test(place.symbol))
+			el.appendChild(sprite(2, place.symbol[0]));
+		return L.divIcon({
+			className: '',
+			html: el,
+			iconSize: [SYMBOL_SIZE, SYMBOL_SIZE]
+		});
+	}
+
 	function marker(place, type) {
-		return L.circleMarker([place.lat, place.lon], {
+		var at = [place.lat, place.lon];
+
+		if (icons && place.symbol.length === 2)
+			return L.marker(at, { icon: icon(place) });
+		return L.circleMarker(at, {
 			className: type,
 			radius: 6
 		});
@@ -66,20 +103,23 @@
 
 	function show(place, type, seen) {
 		var key = [type, place.kind, place.name].join(' ');
+		var look = place.symbol + icons;
 		var old = markers.get(key);
 
 		seen.add(key);
-		if (old) {
-			old.setLatLng([place.lat, place.lon]);
-			old.setPopupContent(popup(place, type));
+		if (old && old.look === look) {
+			old.marker.setLatLng([place.lat, place.lon]);
+			old.marker.setPopupContent(popup(place, type));
 			return;
 		}
-		old = marker(place, type);
-		old.bindPopup(popup(place, type));
-		old.bindTooltip(
-		    document.createTextNode(place.name || 'This station'),
+		if (old)
+			old.marker.remove();
+		old = { look: look, marker: marker(place, type) };
+		old.marker.bindPopup(popup(place, type));
+		old.marker.bindTooltip(
+		    document.createTextNode(place.name),
 		    { permanent: true, direction: 'right', offset: [8, 0] });
-		old.addTo(map);
+		old.marker.addTo(map);
 		markers.set(key, old);
 	}
 
@@ -94,14 +134,14 @@
 		});
 		markers.forEach(function (m, key) {
 			if (!seen.has(key)) {
-				m.remove();
+				m.marker.remove();
 				markers.delete(key);
 			}
 		});
 		if (!fitted && markers.size > 0) {
 			map.fitBounds(L.latLngBounds(Array.from(
 			    markers.values(), function (m) {
-				return m.getLatLng();
+				return m.marker.getLatLng();
 			})), { maxZoom: 12, padding: [30, 30] });
 			fitted = true;
 		}
@@ -132,5 +172,13 @@
 		});
 	}
 
-	refresh();
+	function start(found) {
+		icons = found;
+		refresh();
+	}
+
+	var probe = new Image();
+	probe.onload = function () { start(true); };
+	probe.onerror = function () { start(false); };
+	probe.src = SYMBOLS + '0.png';
 })();

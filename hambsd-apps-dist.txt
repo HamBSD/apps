@@ -42,6 +42,7 @@
 /aprsd/ucom.h
 /aprsweb
 /aprsweb/Makefile
+/aprsweb/aprsweb-download-symbols
 /aprsweb/aprsweb.8
 /aprsweb/aprsweb.c
 /aprsweb/aprsweb.css
