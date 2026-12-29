@@ -76,8 +76,8 @@ struct station {
 
 	/*
 	 * When a station was last heard via the Internet: with TCPIP or TCPXX
-	 * in the path of its packet, or of one in a third-party packet. The
-	 * latter counts for the IGate that sent it too.
+	 * in the path of its packet, or of one that it passed on in a
+	 * third-party packet, as an IGate does.
 	 */
 	time_t			 is_last;
 

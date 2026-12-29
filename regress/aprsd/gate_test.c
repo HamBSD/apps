@@ -348,19 +348,25 @@ test_port_state(void)
 static void
 test_internet(void)
 {
+	struct aprsis_packet p;
 	struct ax25_frame f;
+	const char *line = "G4FFF>APRS,TCPIP*,qAC,T2TEST:>test";
 	time_t now = T0;
 
 	hear(LORA, "G4FFF", NULL, now);
 	CHECK(best("G4FFF", now) == LORA);
+
+	/* An IGate that gates a station's packet says nothing about it. */
 	mkframe(&f, "AA1A", "APRS", NULL,
 	    S("}G4FFF>APRS,TCPIP,AA1A*:>test"));
 	state_heard(VHF, &f, now + 1);
+	CHECK(best("G4FFF", now + 1) == LORA);
+	CHECK(!local(VHF, "AA1A", now + 1));
+
+	CHECK(aprsis_parse(line, strlen(line), &p) == 0);
+	state_heard_is(&p, now + 1);
 	CHECK(best("G4FFF", now + 1) == -1);
 	CHECK(!local(LORA, "G4FFF", now + 1));
-
-	/* Nor is the IGate that gated it. */
-	CHECK(!local(VHF, "AA1A", now + 1));
 
 	/* One passed on from another port did not come by the Internet. */
 	hear(LORA, "G4FFF", NULL, now + WITHIN + 2);

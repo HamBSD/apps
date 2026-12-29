@@ -367,15 +367,15 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
  * A third-party packet carries another station's packet, which igate has
  * passed on. Its sender was not heard here, so only any message and the
  * name of any object or item are taken from it. With TCPIP or TCPXX in its
- * path it came from the Internet, and then the IGate rules count both
- * stations as heard via the Internet.
+ * path it came from the Internet, and then the IGate rules count igate as
+ * heard via the Internet. Its sender may well be on RF here, as an IGate also
+ * passes on what others have uploaded from RF.
  */
 static void
 heard_thirdparty(struct station *igate, const struct heard *h)
 {
 	struct aprsis_packet p;
 	struct aprs_packet pkt;
-	struct station *st;
 	int i;
 
 	if (aprsis_parse(h->info + 1, h->len - 1, &p) == -1)
@@ -383,11 +383,8 @@ heard_thirdparty(struct station *igate, const struct heard *h)
 	for (i = 0; i < p.npath; i++)
 		if (is_internet(p.path[i]))
 			break;
-	if (i < p.npath) {
+	if (i < p.npath)
 		igate->is_last = h->now;
-		if ((st = station_find(STATION_STATION, p.src)) != NULL)
-			st->is_last = h->now;
-	}
 	aprs_decode(p.dst, p.info, p.infolen, &pkt);
 	if (pkt.has_msg)
 		msg_heard(p.src, &pkt.msg, h->port, h->now);
