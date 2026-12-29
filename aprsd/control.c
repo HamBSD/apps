@@ -542,7 +542,7 @@ control_port_list(struct ctl_conn *c)
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
 		memset(&cp, 0, sizeof(cp));
 		strlcpy(cp.name, ep->conf.name, sizeof(cp.name));
-		switch (ep->conf.type) {
+		switch (ep->conf.tnc.type) {
 		case PORT_KISS_TCP_LISTEN:
 			strlcpy(cp.type, "kiss-tcp listen", sizeof(cp.type));
 			break;
@@ -555,14 +555,15 @@ control_port_list(struct ctl_conn *c)
 		}
 		if (c->listener->restricted)
 			strlcpy(cp.addr, "-", sizeof(cp.addr));
-		else if (ep->conf.type == PORT_KISS_SERIAL)
-			strlcpy(cp.addr, ep->conf.tty.device, sizeof(cp.addr));
-		else
-			util_addr((struct sockaddr *)&ep->conf.ss, cp.addr,
+		else if (ep->conf.tnc.type == PORT_KISS_SERIAL)
+			strlcpy(cp.addr, ep->conf.tnc.tty.device,
 			    sizeof(cp.addr));
-		if (ep->conf.kiss_port != 0 && !c->listener->restricted) {
+		else
+			util_addr((struct sockaddr *)&ep->conf.tnc.ss, cp.addr,
+			    sizeof(cp.addr));
+		if (ep->conf.tnc.kiss_port != 0 && !c->listener->restricted) {
 			snprintf(chan, sizeof(chan), " ch %d",
-			    ep->conf.kiss_port);
+			    ep->conf.tnc.kiss_port);
 			strlcat(cp.addr, chan, sizeof(cp.addr));
 		}
 		if (ax25_ntop(&ep->conf.callsign, cp.callsign,
@@ -613,7 +614,7 @@ control_port_reset(struct ctl_conn *c, const struct ctl_filter *flt)
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if (strcmp(ep->conf.name, flt->port) == 0)
 			break;
-	if (ep == NULL || ep->conf.type != PORT_KISS_SERIAL) {
+	if (ep == NULL || ep->conf.tnc.type != PORT_KISS_SERIAL) {
 		control_error(c, "only a kiss-serial port can be reset");
 		return -1;
 	}

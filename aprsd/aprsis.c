@@ -89,7 +89,7 @@ aprsis_main(int parent_fd, int engine_fd, struct passwd *pw)
 {
 	struct event ev_sigint, ev_sigterm;
 
-	aprsd_drop_privs(pw, "aprsis", 0);
+	drop_privs(pw, "aprsis", 0);
 
 	if (unveil("/etc/resolv.conf", "r") == -1 ||
 	    unveil("/etc/hosts", "r") == -1 ||

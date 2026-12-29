@@ -99,7 +99,7 @@ imsgev_read(struct imsgev *iev, short event, const char *who)
 }
 
 void
-aprsd_drop_privs(struct passwd *pw, const char *title, int dochroot)
+drop_privs(struct passwd *pw, const char *title, int dochroot)
 {
 }
 

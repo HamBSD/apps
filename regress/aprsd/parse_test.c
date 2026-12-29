@@ -101,8 +101,8 @@ test_defaults(void)
 	CHECK(conf->nports == 2);
 	pc = TAILQ_FIRST(&conf->ports);
 	CHECK_STR(pc->name, "vhf");
-	CHECK(pc->type == PORT_KISS_TCP_CONNECT);
-	CHECK(ntohs(((struct sockaddr_in *)&pc->ss)->sin_port) == 8001);
+	CHECK(pc->tnc.type == PORT_KISS_TCP_CONNECT);
+	CHECK(ntohs(((struct sockaddr_in *)&pc->tnc.ss)->sin_port) == 8001);
 	CHECK(ax25_addr_eq(&pc->callsign, &conf->mycall));
 	CHECK(pc->batch == PORT_BATCH_DEFAULT);
 	CHECK(pc->gap == PORT_GAP_DEFAULT);
@@ -112,7 +112,7 @@ test_defaults(void)
 	CHECK(!pc->gate_rf_to_is && !pc->gate_is_to_rf);
 	CHECK(pc->reports);
 	pc = TAILQ_NEXT(pc, entry);
-	CHECK(pc->type == PORT_KISS_TCP_LISTEN);
+	CHECK(pc->tnc.type == PORT_KISS_TCP_LISTEN);
 	CHECK(pc->rxonly && !pc->reports);
 	CHECK_STR(conf->aprsis.server, "localhost");
 	CHECK_STR(conf->aprsis.port, APRSIS_PORT);
@@ -145,7 +145,7 @@ test_options(void)
 	    "mycall N0CALL-10\n");
 	CHECK_STR(conf->rsock, "/var/run/aprsd.rsock");
 	pc = TAILQ_FIRST(&conf->ports);
-	CHECK(pc->kiss_port == 2 && pc->batch == 2 && pc->gap == 30 &&
+	CHECK(pc->tnc.kiss_port == 2 && pc->batch == 2 && pc->gap == 30 &&
 	    pc->queue == 0 && pc->net_time == 1200);
 	CHECK(!ax25_addr_eq(&pc->callsign, &conf->mycall));
 	CHECK(pc->npath == 2);
@@ -323,30 +323,30 @@ test_serial(void)
 
 	conf = good(BASE(TTY("device /dev/cua00")));
 	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
-	CHECK(pc->type == PORT_KISS_SERIAL);
-	CHECK_STR(pc->tty.device, "/dev/cua00");
-	CHECK(pc->tty.speed == 9600);
-	CHECK(pc->tty.parity == TTY_PARITY_NONE);
-	CHECK(pc->tty.stop_bits == 1);
-	CHECK(!pc->tty.rtscts);
-	CHECK_STR(pc->tty.init, "");
-	CHECK(pc->kiss_port == 0);
+	CHECK(pc->tnc.type == PORT_KISS_SERIAL);
+	CHECK_STR(pc->tnc.tty.device, "/dev/cua00");
+	CHECK(pc->tnc.tty.speed == 9600);
+	CHECK(pc->tnc.tty.parity == TTY_PARITY_NONE);
+	CHECK(pc->tnc.tty.stop_bits == 1);
+	CHECK(!pc->tnc.tty.rtscts);
+	CHECK_STR(pc->tnc.tty.init, "");
+	CHECK(pc->tnc.kiss_port == 0);
 	free_config(conf);
 
 	conf = good(BASE(TTY("kiss-port 1\ndevice \"/dev/cuaU0\" stop-bits 2 "
 	    "parity odd speed 115200 flow-control rts-cts")));
 	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
-	CHECK_STR(pc->tty.device, "/dev/cuaU0");
-	CHECK(pc->tty.speed == 115200);
-	CHECK(pc->tty.parity == TTY_PARITY_ODD);
-	CHECK(pc->tty.stop_bits == 2);
-	CHECK(pc->tty.rtscts);
-	CHECK(pc->kiss_port == 1);
+	CHECK_STR(pc->tnc.tty.device, "/dev/cuaU0");
+	CHECK(pc->tnc.tty.speed == 115200);
+	CHECK(pc->tnc.tty.parity == TTY_PARITY_ODD);
+	CHECK(pc->tnc.tty.stop_bits == 2);
+	CHECK(pc->tnc.tty.rtscts);
+	CHECK(pc->tnc.kiss_port == 1);
 	free_config(conf);
 
 	conf = good(BASE(TTY("device /dev/cua00 parity even")));
 	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
-	CHECK(pc->tty.parity == TTY_PARITY_EVEN);
+	CHECK(pc->tnc.tty.parity == TTY_PARITY_EVEN);
 	free_config(conf);
 	free_config(good(BASE(TTY("device /dev/cua00 parity none "
 	    "flow-control none"))));
@@ -354,8 +354,8 @@ test_serial(void)
 	/* A USB location. */
 	conf = good(BASE(TTY("device usb0.6.0000a.0 speed 1200")));
 	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
-	CHECK_STR(pc->tty.device, "usb0.6.0000a.0");
-	CHECK(pc->tty.speed == 1200);
+	CHECK_STR(pc->tnc.tty.device, "usb0.6.0000a.0");
+	CHECK(pc->tnc.tty.speed == 1200);
 	free_config(conf);
 	bad(BASE(TTY("device usb0.6.00001")), "in sysctl hw.ucomnames");
 	bad(BASE(TTY("device usb0.6.00001.0")
@@ -404,7 +404,7 @@ test_serial(void)
 	}
 	conf = good(text);
 	pc = TAILQ_NEXT(TAILQ_FIRST(&conf->ports), entry);
-	CHECK_STR(pc->tty.init, path);
+	CHECK_STR(pc->tnc.tty.init, path);
 	free_config(conf);
 	close(fd);
 	unlink(path);

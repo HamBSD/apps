@@ -33,9 +33,10 @@
 #include <ham/ax25.h>
 #include <ham/kiss.h>
 
-#include "aprsd.h"
 #include "chat.h"
 #include "log.h"
+#include "proc.h"
+#include "tnc.h"
 #include "ucom.h"
 #include "util.h"
 
@@ -45,10 +46,10 @@
  * back into KISS.
  *
  * A kiss-tcp listen port is a simulated RF channel: every frame a client
- * sends is "heard" by aprsd and by every other client on that port, and
- * every frame aprsd transmits goes to all clients.
+ * sends is "heard" by us and by every other client on that port, and
+ * every frame we transmit goes to all clients.
  *
- * A kiss-tcp connect port is a real one: aprsd is the client of a TNC or
+ * A kiss-tcp connect port is a real one: we are the client of a TNC or
  * software modem such as Dire Wolf, and connects again whenever the
  * connection fails. The connection is kept as the port's only client, and
  * the engine is told whether the port is up.
@@ -75,7 +76,7 @@ struct client {
 
 struct port {
 	TAILQ_ENTRY(port)	 entry;
-	struct port_conf	 conf;
+	struct kissport_conf	 conf;
 	int			 listen_fd;
 	struct event		 ev_listen;
 	struct event		 ev_pause;
@@ -141,15 +142,15 @@ static void	 client_error(struct bufferevent *, short, void *);
 static void	 client_close(struct client *);
 static void	 client_frame(void *, uint8_t, const uint8_t *, size_t);
 static int	 port_echo(const struct port *, const struct ax25_frame *);
-static void	 port_send(struct port *, struct client *, const uint8_t *,
-		    size_t);
+static void	 port_send(struct port *, struct client *, uint8_t,
+		    const uint8_t *, size_t);
 
 __dead void
 port_main(int parent_fd, int engine_fd, struct passwd *pw)
 {
 	struct event ev_sigint, ev_sigterm;
 
-	aprsd_drop_privs(pw, "port", 1);
+	drop_privs(pw, "port", 1);
 
 	event_init();
 
@@ -214,12 +215,12 @@ port_dispatch_parent(int fd, short event, void *arg)
 		if (n == 0)
 			break;
 		switch (imsg_get_type(&imsg)) {
-		case IMSG_CONF_PORT:
+		case IMSG_CONF_KISSPORT:
 			if ((p = calloc(1, sizeof(*p))) == NULL)
 				fatal(NULL);
 			if (imsg_get_data(&imsg, &p->conf,
 			    sizeof(p->conf)) == -1)
-				fatalx("port: bad IMSG_CONF_PORT");
+				fatalx("port: bad IMSG_CONF_KISSPORT");
 			p->conf.name[sizeof(p->conf.name) - 1] = '\0';
 			p->listen_fd = -1;
 			TAILQ_INIT(&p->clients);
@@ -275,8 +276,9 @@ port_dispatch_engine(int fd, short event, void *arg)
 	struct imsgev *iev = arg;
 	struct imsg imsg;
 	struct port *p;
-	uint8_t frame[AX25_MAX_FRAME];
+	uint8_t frame[KISS_ACKMODE_IDLEN + AX25_MAX_FRAME];
 	size_t len;
+	uint32_t type;
 	int n;
 
 	if (imsgev_read(iev, event, "port") == -1) {
@@ -290,8 +292,10 @@ port_dispatch_engine(int fd, short event, void *arg)
 			fatal("port: imsgbuf_get");
 		if (n == 0)
 			break;
-		switch (imsg_get_type(&imsg)) {
+		type = imsg_get_type(&imsg);
+		switch (type) {
 		case IMSG_FRAME_TX:
+		case IMSG_FRAME_TX_ACK:
 			len = imsg_get_len(&imsg);
 			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
 			    len > sizeof(frame) ||
@@ -304,11 +308,12 @@ port_dispatch_engine(int fd, short event, void *arg)
 				    p->conf.name);
 				break;
 			}
-			port_send(p, NULL, frame, len);
+			port_send(p, NULL, type == IMSG_FRAME_TX_ACK ?
+			    KISS_CMD_ACKMODE : KISS_CMD_DATA, frame, len);
 			break;
 		case IMSG_PORT_RESET:
 			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
-			    p->conf.type != PORT_KISS_SERIAL) {
+			    p->conf.tnc.type != PORT_KISS_SERIAL) {
 				log_warnx("port: bad IMSG_PORT_RESET");
 				break;
 			}
@@ -340,7 +345,7 @@ port_start_all(void)
 	if (!conf_done || !engine_ready)
 		return;
 	TAILQ_FOREACH(p, &ports, entry)
-		switch (p->conf.type) {
+		switch (p->conf.tnc.type) {
 		case PORT_KISS_TCP_LISTEN:
 			port_listen_start(p);
 			break;
@@ -396,7 +401,7 @@ port_accept(int fd, short event, void *arg)
 	}
 
 	util_addr((struct sockaddr *)&ss, addr, sizeof(addr));
-	if (p->nclients >= APRSD_MAX_CLIENTS) {
+	if (p->nclients >= TNC_MAX_CLIENTS) {
 		log_warnx("port %s: too many clients, refusing %s",
 		    p->conf.name, addr);
 		close(s);
@@ -413,7 +418,7 @@ port_accept(int fd, short event, void *arg)
 static void
 port_connect_start(struct port *p)
 {
-	util_addr((struct sockaddr *)&p->conf.ss, p->peer, sizeof(p->peer));
+	util_addr((struct sockaddr *)&p->conf.tnc.ss, p->peer, sizeof(p->peer));
 	p->backoff = PORT_BACKOFF_MIN;
 	evtimer_set(&p->ev_retry, port_connect, p);
 	port_connect(-1, 0, p);
@@ -427,7 +432,7 @@ port_connect(int fd, short event, void *arg)
 	struct timeval tv = { KISSTCP_TIMEOUT, 0 };
 	int error, on = 1, s;
 
-	if ((s = socket(p->conf.ss.ss_family,
+	if ((s = socket(p->conf.tnc.ss.ss_family,
 	    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) == -1) {
 		port_connect_failed(p, strerror(errno));
 		return;
@@ -436,8 +441,8 @@ port_connect(int fd, short event, void *arg)
 	if (setsockopt(s, SOL_SOCKET, SO_KEEPALIVE, &on, sizeof(on)) == -1)
 		log_warn("port %s: SO_KEEPALIVE", p->conf.name);
 
-	if (connect(s, (struct sockaddr *)&p->conf.ss,
-	    p->conf.ss.ss_len) == 0) {
+	if (connect(s, (struct sockaddr *)&p->conf.tnc.ss,
+	    p->conf.tnc.ss.ss_len) == 0) {
 		port_connect_up(p, s);
 		return;
 	}
@@ -514,7 +519,7 @@ port_connect_retry(struct port *p)
 static void
 port_tty_start(struct port *p)
 {
-	strlcpy(p->peer, p->conf.tty.device, sizeof(p->peer));
+	strlcpy(p->peer, p->conf.tnc.tty.device, sizeof(p->peer));
 	p->backoff = PORT_BACKOFF_MIN;
 	evtimer_set(&p->ev_retry, port_tty_ask, p);
 	evtimer_set(&p->ev_chat, port_chat_timer, p);
@@ -543,13 +548,13 @@ port_tty_opened(struct port *p, int s, const char *script, size_t len)
 	 * the parent keeps that of a USB location open. The parent has just
 	 * discarded what there was to read.
 	 */
-	if (ucom_valid(p->conf.tty.device) && read(s, &c, 1) == -1 &&
+	if (ucom_valid(p->conf.tnc.tty.device) && read(s, &c, 1) == -1 &&
 	    errno == EIO) {
 		close(s);
 		port_tty_gone(p, strerror(EIO));
 		return;
 	}
-	if (p->conf.tty.init[0] != '\0' &&
+	if (p->conf.tnc.tty.init[0] != '\0' &&
 	    (p->chat = chat_parse(script, len, err, sizeof(err))) == NULL) {
 		close(s);
 		port_chat_failed(p, err);
@@ -573,8 +578,8 @@ port_tty_opened(struct port *p, int s, const char *script, size_t len)
 static void
 port_tty_gone(struct port *p, const char *why)
 {
-	log_warnx("port %s: %s: %s; restart aprsd to find it", p->conf.name,
-	    p->peer, why);
+	log_warnx("port %s: %s: %s; restart %s to find it", p->conf.name,
+	    p->peer, why, getprogname());
 }
 
 /* Close the tty if it is open, and open it again without waiting. */
@@ -613,9 +618,10 @@ port_tty_down(struct port *p)
 static void
 port_quiet_wait(struct port *p)
 {
-	struct timeval tv = { PORT_QUIET(p->conf.net_time), 0 };
+	struct timeval tv = { p->conf.quiet, 0 };
 
-	evtimer_add(&p->ev_quiet, &tv);
+	if (p->conf.quiet > 0)
+		evtimer_add(&p->ev_quiet, &tv);
 }
 
 /*
@@ -630,7 +636,7 @@ port_quiet(int fd, short event, void *arg)
 	if (p->nquiet++ == 0)
 		log_warnx("port %s: nothing heard for %d seconds; resetting "
 		    "until something is", p->conf.name,
-		    PORT_QUIET(p->conf.net_time));
+		    p->conf.quiet);
 	else
 		log_debug("port %s: still nothing heard; resetting",
 		    p->conf.name);
@@ -855,7 +861,7 @@ client_error(struct bufferevent *bev, short what, void *arg)
 	struct client *c = arg;
 	struct port *p = c->port;
 
-	if (p->conf.type == PORT_KISS_SERIAL) {
+	if (p->conf.tnc.type == PORT_KISS_SERIAL) {
 		if (what & EVBUFFER_EOF)
 			log_warnx("port %s: %s has gone", p->conf.name,
 			    c->addr);
@@ -868,7 +874,7 @@ client_error(struct bufferevent *bev, short what, void *arg)
 		port_connect_retry(p);
 		return;
 	}
-	if (p->conf.type == PORT_KISS_TCP_CONNECT) {
+	if (p->conf.tnc.type == PORT_KISS_TCP_CONNECT) {
 		if (what & EVBUFFER_EOF)
 			log_warnx("port %s: %s closed the connection",
 			    p->conf.name, c->addr);
@@ -924,8 +930,27 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 	struct client *c = arg;
 	struct port *p = c->port;
 	struct ax25_frame f;
+	uint8_t buf[(1 + KISS_ACKMODE_IDLEN) * 2 + 2];
+	ssize_t n;
 	int valid;
 
+	if (KISS_TYPE(cmd) == KISS_CMD_ACKMODE && len >= KISS_ACKMODE_IDLEN) {
+		if (p->conf.tnc.type != PORT_KISS_TCP_LISTEN) {
+			if (len == KISS_ACKMODE_IDLEN &&
+			    KISS_PORT(cmd) == p->conf.tnc.kiss_port)
+				imsg_compose_event(iev_engine, IMSG_FRAME_SENT,
+				    p->conf.id, 0, -1, data, len);
+			return;
+		}
+		/* There is no wait to send on a simulated channel. */
+		if ((n = kiss_encode(cmd, data, KISS_ACKMODE_IDLEN, buf,
+		    sizeof(buf))) != -1 && EVBUFFER_LENGTH(
+		    EVBUFFER_OUTPUT(c->bev)) <= TNC_CLIENT_BUFMAX)
+			bufferevent_write(c->bev, buf, n);
+		data += KISS_ACKMODE_IDLEN;
+		len -= KISS_ACKMODE_IDLEN;
+		cmd = KISS_CMD_DATA;
+	}
 	/*
 	 * A listen port is one channel, so the KISS port number is ignored.
 	 * Parameter commands (TXDELAY and so on) mean nothing here.
@@ -937,13 +962,14 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 	}
 	valid = ax25_parse(data, len, &f) == 0;
 	/* Any channel shows that the TNC works. */
-	if (p->conf.type == PORT_KISS_SERIAL && valid && !port_echo(p, &f)) {
+	if (p->conf.tnc.type == PORT_KISS_SERIAL && valid &&
+	    !port_echo(p, &f)) {
 		p->nquiet = 0;
 		port_quiet_wait(p);
 	}
 	/* A TNC may have several channels; this port is one of them. */
-	if (p->conf.type != PORT_KISS_TCP_LISTEN &&
-	    KISS_PORT(cmd) != p->conf.kiss_port) {
+	if (p->conf.tnc.type != PORT_KISS_TCP_LISTEN &&
+	    KISS_PORT(cmd) != p->conf.tnc.kiss_port) {
 		log_debug("port %s: ignoring a frame for KISS port %d",
 		    p->conf.name, KISS_PORT(cmd));
 		return;
@@ -960,13 +986,16 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 	    data, len);
 
 	/* Everyone else on the channel hears it too. */
-	port_send(p, c, data, len);
+	port_send(p, c, KISS_CMD_DATA, data, len);
 }
 
-/* Send a frame to every client on a port but from, which may be NULL. */
+/*
+ * Send the data of a KISS command to every client on a port but from, which
+ * may be NULL.
+ */
 static void
-port_send(struct port *p, struct client *from, const uint8_t *frame,
-    size_t len)
+port_send(struct port *p, struct client *from, uint8_t type,
+    const uint8_t *data, size_t len)
 {
 	uint8_t buf[KISS_MAX_ENCODED];
 	struct client *c;
@@ -975,8 +1004,8 @@ port_send(struct port *p, struct client *from, const uint8_t *frame,
 	/* The engine may not know yet that the port is down. */
 	if (p->chat != NULL)
 		return;
-	if ((n = kiss_encode(KISS_MKCMD(p->conf.kiss_port, KISS_CMD_DATA),
-	    frame, len, buf, sizeof(buf))) == -1) {
+	if ((n = kiss_encode(KISS_MKCMD(p->conf.tnc.kiss_port, type),
+	    data, len, buf, sizeof(buf))) == -1) {
 		log_warnx("port %s: frame too long to encode", p->conf.name);
 		return;
 	}
@@ -984,7 +1013,7 @@ port_send(struct port *p, struct client *from, const uint8_t *frame,
 		if (c == from)
 			continue;
 		if (EVBUFFER_LENGTH(EVBUFFER_OUTPUT(c->bev)) >
-		    APRSD_CLIENT_BUFMAX) {
+		    TNC_CLIENT_BUFMAX) {
 			log_debug("port %s: client %s is not reading, "
 			    "dropping frame", p->conf.name, c->addr);
 			continue;

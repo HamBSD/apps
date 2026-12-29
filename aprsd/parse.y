@@ -426,7 +426,7 @@ speed		: SPEED NUMBER {
 ttyopt		: speed {
 			if (port_opt(P_SPEED, "speed") == -1)
 				YYERROR;
-			curport->tty.speed = $1;
+			curport->tnc.tty.speed = $1;
 		}
 		| PARITY NONE {
 			if (port_opt(P_PARITY, "parity") == -1)
@@ -438,9 +438,9 @@ ttyopt		: speed {
 				YYERROR;
 			}
 			if (strcmp($2, "even") == 0)
-				curport->tty.parity = TTY_PARITY_EVEN;
+				curport->tnc.tty.parity = TTY_PARITY_EVEN;
 			else if (strcmp($2, "odd") == 0)
-				curport->tty.parity = TTY_PARITY_ODD;
+				curport->tnc.tty.parity = TTY_PARITY_ODD;
 			else {
 				yyerror("parity must be none, even or odd");
 				free($2);
@@ -455,7 +455,7 @@ ttyopt		: speed {
 				yyerror("stop-bits must be 1 or 2");
 				YYERROR;
 			}
-			curport->tty.stop_bits = $2;
+			curport->tnc.tty.stop_bits = $2;
 		}
 		| FLOWCONTROL NONE {
 			if (port_opt(P_FLOW, "flow-control") == -1)
@@ -471,7 +471,7 @@ ttyopt		: speed {
 				free($2);
 				YYERROR;
 			}
-			curport->tty.rtscts = 1;
+			curport->tnc.tty.rtscts = 1;
 			free($2);
 		}
 		;
@@ -541,7 +541,7 @@ portopt		: PROTOCOL KISSTCP {
 				    KISSPORT_MAX);
 				YYERROR;
 			}
-			curport->kiss_port = $2;
+			curport->tnc.kiss_port = $2;
 		}
 		| RECEIVEONLY {
 			if (port_opt(P_RXONLY, "receive-only") == -1)
@@ -1597,8 +1597,8 @@ port_begin(const char *name)
 	pc->batch = PORT_BATCH_DEFAULT;
 	pc->gap = PORT_GAP_DEFAULT;
 	pc->queue = PORT_QUEUE_DEFAULT;
-	pc->tty.speed = TTY_SPEED_DEFAULT;
-	pc->tty.stop_bits = 1;
+	pc->tnc.tty.speed = TTY_SPEED_DEFAULT;
+	pc->tnc.tty.stop_bits = 1;
 	TAILQ_INSERT_TAIL(&conf->ports, pc, entry);
 	curport = pc;
 	port_set = 0;
@@ -1647,8 +1647,8 @@ port_addr(enum port_type type, const char *addr, long long portnum)
 		    addr, gai_strerror(error));
 		return -1;
 	}
-	curport->type = type;
-	memcpy(&curport->ss, res->ai_addr, res->ai_addrlen);
+	curport->tnc.type = type;
+	memcpy(&curport->tnc.ss, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);
 	return 0;
 }
@@ -1660,13 +1660,13 @@ device_check(const char *device)
 	struct port_conf *pc;
 
 	if ((strncmp(device, "/dev/", 5) != 0 && !ucom_valid(device)) ||
-	    strlen(device) >= sizeof(pc->tty.device)) {
+	    strlen(device) >= sizeof(pc->tnc.tty.device)) {
 		yyerror("invalid device %s: it must be in /dev, or as "
 		    "in sysctl hw.ucomnames", device);
 		return -1;
 	}
 	TAILQ_FOREACH(pc, &conf->ports, entry)
-		if (strcmp(pc->tty.device, device) == 0) {
+		if (strcmp(pc->tnc.tty.device, device) == 0) {
 			yyerror("%s is already used by port %s", device,
 			    pc->name);
 			return -1;
@@ -1683,7 +1683,8 @@ port_device(const char *device)
 {
 	if (port_opt(P_DEVICE, "device") == -1 || device_check(device) == -1)
 		return -1;
-	strlcpy(curport->tty.device, device, sizeof(curport->tty.device));
+	strlcpy(curport->tnc.tty.device, device,
+	    sizeof(curport->tnc.tty.device));
 	return 0;
 }
 
@@ -1697,7 +1698,7 @@ port_init(const char *path)
 
 	if (port_opt(P_INIT, "init") == -1)
 		return -1;
-	if (path[0] != '/' || strlen(path) >= sizeof(curport->tty.init)) {
+	if (path[0] != '/' || strlen(path) >= sizeof(curport->tnc.tty.init)) {
 		yyerror("invalid init %s: it must be a full path", path);
 		return -1;
 	}
@@ -1707,7 +1708,7 @@ port_init(const char *path)
 		return -1;
 	}
 	chat_free(chat);
-	strlcpy(curport->tty.init, path, sizeof(curport->tty.init));
+	strlcpy(curport->tnc.tty.init, path, sizeof(curport->tnc.tty.init));
 	return 0;
 }
 
@@ -1771,7 +1772,7 @@ port_end(void)
 			yyerror("port %s needs a device", curport->name);
 			return -1;
 		}
-		curport->type = PORT_KISS_SERIAL;
+		curport->tnc.type = PORT_KISS_SERIAL;
 	} else {
 		if (port_set & (P_DEVICE | P_INIT)) {
 			yyerror("port %s: %s is only for kiss-serial",
@@ -1785,7 +1786,8 @@ port_end(void)
 			return -1;
 		}
 	}
-	if ((port_set & P_KISSPORT) && curport->type == PORT_KISS_TCP_LISTEN) {
+	if ((port_set & P_KISSPORT) &&
+	    curport->tnc.type == PORT_KISS_TCP_LISTEN) {
 		yyerror("port %s: kiss-port is not for listen", curport->name);
 		return -1;
 	}

@@ -36,7 +36,9 @@
 #include "filter.h"
 #include "manager.h"
 #include "nettime.h"
+#include "proc.h"
 #include "shared.h"
+#include "tnc.h"
 
 struct msg_entry;
 struct passwd;
@@ -46,15 +48,6 @@ struct passwd;
 #define APRSD_TOCALL		"APBSDD"	/* destination of our packets */
 #define APRSD_QUERY_HOLDOFF	60	/* seconds between query replies */
 
-#define APRSD_MAX_CLIENTS	16	/* per listening port */
-#define APRSD_CLIENT_BUFMAX	(64 * 1024)	/* queued output per client */
-
-#define KISSPORT_MAX		15	/* KISS has four bits of port */
-#define KISSTCP_TIMEOUT		15	/* seconds for a connection attempt */
-#define PORT_BACKOFF_MIN	5	/* seconds before the first retry */
-#define PORT_BACKOFF_MAX	60
-#define PORT_QUIET(net_time)	((net_time) * 6 / 5)	/* seconds */
-
 #define APRSIS_SERVER		"rotate.aprs2.net"
 #define APRSIS_PORT		"14580"
 #define APRSIS_HOST_MAX		256
@@ -63,14 +56,6 @@ struct passwd;
 #define APRSIS_BACKOFF_MIN	10	/* seconds before the first reconnect */
 #define APRSIS_BACKOFF_MAX	300
 #define APRSIS_BUFMAX		(64 * 1024)	/* output queued */
-
-#define CONTROL_PATH_MAX	104	/* as sun_path */
-
-enum port_type {
-	PORT_KISS_TCP_LISTEN,		/* a simulated channel */
-	PORT_KISS_TCP_CONNECT,		/* a TNC or modem on the network */
-	PORT_KISS_SERIAL		/* a TNC on a tty */
-};
 
 /*
  * Sending: at most "batch" packets go out in each "gap", and up to "queue"
@@ -84,43 +69,19 @@ enum port_type {
 #define PORT_QUEUE_DEFAULT	8
 #define PORT_QUEUE_MAX		64
 
-/*
- * A tty with a TNC. There are always 8 data bits, as KISS needs them all.
- */
-#define TTY_DEVICE_MAX		32	/* with the NUL */
-#define TTY_INPUT_MAX		4096	/* bytes read ahead of the script */
-#define TTY_SPEED_DEFAULT	9600
-#define TTY_SPEED_GPS		4800	/* of NMEA 0183 */
-#define TTY_SPEED_MAX		4000000
-
-enum tty_parity {
-	TTY_PARITY_NONE,
-	TTY_PARITY_EVEN,
-	TTY_PARITY_ODD
-};
-
-struct tty_conf {
-	char			 device[TTY_DEVICE_MAX]; /* path or location */
-	int			 speed;
-	enum tty_parity		 parity;
-	int			 stop_bits;	/* 1 or 2 */
-	int			 rtscts;	/* flow control */
-	char			 init[PATH_MAX];	/* chat script, or "" */
-};
+/* How long a serial port may hear nothing before it is reset. */
+#define PORT_QUIET(net_time)	((net_time) * 6 / 5)	/* seconds */
 
 struct port_conf {
 	TAILQ_ENTRY(port_conf)	 entry;
 	char			 name[APRSD_PORT_NAME_MAX];
 	int			 id;
-	enum port_type		 type;
+	struct tnc_conf		 tnc;
 	struct ax25_addr	 callsign;	/* mycall unless set */
 	int			 rxonly;
 	int			 gate_rf_to_is;	/* upload what it hears */
 	int			 gate_delay;	/* seconds, if heard direct */
 	int			 gate_is_to_rf;	/* send messages for locals */
-	struct sockaddr_storage	 ss;	/* listen on, or connect to */
-	struct tty_conf		 tty;		/* for PORT_KISS_SERIAL */
-	int			 kiss_port;	/* channel of a TNC */
 	int			 batch;		/* packets */
 	int			 gap;		/* seconds, 0 for none */
 	int			 queue;		/* packets */
@@ -182,33 +143,21 @@ struct aprsd_conf {
 
 /*
  * Messages between the processes. The parent sends configuration to the
- * children. Frames flow directly between the port process and the engine,
- * and lines for APRS-IS from the engine to the APRS-IS process.
+ * children. Lines for APRS-IS go from the engine to the APRS-IS process. Those
+ * of the port process are in tnc.h.
  */
 enum imsg_type {
 	IMSG_NONE,
 	IMSG_SOCKET_APRSIS,	/* parent -> engine: fd to the APRS-IS process,
 				   int net time */
 	IMSG_CONF_MYCALL,	/* parent -> engine: struct ax25_addr */
-	IMSG_CONF_PORT,		/* parent -> children: struct port_conf */
-	IMSG_CONF_LISTEN,	/* parent -> port: id = port, socket */
+	IMSG_CONF_PORT,		/* parent -> engine: struct port_conf */
 	IMSG_CONF_APRSIS,	/* parent -> APRS-IS: struct aprsis_conf */
 	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
 				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
 	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
 	IMSG_CONF_MANAGER,	/* parent -> engine: struct manager_conf */
-	IMSG_CONF_END,		/* parent -> children: configuration done */
-	IMSG_ENGINE_READY,	/* engine -> port: configured, start ports */
-	IMSG_TTY_OPEN,		/* port -> parent: id = port */
-	IMSG_TTY,		/* parent -> port: id = port, tty, script */
-	IMSG_TTY_FAILED,	/* parent -> port: id = port, NUL-ended text */
-	IMSG_TTY_GONE,		/* the same, but it will not come back */
-	IMSG_PORT_STATE,	/* port -> engine: id = port, int up */
-	IMSG_FRAME_RX,		/* port -> engine: id = port, AX.25 frame */
-	IMSG_FRAME_BAD,		/* port -> engine: id = port, one not valid */
-	IMSG_FRAME_TX,		/* engine -> port: id = port, AX.25 frame */
-	IMSG_PORT_RESET,	/* engine -> port: id = port */
 	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */
@@ -216,30 +165,9 @@ enum imsg_type {
 	IMSG_IS_DROPPED		/* APRS-IS -> engine: a line was not sent */
 };
 
-/* An imsgbuf with a libevent event, as in other OpenBSD daemons. */
-struct imsgev {
-	struct imsgbuf		 ibuf;
-	void			(*handler)(int, short, void *);
-	struct event		 ev;
-	short			 events;
-};
-
-/* aprsd.c */
-void	 imsgev_init(struct imsgev *, int,
-	    void (*)(int, short, void *));
-void	 imsg_event_add(struct imsgev *);
-int	 imsg_compose_event(struct imsgev *, uint32_t, uint32_t, pid_t, int,
-	    const void *, size_t);
-int	 imsgev_read(struct imsgev *, short, const char *);
-time_t	 getmonotime(void);
-void	 aprsd_drop_privs(struct passwd *, const char *, int);
-
 /* parse.y */
 struct aprsd_conf	*parse_config(const char *);
 void			 free_config(struct aprsd_conf *);
-
-/* port.c */
-__dead void	 port_main(int, int, struct passwd *);
 
 struct route;
 

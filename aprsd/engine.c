@@ -133,7 +133,7 @@ engine_main(int parent_fd, int port_fd, struct passwd *pw)
 {
 	struct event ev_sigint, ev_sigterm;
 
-	aprsd_drop_privs(pw, "engine", 1);
+	drop_privs(pw, "engine", 1);
 
 	event_init();
 
@@ -268,7 +268,7 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			TAILQ_INIT(&ep->txq);
 			evtimer_set(&ep->ev_gap, engine_tx_next, ep);
 			/* One with a TNC is down until that is ready. */
-			ep->up = ep->conf.type == PORT_KISS_TCP_LISTEN;
+			ep->up = ep->conf.tnc.type == PORT_KISS_TCP_LISTEN;
 			TAILQ_INSERT_TAIL(&eports, ep, entry);
 			break;
 		case IMSG_SOCKET_APRSIS:
