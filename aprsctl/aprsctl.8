@@ -32,8 +32,8 @@ program queries and controls a running
 over its control socket.
 Root and members of the
 .Dq _aprsd
-group may use it, but only root may send messages, add and kill
-objects and items, and reset ports.
+group may use it, but only root may send messages, set the position, add and
+kill objects and items, and reset ports.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -206,6 +206,31 @@ The next time is not shown while there is nowhere up to send it, or while the
 position is not known.
 A GPS receiver that the position is taken from, whether it has no fix, and any
 altitude are shown before the comment.
+.It Cm position set Ar lat lon Op Cm altitude Ar number Ns m
+Change the station's position, and send it at once wherever the position is
+sent.
+.Ar lat
+and
+.Ar lon
+are in decimal degrees followed by the hemisphere, as in
+.Ql 57.1795N 2.1106W .
+The altitude is in whole metres above sea level, such as 120m.
+Without one, no altitude is sent.
+.Pp
+If the position is taken from a GPS receiver, that is still what is sent
+whenever it has a fix.
+The position set here is used while it has none, in place of any
+.Ic position Ar lat lon
+in
+.Xr aprsd.conf 5 .
+.Pp
+There has to be a
+.Ic position
+in the
+.Ic beacon
+block of
+.Xr aprsd.conf 5 ,
+which also gives the symbol and comment.
 .It Cm object list
 .It Cm item list
 List only the objects, or only the items.
@@ -243,8 +268,8 @@ time after the port's
 and then forgotten.
 .El
 .Pp
-Objects and items added or killed with
-.Nm
+The position, and objects and items added or killed with
+.Nm ,
 are not saved: when
 .Xr aprsd 8
 restarts it starts again from
@@ -292,6 +317,11 @@ Put a picnic area on the map for an afternoon, then take it off:
 Answer a message:
 .Bd -literal -offset indent
 # aprsctl msg reply G4AAA Thanks, see you on Sunday
+.Ed
+.Pp
+Set the position after moving a portable station:
+.Bd -literal -offset indent
+# aprsctl position set 57.1795N 2.1106W altitude 65m
 .Ed
 .Sh SEE ALSO
 .Xr aprsd.conf 5 ,

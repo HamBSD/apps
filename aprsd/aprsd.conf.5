@@ -908,7 +908,9 @@ is started.
 The last position is used for up to a minute after the receiver loses its fix.
 After that a fixed
 .Ic position
-in the same block is sent instead, if there is one.
+in the same block, or one set with
+.Xr aprsctl 8 ,
+is sent instead, if there is one.
 Otherwise only the status is sent until there is a fix again.
 .Ss SmartBeaconing
 With

@@ -416,6 +416,26 @@ test_gps(void)
 	beacon_send_now(b, &fake_ports[0]);
 	CHECK_STR(fake_last, "!5709.00N/00206.00W>/A=000394");
 
+	/* Another set by aprsctl goes at once, with no altitude of the old. */
+	CHECK(beacon_set_position(52000000, -1000000, 0, 0, err,
+	    sizeof(err)) == 0);
+	CHECK(sends() == 1);
+	CHECK_STR(fake_last, "!5200.00N/00100.00W>");
+	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+	CHECK(beacon_set_position(91000000, 0, 0, 0, err, sizeof(err)) == -1);
+	CHECK(b->conf.lat == 52000000);
+
+	/* With a fix it is only kept for later. */
+	fake_fix = 1;
+	beacon_fix();
+	CHECK(beacon_set_position(53000000, -1000000, 1, 120000, err,
+	    sizeof(err)) == 0);
+	CHECK(sends() == 0);
+	fake_fix = 0;
+	beacon_fix();
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK_STR(fake_last, "!5300.00N/00100.00W>/A=000394");
+
 	/* An object cannot move with the GPS. */
 	bc.type = BEACON_OBJECT;
 	strlcpy(bc.name, "NET", sizeof(bc.name));
@@ -500,6 +520,8 @@ test_room(void)
 int
 main(void)
 {
+	char err[128];
+
 	CHECK(ax25_aton("N0CALL-10", &fake_mycall));
 	/* The port has a callsign of its own. */
 	fake_port("vhf", "N0CALL-11")->conf.gap = 60;
@@ -510,6 +532,7 @@ main(void)
 	add(BEACON_OBJECT, "EARLY", 0);
 	beacon_taken("G4AAA", "EARLY", 1);
 	CHECK(beacon_find(BEACON_OBJECT, "EARLY") == NULL);
+	CHECK(beacon_set_position(0, 0, 0, 0, err, sizeof(err)) == -1);
 	add(BEACON_POSITION, "", 0);
 	beacon_init();
 

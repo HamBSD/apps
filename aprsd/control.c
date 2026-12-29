@@ -97,6 +97,7 @@ static int	 control_port_reset(struct ctl_conn *,
 static void	 control_beacon_list(struct ctl_conn *);
 static int	 control_beacon_change(struct ctl_conn *, struct imsg *);
 static int	 control_msg_reply(struct ctl_conn *, struct imsg *);
+static int	 control_position_set(struct ctl_conn *, struct imsg *);
 static void	 control_error(struct ctl_conn *, const char *);
 static time_t	 wall_time(time_t);
 static const char *port_name(int);
@@ -322,6 +323,10 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_BEACON_SET:
 	case IMSG_CTL_BEACON_KILL:
 		if (control_beacon_change(c, imsg) == -1)
+			return;		/* error already sent */
+		break;
+	case IMSG_CTL_POSITION_SET:
+		if (control_position_set(c, imsg) == -1)
 			return;		/* error already sent */
 		break;
 	case IMSG_CTL_MONITOR:
@@ -744,6 +749,29 @@ control_msg_reply(struct ctl_conn *c, struct imsg *imsg)
 		if (strcmp(ep->conf.name, cr.port) == 0)
 			only = ep->conf.id;
 	if (outbox_add(cr.to, cr.text, only, err, sizeof(err)) == -1) {
+		control_error(c, err);
+		return -1;
+	}
+	return 0;
+}
+
+/* Set the station's position. Returns -1 once an error is sent. */
+static int
+control_position_set(struct ctl_conn *c, struct imsg *imsg)
+{
+	struct ctl_position cp;
+	char err[128];
+
+	if (c->uid != 0) {
+		control_error(c, "only root may set the position");
+		return -1;
+	}
+	if (imsg_get_data(imsg, &cp, sizeof(cp)) == -1) {
+		control_error(c, "bad request");
+		return -1;
+	}
+	if (beacon_set_position(cp.lat, cp.lon, cp.has_alt, cp.alt, err,
+	    sizeof(err)) == -1) {
 		control_error(c, err);
 		return -1;
 	}

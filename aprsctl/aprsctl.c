@@ -41,12 +41,13 @@
 
 /*
  * aprsctl: show what a running aprsd(8) has heard and sends, send messages,
- * change the objects and items it sends, and reset its ports, over its
- * control socket.
+ * change the position, objects and items it sends, and reset its ports, over
+ * its control socket.
  */
 
 static uint32_t			 request;	/* enum ctl_imsg_type */
 static struct ctl_beacon_req	 breq;
+static struct ctl_position	 posreq;
 static struct ctl_reply		 reply;
 static int			 list_type = -1;	/* or -1 for all */
 
@@ -78,6 +79,9 @@ static void		 parse_callsign(const char *, char *, size_t);
 static int		 parse_to(int, char *[]);
 static void		 parse_reply(int, char *[]);
 static int		 join_args(char *, size_t, int, char *[]);
+static void		 parse_position(int, char *[]);
+static void		 parse_latlon(const char *, const char *, long *,
+			    long *);
 static void		 show_text(const char *);
 static const char	*fmt_age(time_t, time_t);
 static const char	*fmt_coord(long, char, char);
@@ -98,6 +102,7 @@ usage(void)
 	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
 	    "\tbeacon list\n"
+	    "\tposition set lat lon [altitude metres]\n"
 	    "\tobject | item list\n"
 	    "\tobject | item add name lat lon symbol [comment ...]\n"
 	    "\tobject | item kill name\n", __progname);
@@ -152,6 +157,9 @@ main(int argc, char *argv[])
 	if (request == IMSG_CTL_BEACON_SET || request == IMSG_CTL_BEACON_KILL)
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &breq,
 		    sizeof(breq));
+	else if (request == IMSG_CTL_POSITION_SET)
+		n = imsg_compose(&ibuf, request, 0, 0, -1, &posreq,
+		    sizeof(posreq));
 	else if (request == IMSG_CTL_MSG_REPLY)
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &reply,
 		    sizeof(reply));
@@ -249,6 +257,9 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 	    strcmp(argv[0], "item") == 0) {
 		parse_beacon(argc, argv);
 		return;
+	} else if (strcmp(argv[0], "position") == 0) {
+		parse_position(argc, argv);
+		return;
 	} else if (strcmp(argv[0], "monitor") == 0 && argc <= 2) {
 		request = IMSG_CTL_MONITOR;
 		if (argc == 1)
@@ -295,10 +306,7 @@ parse_beacon(int argc, char *argv[])
 	if (request == IMSG_CTL_BEACON_KILL)
 		return;
 
-	if (aprs_parse_coord(argv[3], 1, &breq.lat) == -1)
-		errx(1, "invalid latitude: %s", argv[3]);
-	if (aprs_parse_coord(argv[4], 0, &breq.lon) == -1)
-		errx(1, "invalid longitude: %s", argv[4]);
+	parse_latlon(argv[3], argv[4], &breq.lat, &breq.lon);
 	if (aprs_parse_symbol(argv[5], &breq.symtable, &breq.symcode) == -1)
 		errx(1, "invalid symbol: %s", argv[5]);
 	if (join_args(breq.text, sizeof(breq.text), argc - 6, argv + 6) ==
@@ -370,6 +378,44 @@ parse_reply(int argc, char *argv[])
 	    -1 || !aprs_msg_text_valid(reply.text))
 		errx(1, "a message is 1 to %d printable characters, without "
 		    "{, | or ~", APRS_MSG_TEXT_MAX);
+}
+
+/* Parse the arguments of the position command into posreq. */
+static void
+parse_position(int argc, char *argv[])
+{
+	const char *errstr;
+	char alt[16];
+	size_t len;
+
+	if ((argc != 4 && argc != 6) || strcmp(argv[1], "set") != 0 ||
+	    (argc == 6 && strcmp(argv[4], "altitude") != 0))
+		usage();
+	request = IMSG_CTL_POSITION_SET;
+	memset(&posreq, 0, sizeof(posreq));
+	parse_latlon(argv[2], argv[3], &posreq.lat, &posreq.lon);
+	if (argc == 4)
+		return;
+
+	/* As in aprsd.conf, the unit has to be given. */
+	len = strlcpy(alt, argv[5], sizeof(alt));
+	if (len < 2 || len >= sizeof(alt) || alt[len - 1] != 'm')
+		errx(1, "altitude must be in metres, such as 120m: %s",
+		    argv[5]);
+	alt[len - 1] = '\0';
+	posreq.has_alt = 1;
+	posreq.alt = strtonum(alt, APRS_ALT_MIN, APRS_ALT_MAX, &errstr) * 1000;
+	if (errstr != NULL)
+		errx(1, "altitude is %s: %s", errstr, argv[5]);
+}
+
+static void
+parse_latlon(const char *slat, const char *slon, long *lat, long *lon)
+{
+	if (aprs_parse_coord(slat, 1, lat) == -1)
+		errx(1, "invalid latitude: %s", slat);
+	if (aprs_parse_coord(slon, 0, lon) == -1)
+		errx(1, "invalid longitude: %s", slon);
 }
 
 /*

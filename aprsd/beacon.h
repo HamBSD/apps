@@ -126,6 +126,8 @@ void			 beacon_run(void);
 void			 beacon_init(void);
 int			 beacon_add(const struct beacon_conf *, int, char *,
 			    size_t);
+int			 beacon_set_position(long, long, int, long, char *,
+			    size_t);
 int			 beacon_kill(enum beacon_type, const char *);
 void			 beacon_taken(const char *, const char *, int);
 struct beacon		*beacon_first(void);

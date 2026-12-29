@@ -54,6 +54,7 @@ enum ctl_imsg_type {
 	IMSG_CTL_BEACON_KILL,		/* aprsctl -> aprsd: ctl_beacon_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_POSITION_SET,		/* aprsctl -> aprsd: ctl_position */
 	IMSG_CTL_MSG_REPLY,		/* aprsctl -> aprsd: ctl_reply */
 	IMSG_CTL_MSG_CHAT		/* aprsctl -> aprsd: ctl_filter */
 };
@@ -75,6 +76,14 @@ struct ctl_beacon_req {
 	char		 symtable;
 	char		 symcode;
 	char		 text[APRS_STATUS_MAX + 1];
+};
+
+/* The station's own position. */
+struct ctl_position {
+	long		 lat;			/* microdegrees */
+	long		 lon;
+	int		 has_alt;
+	long		 alt;			/* millimetres */
 };
 
 struct ctl_beacon {

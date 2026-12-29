@@ -567,6 +567,50 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	return 0;
 }
 
+/*
+ * Change the station's position, and send it at once. If it comes from a GPS
+ * receiver, this is only what to use while that has no fix. The altitude goes
+ * if none is given, as it was that of the old position. Returns 0, or -1 with
+ * the reason in err.
+ */
+int
+beacon_set_position(long lat, long lon, int has_alt, long alt, char *err,
+    size_t errlen)
+{
+	struct aprs_position p;
+	struct beacon *b;
+	struct beacon_conf bc;
+	time_t now;
+	int i;
+
+	if ((b = beacon_find(BEACON_POSITION, "")) == NULL) {
+		snprintf(err, errlen, "there is no position in aprsd.conf");
+		return -1;
+	}
+	bc = b->conf;
+	bc.lat = lat;
+	bc.lon = lon;
+	bc.has_alt = has_alt;
+	bc.alt = has_alt ? alt : 0;
+	bc.fallback = bc.sensor[0] != '\0';
+	if (beacon_conf_check(&bc, err, errlen) == -1)
+		return -1;
+	b->conf = bc;
+	log_info("position set");
+	if (bc.sensor[0] != '\0' && gps_get_position(&p))
+		return 0;
+
+	now = getmonotime();
+	if (now < start)
+		now = start;
+	for (i = 0; i < BEACON_NSLOTS; i++)
+		if (b->slots[i].active)
+			b->slots[i].next = now;
+	beacon_earliest(b);
+	beacon_rearm(0);
+	return 0;
+}
+
 /* Note where a beacon goes: its ports, and APRS-IS. */
 static void
 beacon_slots(struct beacon *b)
