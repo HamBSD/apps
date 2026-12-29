@@ -11,7 +11,8 @@ Layout
 
 	aprsd/		the daemon
 	aprsctl/	the program that controls it
-	aprsweb/	a CGI program that shows what it hears
+	aprsweb/	a CGI program that shows what it hears, and Leaflet
+			1.9.4 for its map, in leaflet/
 	common/		the APRS formats, logging and other helpers, compiled
 			into the programs that need them
 	lib/libham/	shared library for the KISS, AX.25, TNC2, APRS-IS

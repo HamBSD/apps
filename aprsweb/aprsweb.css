@@ -24,3 +24,30 @@ th, td {
 td.n {
 	text-align: right;
 }
+
+#map {
+	height: 75vh;
+}
+
+.rf {
+	fill: #1565c0;
+	fill-opacity: 0.8;
+	stroke: #fff;
+}
+
+.internet {
+	fill: #757575;
+	fill-opacity: 0.8;
+	stroke: #fff;
+}
+
+.own {
+	fill: #c62828;
+	fill-opacity: 0.8;
+	stroke: #fff;
+}
+
+.leaflet-tooltip {
+	font-size: 11px;
+	padding: 0 4px;
+}

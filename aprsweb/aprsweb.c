@@ -37,21 +37,29 @@
 
 #define APRSWEB_SOCKET	"/run/aprsd.rsock"
 #define APRSWEB_FILES	"/aprsweb"	/* on the web server */
-#define APRSWEB_REFRESH	60		/* seconds */
+#define APRSWEB_REFRESH	60		/* seconds; also in map.js */
 #define APRSWEB_TIMEOUT	10		/* seconds for aprsd to answer */
+
+#define TILES		"https://tile.openstreetmap.org/{z}/{x}/{y}.png"
+#define ATTRIBUTION	"&copy; <a href=\"https://www.openstreetmap.org/" \
+			"copyright\">OpenStreetMap</a> contributors"
 
 static void		 page_stations(void);
 static void		 page_station(void);
 static void		 page_ports(void);
 static void		 page_beacons(void);
+static void		 page_map(void);
+static void		 page_json(void);
 static void		 connect_aprsd(void);
 static int		 request(uint32_t, const char *);
 static int		 receive(struct imsg *);
 static void		 headers(const char *, const char *);
-static void		 page_begin(const char *);
+static void		 page_begin(const char *, int);
 static void		 page_end(void);
 static __dead void	 fail(const char *, const char *);
 static int		 on_rf(const struct ctl_station *);
+static int		 is_shown(const struct ctl_station *);
+static int		 is_ours(const struct ctl_station *);
 static const char	*kind_name(int);
 static const char	*beacon_name(int);
 static void		 all_link(const char *);
@@ -61,6 +69,8 @@ static void		 show_station(const struct ctl_station *);
 static const char	*fmt_now(void);
 static const char	*fmt_span(time_t, time_t);
 static const char	*fmt_position(long, long);
+static void		 json_place(const char *, const char *, long, long,
+			    char, char, const char *);
 
 static const struct page {
 	const char	*path;
@@ -68,9 +78,11 @@ static const struct page {
 	void		 (*show)(void);
 } pages[] = {
 	{ "/stations",	"Stations",	page_stations },
+	{ "/map",	"Map",		page_map },
 	{ "/ports",	"Ports",	page_ports },
 	{ "/beacons",	"Beacons",	page_beacons },
-	{ "/station",	NULL,		page_station }
+	{ "/station",	NULL,		page_station },
+	{ "/map.json",	NULL,		page_json }
 };
 #define NPAGES	(sizeof(pages) / sizeof(pages[0]))
 
@@ -83,12 +95,13 @@ static struct ctl_beacon	 beacons[BEACON_MAX];
 static size_t			 nbeacons;
 static const char		*script, *query;
 static int			 all;	/* also APRS-IS traffic */
+static int			 aprsis_only;
 static time_t			 now;
 
 int
 main(void)
 {
-	const char *method, *path;
+	const char *method, *only, *path;
 	char buf[2];
 	size_t i;
 
@@ -107,6 +120,8 @@ main(void)
 		fail("405 Method Not Allowed", "This page can only be read.");
 	all = text_query(query, "all", buf, sizeof(buf)) == 1 &&
 	    strcmp(buf, "1") == 0;
+	aprsis_only = (only = getenv("APRSWEB_APRSIS_ONLY")) != NULL &&
+	    strcmp(only, "1") == 0;
 	now = time(NULL);
 
 	for (i = 0; i < NPAGES; i++)
@@ -128,13 +143,13 @@ page_stations(void)
 
 	connect_aprsd();
 	request(IMSG_CTL_STATION_LIST, NULL);
-	page_begin("Stations heard");
+	page_begin("Stations heard", 1);
 	all_link("/stations");
 	printf("<table>\n<tr><th>Name<th>Kind<th>Heard on<th>Last heard"
 	    "<th>Packets<th>Path<th>Position</tr>\n");
 	for (i = 0; i < nstations; i++) {
 		cs = &stations[i];
-		if (!all && !on_rf(cs))
+		if (!is_shown(cs))
 			continue;
 		printf("<tr><td><a href=\"");
 		text_html(script);
@@ -175,7 +190,7 @@ page_station(void)
 	if (!request(IMSG_CTL_STATION_SHOW, name) || nstations == 0)
 		fail("404 Not Found",
 		    "That station has not been heard lately.");
-	page_begin(name);
+	page_begin(name, 1);
 	/* A station, an object and an item may share a name. */
 	for (i = 0; i < nstations; i++)
 		show_station(&stations[i]);
@@ -254,7 +269,7 @@ page_ports(void)
 
 	connect_aprsd();
 	request(IMSG_CTL_PORT_LIST, NULL);
-	page_begin("Ports");
+	page_begin("Ports", 1);
 	printf("<table>\n<tr><th>Name<th>Callsign<th>Type<th>State<th>Heard"
 	    "<th>Sent<th>Lost<th>Net time<th>Path<th>Use</tr>\n");
 	for (i = 0; i < nports; i++) {
@@ -297,7 +312,7 @@ page_beacons(void)
 
 	connect_aprsd();
 	request(IMSG_CTL_BEACON_LIST, NULL);
-	page_begin("Beacons sent");
+	page_begin("Beacons sent", 1);
 	printf("<table>\n<tr><th>Kind<th>Name<th>Position<th>Altitude"
 	    "<th>GPS<th>Symbol<th>Text<th>Last sent<th>Next<th>Sent on"
 	    "</tr>\n");
@@ -328,6 +343,92 @@ page_beacons(void)
 	}
 	printf("</table>\n");
 	page_end();
+}
+
+static void
+page_map(void)
+{
+	const char *attribution, *tiles;
+
+	if ((tiles = getenv("APRSWEB_TILES")) == NULL)
+		tiles = TILES;
+	if ((attribution = getenv("APRSWEB_ATTRIBUTION")) == NULL)
+		attribution = ATTRIBUTION;
+
+	page_begin("Map of stations heard", 0);
+	all_link("/map");
+	printf("<div id=\"map\" data-stations=\"");
+	text_html(script);
+	printf("/map.json%s\"\n    data-tiles=\"", all ? "?all=1" : "");
+	text_html(tiles);
+	printf("\"\n    data-attribution=\"");
+	text_html(attribution);
+	printf("\"></div>\n"
+	    "<p id=\"note\"><noscript>The map needs JavaScript.</noscript>"
+	    "</p>\n"
+	    "<script src=\"" APRSWEB_FILES "/leaflet/leaflet.js\"></script>\n"
+	    "<script src=\"" APRSWEB_FILES "/map.js\"></script>\n");
+	page_end();
+}
+
+static void
+page_json(void)
+{
+	const struct ctl_beacon *cb;
+	const struct ctl_station *cs;
+	const char *name, *sep = "";
+	size_t i;
+
+	connect_aprsd();
+	request(IMSG_CTL_STATION_LIST, NULL);
+	request(IMSG_CTL_BEACON_LIST, NULL);
+	request(IMSG_CTL_PORT_LIST, NULL);
+	headers("200 OK", "application/json");
+	printf("{\"updated\":\"%s\",\"stations\":[", fmt_now());
+	for (i = 0; i < nstations; i++) {
+		cs = &stations[i];
+		if (!cs->has_pos || !is_shown(cs) || is_ours(cs))
+			continue;
+		printf("%s{", sep);
+		json_place(kind_name(cs->kind), cs->call, cs->lat, cs->lon,
+		    cs->symtable, cs->symcode, cs->comment);
+		printf(",\"rf\":%s,\"port\":", on_rf(cs) ? "true" : "false");
+		text_json(cs->port);
+		printf(",\"heard\":\"%s\"}\n", fmt_span(cs->last, now));
+		sep = ",";
+	}
+	printf("],\"beacons\":[");
+	sep = "";
+	for (i = 0; i < nbeacons; i++) {
+		cb = &beacons[i];
+		if (!cb->has_pos || cb->killed)
+			continue;
+		printf("%s{", sep);
+		name = cb->name;
+		/* APRS-IS is always listed last, with mycall as callsign. */
+		if (cb->type == BEACON_POSITION && nports > 0)
+			name = ports[nports - 1].callsign;
+		json_place(beacon_name(cb->type), name, cb->lat, cb->lon,
+		    cb->symtable, cb->symcode, cb->text);
+		printf(",\"gps\":%s}\n", cb->sensor[0] == '\0' ? "null" :
+		    cb->fix ? "true" : "false");
+		sep = ",";
+	}
+	printf("]}\n");
+}
+
+static void
+json_place(const char *kind, const char *name, long lat, long lon,
+    char symtable, char symcode, const char *text)
+{
+	const char symbol[] = { symtable, symcode, '\0' };
+
+	printf("\"kind\":\"%s\",\"name\":", kind);
+	text_json(name);
+	printf(",\"lat\":%.6f,\"lon\":%.6f,\"symbol\":", lat / 1e6, lon / 1e6);
+	text_json(symbol);
+	printf(",\"text\":");
+	text_json(text);
 }
 
 static void
@@ -452,12 +553,13 @@ headers(const char *status, const char *type)
 	    "Content-Type: %s; charset=utf-8\r\n"
 	    "Cache-Control: no-cache\r\n"
 	    "X-Content-Type-Options: nosniff\r\n"
-	    "Content-Security-Policy: default-src 'none'; style-src 'self'\r\n"
+	    "Content-Security-Policy: default-src 'none'; script-src 'self'; "
+	    "style-src 'self'; connect-src 'self'; img-src * data:\r\n"
 	    "\r\n", status, type);
 }
 
 static void
-page_begin(const char *title)
+page_begin(const char *title, int refresh)
 {
 	size_t i;
 
@@ -468,8 +570,12 @@ page_begin(const char *title)
 	    "<meta name=\"generator\" content=\"HamBSD aprsweb "
 	    HAMBSD_APPS_VERSION "\">\n"
 	    "<meta name=\"viewport\" content=\"width=device-width\">\n");
-	printf("<meta http-equiv=\"refresh\" content=\"%d\">\n",
-	    APRSWEB_REFRESH);
+	if (refresh)
+		printf("<meta http-equiv=\"refresh\" content=\"%d\">\n",
+		    APRSWEB_REFRESH);
+	else
+		printf("<link rel=\"stylesheet\" href=\"" APRSWEB_FILES
+		    "/leaflet/leaflet.css\">\n");
 	printf("<link rel=\"stylesheet\" href=\"" APRSWEB_FILES
 	    "/aprsweb.css\">\n</head>\n<body>\n<nav>");
 	for (i = 0; i < NPAGES; i++) {
@@ -481,8 +587,10 @@ page_begin(const char *title)
 	}
 	printf("</nav>\n<h1>");
 	text_html(title);
-	printf("</h1>\n<p>Last updated: %s UTC. Refreshes every %d seconds. "
-	    "<a href=\"\">Refresh now</a>.</p>\n", fmt_now(), APRSWEB_REFRESH);
+	printf("</h1>\n<p>Last updated: <span id=\"updated\">%s</span> UTC. "
+	    "Refreshes every %d seconds. "
+	    "<a id=\"refresh\" href=\"\">Refresh now</a>.</p>\n", fmt_now(),
+	    APRSWEB_REFRESH);
 }
 
 static void
@@ -510,6 +618,43 @@ static int
 on_rf(const struct ctl_station *cs)
 {
 	return cs->rf_last != 0 || strcmp(cs->port, APRSD_PORT_APRSIS) != 0;
+}
+
+static int
+is_shown(const struct ctl_station *cs)
+{
+	if (aprsis_only)
+		return !on_rf(cs);
+	return all || on_rf(cs);
+}
+
+/*
+ * Whether a station, object or item that was heard is one of our own beacons,
+ * which the map has already.
+ */
+static int
+is_ours(const struct ctl_station *cs)
+{
+	const struct ctl_beacon *cb;
+	const char *call;
+	size_t i;
+
+	call = cs->kind == STATION_STATION ? cs->call : cs->owner;
+	for (i = 0; i < nports; i++)
+		if (strcmp(ports[i].callsign, call) == 0)
+			break;
+	if (i == nports)
+		return 0;
+	for (i = 0; i < nbeacons; i++) {
+		cb = &beacons[i];
+		if (!cb->has_pos || cb->killed)
+			continue;
+		if (cs->kind == STATION_STATION ?
+		    cb->type == BEACON_POSITION :
+		    strcmp(cb->name, cs->call) == 0)
+			return 1;
+	}
+	return 0;
 }
 
 static const char *
@@ -549,6 +694,10 @@ all_link(const char *path)
 	static const char *views[] = { "RF stations only",
 	    "RF and APRS-IS stations" };
 
+	if (aprsis_only) {
+		printf("<p>Showing APRS-IS stations only</p>\n");
+		return;
+	}
 	printf("<p>Showing %s<br>\nSwitch to: <a href=\"", views[all]);
 	text_html(script);
 	printf("%s%s\">%s</a></p>\n", path, all ? "" : "?all=1", views[!all]);

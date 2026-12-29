@@ -45,6 +45,11 @@
 /aprsweb/aprsweb.8
 /aprsweb/aprsweb.c
 /aprsweb/aprsweb.css
+/aprsweb/leaflet
+/aprsweb/leaflet/LICENSE
+/aprsweb/leaflet/leaflet.css
+/aprsweb/leaflet/leaflet.js
+/aprsweb/map.js
 /aprsweb/text.c
 /aprsweb/text.h
 /chat

@@ -49,7 +49,8 @@ test_print(void)
 {
 	CHECK_STR(printed(text_html, "a<b>&\"'"),
 	    "a&#60;b&#62;&#38;&#34;&#39;");
-	CHECK_STR(printed(text_html, "\n\t\x7f"), "???");
+	CHECK_STR(printed(text_json, "a\"b\\</"), "\"a\\\"b\\\\</\"");
+	CHECK_STR(printed(text_json, "\n\t\x7f"), "\"???\"");
 	CHECK_STR(printed(text_url, "A-1&x y"), "A%2D1%26x%20y");
 	CHECK_STR(printed(text_url, "\xff"), "%FF");
 }

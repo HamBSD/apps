@@ -21,13 +21,19 @@ BINDIR ?=	/var/www/cgi-bin
 BINMODE =	000
 MANDIR ?=	/usr/local/man/man
 
-FILES =		aprsweb.css
+FILES =		aprsweb.css map.js
+LEAFLET =	LICENSE leaflet.css leaflet.js
 
 afterinstall:
-	${INSTALL} -d -o ${BINOWN} -g ${BINGRP} -m 755 ${DESTDIR}${WWWDIR}
+	${INSTALL} -d -o ${BINOWN} -g ${BINGRP} -m 755 ${DESTDIR}${WWWDIR} \
+	    ${DESTDIR}${WWWDIR}/leaflet
 .for f in ${FILES}
 	${INSTALL} ${INSTALL_COPY} -o ${BINOWN} -g ${BINGRP} -m 444 \
 	    ${.CURDIR}/${f} ${DESTDIR}${WWWDIR}
+.endfor
+.for f in ${LEAFLET}
+	${INSTALL} ${INSTALL_COPY} -o ${BINOWN} -g ${BINGRP} -m 444 \
+	    ${.CURDIR}/leaflet/${f} ${DESTDIR}${WWWDIR}/leaflet
 .endfor
 
 .include <bsd.prog.mk>

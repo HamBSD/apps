@@ -26,6 +26,7 @@
  */
 
 static size_t	 utf8_len(const char *);
+static void	 text_print(const char *, int);
 static int	 hex(char);
 
 /*
@@ -68,9 +69,8 @@ utf8_len(const char *s)
 	return len;
 }
 
-/* Print text for the body or a quoted attribute of HTML. */
-void
-text_html(const char *s)
+static void
+text_print(const char *s, int json)
 {
 	size_t len;
 
@@ -78,11 +78,29 @@ text_html(const char *s)
 		if ((len = utf8_len(s)) == 0) {
 			putchar('?');
 			len = 1;
-		} else if (strchr("&<>\"'", *s) != NULL)
+		} else if (json && (*s == '"' || *s == '\\'))
+			printf("\\%c", *s);
+		else if (!json && strchr("&<>\"'", *s) != NULL)
 			printf("&#%d;", *s);
 		else
 			fwrite(s, 1, len, stdout);
 	}
+}
+
+/* Print text for the body or a quoted attribute of HTML. */
+void
+text_html(const char *s)
+{
+	text_print(s, 0);
+}
+
+/* Print a JSON string, with its quotes. */
+void
+text_json(const char *s)
+{
+	putchar('"');
+	text_print(s, 1);
+	putchar('"');
 }
 
 /* Print a value for a query string. */

@@ -20,6 +20,7 @@
 #include <stddef.h>
 
 void	 text_html(const char *);
+void	 text_json(const char *);
 void	 text_url(const char *);
 int	 text_query(const char *, const char *, char *, size_t);
 

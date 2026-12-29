@@ -31,6 +31,8 @@ hears on web pages, which update themselves every minute:
 .It Pa /stations
 The stations, objects and items heard, with a link to the details of each.
 This is also the page shown when none is given.
+.It Pa /map
+The same on a map, with the station's own beacons.
 .It Pa /ports
 The ports, and how many packets each has heard and sent.
 .It Pa /beacons
@@ -38,8 +40,8 @@ The station's own position, status, objects and items, when each was last
 sent, and whether the GPS receiver has a fix.
 .El
 .Pp
-What only came from APRS-IS is left out of the stations until the visitor asks for
-it.
+What only came from APRS-IS is left out of the stations and the map until the
+visitor asks for it.
 Messages, and the devices and addresses of ports, are never shown.
 .Pp
 If
@@ -72,7 +74,7 @@ and restart
 .It
 Add the program to
 .Xr httpd.conf 5 .
-Its style sheet is in the default document root:
+Its other files are in the default document root:
 .Bd -literal -offset indent
 server "aprs.example.net" {
 	listen on * port 80
@@ -95,16 +97,55 @@ and
 .Pp
 The pages are then at
 .Lk http://aprs.example.net/cgi-bin/aprsweb .
+.Ss Map
+The background of the map comes from OpenStreetMap, so the browsers of
+visitors contact its servers.
+Its tile usage policy applies.
+.Pp
+Stations are shown as dots: blue if heard on RF, grey if they only came
+from APRS-IS, and red for the station's own beacons.
+.Sh ENVIRONMENT
+These can be set with
+.Ic fastcgi param
+in
+.Xr httpd.conf 5 :
+.Bl -tag -width "APRSWEB_ATTRIBUTION"
+.It Ev APRSWEB_APRSIS_ONLY
+Set to 1 to always show only what came from APRS-IS, for a station with no
+ports.
+.It Ev APRSWEB_TILES
+The URL of the map tiles, with
+.Ql {z} ,
+.Ql {x}
+and
+.Ql {y}
+in place of the zoom level and the numbers of the tile, to use another tile
+server.
+.It Ev APRSWEB_ATTRIBUTION
+The credit for the tiles that is shown on the map, as HTML.
+The default credits OpenStreetMap.
+.El
 .Sh FILES
-.Bl -tag -width "/var/www/run/aprsd.rsock" -compact
+.Bl -tag -width Ds
 .It Pa /var/www/cgi-bin/aprsweb
 The CGI program.
 .It Pa /var/www/htdocs/aprsweb
-Style sheet.
+Style sheet and scripts, including Leaflet.
 .It Pa /var/www/run/aprsd.rsock
 Restricted control socket of
 .Xr aprsd 8 .
 .El
+.Sh EXAMPLES
+Use another tile server:
+.Bd -literal -offset indent
+location "/cgi-bin/aprsweb*" {
+	fastcgi {
+		param APRSWEB_TILES \e
+		    "https://tiles.example.net/{z}/{x}/{y}.png"
+	}
+	root ""
+}
+.Ed
 .Sh SEE ALSO
 .Xr aprsd.conf 5 ,
 .Xr httpd.conf 5 ,
