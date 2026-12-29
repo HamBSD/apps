@@ -171,6 +171,7 @@ page_stations(void)
 		if (cs->kind != STATION_STATION) {
 			printf("%sfrom ", cs->permanent ? "permanent, " : "");
 			text_html(cs->owner);
+			printf("%s", cs->in_msg ? ", in a message" : "");
 		} else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 &&
 		    cs->direct)
 			printf("direct");
@@ -215,7 +216,8 @@ show_station(const struct ctl_station *cs)
 	row("Name", cs->call);
 	row("Kind", cs->permanent ? "permanent object" : kind_name(cs->kind));
 	if (cs->kind != STATION_STATION)
-		row("Sent by", cs->owner);
+		row(cs->in_msg ? "Sent in a message by" : "Sent by",
+		    cs->owner);
 	row("Heard on", cs->port);
 	snprintf(buf, sizeof(buf), "%s ago", fmt_span(cs->last, now));
 	row("Last heard", buf);

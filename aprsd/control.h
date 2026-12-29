@@ -131,6 +131,7 @@ struct ctl_station {
 	char		 call[STATION_NAME_MAX]; /* or object or item name */
 	char		 owner[STATION_NAME_MAX];	/* objects and items */
 	int		 permanent;		/* objects */
+	int		 in_msg;		/* objects and items */
 	char		 port[APRSD_PORT_NAME_MAX];	/* or "aprsis" */
 	time_t		 rf_last;		/* 0 never heard on RF */
 	char		 rf_port[APRSD_PORT_NAME_MAX];

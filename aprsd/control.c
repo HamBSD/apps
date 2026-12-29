@@ -359,6 +359,7 @@ station_to_ctl(const struct station *st, struct ctl_station *cs)
 	strlcpy(cs->call, st->name, sizeof(cs->call));
 	strlcpy(cs->owner, st->owner, sizeof(cs->owner));
 	cs->permanent = st->permanent;
+	cs->in_msg = st->in_msg;
 	strlcpy(cs->port, port_name(st->port), sizeof(cs->port));
 	cs->rf_last = wall_time(st->rf_last);
 	if (st->rf_last != 0)

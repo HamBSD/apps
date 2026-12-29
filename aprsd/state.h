@@ -71,6 +71,12 @@ struct station {
 
 	int			 permanent;	/* an object */
 
+	/*
+	 * Set if this was only heard in the text of a message. Its owner is
+	 * who sent the message, and may be telling of what others send.
+	 */
+	int			 in_msg;
+
 	/* The station that sent an object or item. */
 	char			 owner[STATION_NAME_MAX];
 

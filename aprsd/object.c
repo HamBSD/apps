@@ -111,7 +111,7 @@ object_other(const char *name, int permanent)
 	    b->other.alive && b->other.permanent == permanent)
 		return b->other.owner;
 	for (st = station_first(); st != NULL; st = station_next(st))
-		if (st->kind != STATION_STATION &&
+		if (st->kind != STATION_STATION && !st->in_msg &&
 		    st->permanent == permanent &&
 		    strcmp(st->name, name) == 0 && !engine_own_call(st->owner))
 			return st->owner;
@@ -249,14 +249,15 @@ object_rm(const char *name, char *err, size_t errlen)
 /*
  * Find what another station sends under a name that is not a permanent
  * object. If that replaced one of ours, it was noted there too, and more than
- * the station list does: that omits what IGates send. Returns 1 if found.
+ * the station list does: that omits what IGates send. One in a message will do
+ * if there is nothing else. Returns 1 if found.
  */
 static int
 object_theirs(const char *name, struct beacon_other *o)
 {
 	const struct beacon *b;
 	struct station *st;
-	int found = 0;
+	int found = 0, in_msg = 0;
 
 	if ((b = object_ours(name)) != NULL && b->replaced &&
 	    b->other.alive && !b->other.permanent) {
@@ -266,8 +267,10 @@ object_theirs(const char *name, struct beacon_other *o)
 	for (st = station_first(); st != NULL; st = station_next(st)) {
 		if (st->kind == STATION_STATION || st->permanent ||
 		    strcmp(st->name, name) != 0 ||
-		    engine_own_call(st->owner) ||
-		    (found && st->pos_time <= o->heard))
+		    engine_own_call(st->owner))
+			continue;
+		if (found && (st->in_msg > in_msg || (st->in_msg == in_msg &&
+		    st->pos_time <= o->heard)))
 			continue;
 		memset(o, 0, sizeof(*o));
 		strlcpy(o->owner, st->owner, sizeof(o->owner));
@@ -275,6 +278,7 @@ object_theirs(const char *name, struct beacon_other *o)
 		o->heard = st->pos_time;
 		o->pos = st->pos;
 		strlcpy(o->text, st->comment, sizeof(o->text));
+		in_msg = st->in_msg;
 		found = 1;
 	}
 	return found;

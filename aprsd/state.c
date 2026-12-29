@@ -87,6 +87,8 @@ static void	 heard_info(struct station *, const struct heard *);
 static void	 heard_route(struct station *, const struct route *);
 static int	 is_worse(const struct route *, const struct route *);
 static void	 heard_object(const struct heard *, const struct aprs_packet *);
+static void	 heard_msg_object(const struct heard *, const char *,
+		    const struct aprs_message *);
 static void	 heard_thirdparty(struct station *, const struct heard *);
 static struct msg_entry *msg_find(const char *, const char *, const char *,
 		    const char *);
@@ -379,8 +381,10 @@ heard_info(struct station *st, const struct heard *h)
 		st->status_time = h->now;
 		break;
 	case APRS_MESSAGE:
-		if (pkt.has_msg)
+		if (pkt.has_msg) {
 			msg_heard(h->src, &pkt.msg, &h->route);
+			heard_msg_object(h, h->src, &pkt.msg);
+		}
 		break;
 	case APRS_THIRDPARTY:
 		heard_thirdparty(st, h);
@@ -428,18 +432,61 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
 	if ((st = station_get(kind, pkt->name, pkt->permanent ? h->src : NULL,
 	    h->now)) == NULL)
 		return;
+	st->in_msg = 0;
 	strlcpy(st->owner, h->src, sizeof(st->owner));
 	heard_how(st, h);
 	heard_pos(st, h, pkt);
 }
 
 /*
+ * A message can be an item, to show something on the map of whoever reads it:
+ * https://www.aprs.org/aprs12/item-in-msg.txt. That does not mention objects,
+ * but they are taken too. The position is never compressed, which also tells
+ * these from text that happens to look like one. Any object can be passed on
+ * this way, so it does not take over a name, nor stand in for one that was
+ * heard itself. h is how the message came, and src who sent it.
+ */
+static void
+heard_msg_object(const struct heard *h, const char *src,
+    const struct aprs_message *m)
+{
+	struct aprs_packet pkt;
+	struct station *st;
+	size_t off;
+	int kind;
+
+	if (m->type != APRS_MSG || (m->text[0] != ')' && m->text[0] != ';'))
+		return;
+	aprs_decode(h->dst, m->text, strlen(m->text), &pkt);
+	if (!pkt.has_pos || !pkt.alive)
+		return;
+	/* The position is after ")NAME!", or ";NAME     *DDHHMMz". */
+	if (pkt.type == APRS_ITEM) {
+		kind = STATION_ITEM;
+		off = strlen(pkt.name) + 2;
+	} else {
+		kind = STATION_OBJECT;
+		off = APRS_NAME_MAX + 9;
+	}
+	if (!isdigit((unsigned char)m->text[off]))
+		return;
+	if ((st = station_find(kind, pkt.name)) != NULL && !st->in_msg)
+		return;
+	if ((st = station_get(kind, pkt.name, NULL, h->now)) == NULL)
+		return;
+	st->in_msg = 1;
+	strlcpy(st->owner, src, sizeof(st->owner));
+	heard_how(st, h);
+	heard_pos(st, h, &pkt);
+}
+
+/*
  * A third-party packet carries another station's packet, which igate has
  * passed on. Its sender was not heard here, so only any message, the name of
- * any object or item, and the way it came are taken from it. With TCPIP or
- * TCPXX in its path it came from the Internet, and then the IGate rules count
- * igate as heard via the Internet. Its sender may well be on RF here, as an
- * IGate also passes on what others have uploaded from RF.
+ * any object or item, which may be one of ours, and the way it came are taken
+ * from it. With TCPIP or TCPXX in its path it came from the Internet, and then
+ * the IGate rules count igate as heard via the Internet. Its sender may well be
+ * on RF here, as an IGate also passes on what others have uploaded from RF.
  */
 static void
 heard_thirdparty(struct station *igate, const struct heard *h)
@@ -465,9 +512,10 @@ heard_thirdparty(struct station *igate, const struct heard *h)
 	if ((st = station_find(STATION_STATION, p.src)) != NULL)
 		heard_route(st, &r);
 	aprs_decode(p.dst, p.info, p.infolen, &pkt);
-	if (pkt.has_msg)
+	if (pkt.has_msg) {
 		msg_heard(p.src, &pkt.msg, &r);
-	else if (pkt.has_pos && pkt.type != APRS_POSITION)
+		heard_msg_object(h, p.src, &pkt.msg);
+	} else if (pkt.has_pos && pkt.type != APRS_POSITION)
 		beacon_taken(p.src, &pkt);
 }
 

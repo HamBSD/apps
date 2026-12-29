@@ -619,11 +619,12 @@ static void
 show_station(const struct ctl_station *cs, time_t now)
 {
 	static const char *kinds[] = { "station", "object", "item" };
-	char path[STATION_PATH_MAX + 16];
+	char path[STATION_PATH_MAX + 32];
 
 	if (cs->kind != STATION_STATION)
-		snprintf(path, sizeof(path), "%sfrom %s",
-		    cs->permanent ? "permanent, " : "", cs->owner);
+		snprintf(path, sizeof(path), "%sfrom %s%s",
+		    cs->permanent ? "permanent, " : "", cs->owner,
+		    cs->in_msg ? ", in a message" : "");
 	else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 && cs->direct)
 		strlcpy(path, "direct", sizeof(path));
 	else
@@ -640,11 +641,12 @@ show_station_long(const struct ctl_station *cs, time_t now)
 
 	rf = strcmp(cs->port, APRSD_PORT_APRSIS) != 0;
 	if (cs->kind == STATION_OBJECT)
-		printf("%s %s, from %s\n",
+		printf("%s %s, from %s%s\n",
 		    cs->permanent ? "Permanent object" : "Object", cs->call,
-		    cs->owner);
+		    cs->owner, cs->in_msg ? ", in a message" : "");
 	else if (cs->kind == STATION_ITEM)
-		printf("Item %s, from %s\n", cs->call, cs->owner);
+		printf("Item %s, from %s%s\n", cs->call, cs->owner,
+		    cs->in_msg ? ", in a message" : "");
 	else
 		printf("Station %s\n", cs->call);
 	printf("  Heard on %s, %u packet%s, last %s ago", cs->port,

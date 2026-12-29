@@ -240,6 +240,63 @@ test_permanent(void)
 	CHECK(nobjects("GB3AA") == 0);
 }
 
+/* An object or item in a message is listed, but says nothing about who has its name. */
+static void
+test_msg_object(void)
+{
+#define ITEM(n)	")" n "!5709.00N/00205.00Wr145.500MHz"
+	struct station *st;
+
+	CHECK_STR(taker("G4III", NULL, ":G4KKK    :" ITEM("CAR") "{12"), "");
+	CHECK((st = station_find(STATION_ITEM, "CAR")) != NULL);
+	CHECK(st->in_msg && st->has_pos && st->pos.lat == 57150000);
+	CHECK_STR(st->owner, "G4III");
+	CHECK_STR(st->comment, "145.500MHz");
+	/* One from an IGate is from its sender. */
+	CHECK_STR(taker("AA1A", NULL,
+	    "}G4JJJ>APRS,TCPIP,AA1A*::N0CALL-10:" ITEM("CAR")), "");
+	CHECK_STR(st->owner, "G4JJJ");
+
+	/* One that is heard itself counts for more, until it is killed. */
+	taker("G4LLL", NULL, ITEM("CAR"));
+	CHECK(!st->in_msg);
+	taker("G4III", NULL, ":G4KKK    :" ITEM("CAR") "{13");
+	CHECK(!st->in_msg);
+	CHECK_STR(st->owner, "G4LLL");
+	taker("G4III", NULL, ":G4KKK    :)CAR_5709.00N/00205.00Wr");
+	CHECK(station_find(STATION_ITEM, "CAR") != NULL);
+	taker("G4LLL", NULL, ")CAR_5709.00N/00205.00Wr");
+	CHECK(station_find(STATION_ITEM, "CAR") == NULL);
+
+	/* Only a whole item counts, and not in an ack. */
+	taker("G4III", NULL, ":G4KKK    :see " ITEM("VAN"));
+	taker("G4III", NULL, ":G4KKK    :)VAN!5709.00N/00205");
+	taker("G4III", NULL, ":G4KKK    :)VAN!/5L!!<*e7>7P[");
+	taker("G4III", NULL, ":G4KKK    :)VAN!");
+	taker("G4III", NULL, ":G4KKK    :)");
+	CHECK(station_find(STATION_ITEM, "VAN") == NULL);
+
+	/* The same goes for an object. */
+#define OBJECT(n)	";" n "291200z5709.00N/00205.00Wrmoving"
+	CHECK_STR(taker("G4III", NULL, ":G4KKK    :" OBJECT("BUS      *")
+	    "{14"), "");
+	CHECK((st = station_find(STATION_OBJECT, "BUS")) != NULL);
+	CHECK(st->in_msg && st->pos.lat == 57150000);
+	CHECK_STR(st->owner, "G4III");
+	CHECK_STR(st->comment, "moving");
+	taker("G4III", NULL, ":G4KKK    :" OBJECT("BUS      _"));
+	CHECK(station_find(STATION_OBJECT, "BUS") != NULL);
+	taker("G4LLL", NULL, OBJECT("BUS      *"));
+	CHECK(!st->in_msg);
+	taker("G4III", NULL, ":G4KKK    :" OBJECT("BUS      *"));
+	CHECK(!st->in_msg);
+	CHECK_STR(st->owner, "G4LLL");
+	taker("G4III", NULL, ":G4KKK    :;-) see you at the TRAM stop");
+	taker("G4III", NULL, ":G4KKK    :;TRAM     *291200z");
+	taker("G4III", NULL, ":G4KKK    :;TRAM     *291200z/5L!!<*e7>7P[");
+	CHECK(station_find(STATION_OBJECT, "TRAM") == NULL);
+}
+
 static void
 test_taken(void)
 {
@@ -291,6 +348,7 @@ main(void)
 	test_retry();
 	test_text();
 	test_permanent();
+	test_msg_object();
 	test_taken();
 
 	TEST_DONE();

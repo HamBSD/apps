@@ -344,6 +344,22 @@ test_adopt(void)
 	CHECK(b->conf.has_path);
 	CHECK_STR(b->conf.text, "theirs");
 
+	/* An item in a message does not take a name, but can be adopted. */
+	hear("G4AAA", ":N0CALL-10:)MAST!5709.00N/00205.00Wrmsg");
+	req = mkreq("MAST", 0, "ours");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	hear("G4AAA", ":N0CALL-10:)MAST!5709.00N/00205.00Wrmsg");
+	CHECK(!beacon_find(BEACON_OBJECT, "MAST")->replaced);
+	CHECK(object_adopt(&req, err, sizeof(err)) == 0);
+	CHECK_STR(conf_of("MAST")->text, "msg");
+	/* What is sent as an object is better. */
+	hear("G4AAA", THEIRS("MAST     ", "*", "291200z"));
+	fake_now += 10;
+	hear("G4AAA", ":N0CALL-10:)MAST!5709.00N/00205.00Wrmsg");
+	CHECK(object_adopt(&req, err, sizeof(err)) == 0);
+	CHECK_STR(conf_of("MAST")->text, "theirs");
+	req = mkreq("BIKE", 0, "");
+
 	/* Not one that is permanent, was killed or was never heard. */
 	hear("G4AAA", THEIRS("BIKE     ", "*", "111111z"));
 	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
