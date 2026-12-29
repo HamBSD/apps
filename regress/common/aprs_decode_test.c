@@ -397,6 +397,8 @@ test_object_item(void)
 	    &off) == -1);			/* name too short */
 	CHECK(aprs_parse_item(S(")ABCDEFGHIJ!4903.50N/07201.75WA"), name,
 	    &alive, &p, &off) == -1);		/* name too long */
+	CHECK(aprs_parse_item(S(")\0BC!4903.50N/07201.75WA"), name, &alive, &p,
+	    &off) == -1);
 	CHECK(aprs_parse_item(S(")ABC"), name, &alive, &p, &off) == -1);
 	CHECK(aprs_parse_item(S(")ABC!"), name, &alive, &p, &off) == -1);
 }

@@ -692,7 +692,7 @@ int
 aprs_parse_item(const char *info, size_t len, char *name, int *alive,
     struct aprs_position *p, size_t *commentoff)
 {
-	size_t body, i;
+	size_t body, i, n;
 
 	if (len < 1 || info[0] != ')')
 		return -1;
@@ -703,8 +703,8 @@ aprs_parse_item(const char *info, size_t len, char *name, int *alive,
 		return -1;
 	memcpy(name, info + 1, i - 1);
 	name[i - 1] = '\0';
-	for (body = 0; name[body] != '\0'; body++)
-		if (name[body] < ' ' || name[body] > '~')
+	for (n = 0; n < i - 1; n++)
+		if (name[n] < ' ' || name[n] > '~')
 			return -1;
 	*alive = info[i] == '!';
 	if (parse_body(info + i + 1, len - i - 1, p, &body) == -1)
