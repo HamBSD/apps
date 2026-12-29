@@ -273,6 +273,43 @@ aprs_compose_ack(char *buf, size_t len, const char *to,
 	return n;
 }
 
+/* Compose a message, with a number if it has one, but no ackno. */
+ssize_t
+aprs_compose_message(char *buf, size_t len, const struct aprs_message *m)
+{
+	int n;
+
+	if (m->type != APRS_MSG || !aprs_addressee_valid(m->addressee) ||
+	    !aprs_msg_text_valid(m->text))
+		return -1;
+	n = snprintf(buf, len, ":%-*s:%s%s%s", APRS_ADDRESSEE_LEN,
+	    m->addressee, m->text, m->msgno[0] != '\0' ? "{" : "", m->msgno);
+	if (n < 0 || (size_t)n >= len)
+		return -1;
+	return n;
+}
+
+/*
+ * Who a message may be sent to: a callsign, or the name of a service such as
+ * WHO-IS. It is upper case, as on RF.
+ */
+int
+aprs_addressee_valid(const char *s)
+{
+	size_t len;
+
+	len = strspn(s, "ABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789-");
+	return len > 0 && len <= APRS_ADDRESSEE_LEN && s[len] == '\0';
+}
+
+/* The text of a message: as a comment, but not empty, and with no '{'. */
+int
+aprs_msg_text_valid(const char *s)
+{
+	return s[0] != '\0' && strchr(s, '{') == NULL &&
+	    aprs_text_valid(s, APRS_MSG_TEXT_MAX);
+}
+
 /* Text for a comment or status: printable, no '|' or '~', not too long. */
 int
 aprs_text_valid(const char *s, size_t max)

@@ -134,8 +134,11 @@ ssize_t	 aprs_compose_item(char *, size_t, const char *, int,
 ssize_t	 aprs_compose_status(char *, size_t, const char *);
 ssize_t	 aprs_compose_ack(char *, size_t, const char *,
 	    const struct aprs_message *);
+ssize_t	 aprs_compose_message(char *, size_t, const struct aprs_message *);
 
 int	 aprs_text_valid(const char *, size_t);
+int	 aprs_addressee_valid(const char *);
+int	 aprs_msg_text_valid(const char *);
 int	 aprs_object_name_valid(const char *);
 int	 aprs_item_name_valid(const char *);
 int	 aprs_parse_coord(const char *, int, long *);

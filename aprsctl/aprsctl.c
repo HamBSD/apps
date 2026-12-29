@@ -18,6 +18,7 @@
 #include <sys/socket.h>
 #include <sys/un.h>
 
+#include <ctype.h>
 #include <err.h>
 #include <imsg.h>
 #include <locale.h>
@@ -34,12 +35,14 @@
 #include "util.h"
 
 /*
- * aprsctl: show what a running aprsd(8) has heard and sends, change the
- * objects and items it sends, and reset its ports, over its control socket.
+ * aprsctl: show what a running aprsd(8) has heard and sends, send messages,
+ * change the objects and items it sends, and reset its ports, over its
+ * control socket.
  */
 
 static uint32_t			 request;	/* enum ctl_imsg_type */
 static struct ctl_beacon_req	 breq;
+static struct ctl_reply		 reply;
 static int			 list_type = -1;	/* or -1 for all */
 
 static __dead void	 usage(void);
@@ -53,6 +56,8 @@ static void		 show_port(const struct ctl_port *);
 static void		 show_frame(struct imsg *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
 static void		 parse_beacon(int, char *[]);
+static void		 parse_reply(int, char *[]);
+static int		 join_args(char *, size_t, int, char *[]);
 static void		 show_text(const char *);
 static const char	*fmt_age(time_t, time_t);
 static const char	*fmt_coord(long, char, char);
@@ -67,6 +72,7 @@ usage(void)
 	    "\tstation list [port]\n"
 	    "\tstation show name\n"
 	    "\tmsg list [-a] [port]\n"
+	    "\tmsg reply callsign text ...\n"
 	    "\tport list\n"
 	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
@@ -123,6 +129,9 @@ main(int argc, char *argv[])
 	if (request == IMSG_CTL_BEACON_SET || request == IMSG_CTL_BEACON_KILL)
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &breq,
 		    sizeof(breq));
+	else if (request == IMSG_CTL_MSG_REPLY)
+		n = imsg_compose(&ibuf, request, 0, 0, -1, &reply,
+		    sizeof(reply));
 	else
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &flt, sizeof(flt));
 	if (n == -1 || imsgbuf_flush(&ibuf) == -1)
@@ -185,6 +194,10 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 			return;
 		if (i != argc - 1)
 			usage();
+	} else if (strcmp(argv[0], "msg") == 0 && argc >= 4 &&
+	    strcmp(argv[1], "reply") == 0) {
+		parse_reply(argc, argv);
+		return;
 	} else if (strcmp(argv[0], "port") == 0 && argc == 2 &&
 	    strcmp(argv[1], "list") == 0) {
 		request = IMSG_CTL_PORT_LIST;
@@ -219,8 +232,7 @@ static void
 parse_beacon(int argc, char *argv[])
 {
 	const char *what = argv[0];
-	size_t len;
-	int i, valid;
+	int valid;
 
 	memset(&breq, 0, sizeof(breq));
 	breq.type = (strcmp(what, "object") == 0) ? BEACON_OBJECT :
@@ -254,16 +266,44 @@ parse_beacon(int argc, char *argv[])
 		errx(1, "invalid longitude: %s", argv[4]);
 	if (aprs_parse_symbol(argv[5], &breq.symtable, &breq.symcode) == -1)
 		errx(1, "invalid symbol: %s", argv[5]);
-	for (i = 6; i < argc; i++) {
-		if (i > 6)
-			strlcat(breq.text, " ", sizeof(breq.text));
-		len = strlcat(breq.text, argv[i], sizeof(breq.text));
-		if (len >= sizeof(breq.text))
-			break;
-	}
-	if (!aprs_text_valid(breq.text, APRS_COMMENT_MAX))
+	if (join_args(breq.text, sizeof(breq.text), argc - 6, argv + 6) ==
+	    -1 || !aprs_text_valid(breq.text, APRS_COMMENT_MAX))
 		errx(1, "comment must be at most %d printable characters, "
 		    "without | or ~", APRS_COMMENT_MAX);
+}
+
+/* Join arguments with spaces. Returns -1 if they do not fit. */
+static int
+join_args(char *buf, size_t size, int argc, char *argv[])
+{
+	int i;
+
+	buf[0] = '\0';
+	for (i = 0; i < argc; i++)
+		if ((i > 0 && strlcat(buf, " ", size) >= size) ||
+		    strlcat(buf, argv[i], size) >= size)
+			return -1;
+	return 0;
+}
+
+/* Parse the arguments of msg reply. */
+static void
+parse_reply(int argc, char *argv[])
+{
+	char *p;
+
+	request = IMSG_CTL_MSG_REPLY;
+	memset(&reply, 0, sizeof(reply));
+	if (strlcpy(reply.to, argv[2], sizeof(reply.to)) >= sizeof(reply.to))
+		errx(1, "invalid callsign: %s", argv[2]);
+	for (p = reply.to; *p != '\0'; p++)
+		*p = toupper((unsigned char)*p);
+	if (!aprs_addressee_valid(reply.to))
+		errx(1, "invalid callsign: %s", argv[2]);
+	if (join_args(reply.text, sizeof(reply.text), argc - 3, argv + 3) ==
+	    -1 || !aprs_msg_text_valid(reply.text))
+		errx(1, "a message is 1 to %d printable characters, without "
+		    "{, | or ~", APRS_MSG_TEXT_MAX);
 }
 
 /*

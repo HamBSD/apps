@@ -36,6 +36,7 @@
 #include "aprsd.h"
 #include "control.h"
 #include "log.h"
+#include "outbox.h"
 #include "state.h"
 #include "util.h"
 
@@ -90,6 +91,7 @@ static int	 control_port_reset(struct ctl_conn *,
 		    const struct ctl_filter *);
 static void	 control_beacon_list(struct ctl_conn *);
 static int	 control_beacon_change(struct ctl_conn *, struct imsg *);
+static int	 control_msg_reply(struct ctl_conn *, struct imsg *);
 static void	 control_error(struct ctl_conn *, const char *);
 static time_t	 wall_time(time_t);
 static const char *port_name(int);
@@ -293,6 +295,10 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		break;
 	case IMSG_CTL_MSG_LIST:
 		control_msg_list(c, &flt);
+		break;
+	case IMSG_CTL_MSG_REPLY:
+		if (control_msg_reply(c, imsg) == -1)
+			return;		/* error already sent */
 		break;
 	case IMSG_CTL_PORT_LIST:
 		control_port_list(c);
@@ -638,6 +644,30 @@ control_beacon_change(struct ctl_conn *c, struct imsg *imsg)
 		if (ep->conf.reports)
 			bc.ports |= 1U << ep->conf.id;
 	if (beacon_add(&bc, 1, err, sizeof(err)) == -1) {
+		control_error(c, err);
+		return -1;
+	}
+	return 0;
+}
+
+/* Send a message. Returns -1 once an error is sent. */
+static int
+control_msg_reply(struct ctl_conn *c, struct imsg *imsg)
+{
+	struct ctl_reply cr;
+	char err[128];
+
+	if (c->uid != 0) {
+		control_error(c, "only root may send messages");
+		return -1;
+	}
+	if (imsg_get_data(imsg, &cr, sizeof(cr)) == -1) {
+		control_error(c, "bad request");
+		return -1;
+	}
+	cr.to[sizeof(cr.to) - 1] = '\0';
+	cr.text[sizeof(cr.text) - 1] = '\0';
+	if (outbox_add(cr.to, cr.text, err, sizeof(err)) == -1) {
 		control_error(c, err);
 		return -1;
 	}

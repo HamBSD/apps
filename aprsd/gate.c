@@ -224,6 +224,25 @@ gate_heard(const struct station *st, const struct engine_port *ep, time_t now,
 }
 
 /*
+ * Was a station heard on a port lately, through any number of digipeaters?
+ * Our own messages go there even if it is not local, as only we send them.
+ */
+int
+gate_heard_on(const struct station *st, const struct engine_port *ep,
+    time_t now)
+{
+	time_t t;
+	int n;
+
+	for (n = 0; n <= AX25_MAX_DIGIS; n++) {
+		t = st->rf_heard[ep->conf.id][n];
+		if (t != 0 && now - t <= gate_within(ep))
+			return 1;
+	}
+	return 0;
+}
+
+/*
  * Is a station local to a port: heard on it recently enough, through few
  * enough digipeaters, and not heard via the Internet in that time? It can
  * be local to more than one. We are not local to ourselves, though we may

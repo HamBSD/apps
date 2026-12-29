@@ -130,6 +130,7 @@ struct station		*station_first(void);
 struct station		*station_next(struct station *);
 struct station		*station_find(int, const char *);
 const struct msg_entry	*msg_get(int);
+void			 msg_sent(const struct aprs_message *, int, time_t);
 int			 msg_ours(const struct msg_entry *);
 int			 msg_unanswered(const char *,
 			    const struct aprs_message *);

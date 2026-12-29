@@ -45,6 +45,8 @@ int		 gate_to_rf(const struct aprsis_packet *,
 		    const struct aprs_message *, time_t, struct engine_port **,
 		    char *, size_t);
 int		 gate_within(const struct engine_port *);
+int		 gate_heard_on(const struct station *,
+		    const struct engine_port *, time_t);
 int		 gate_local(const struct station *, const struct engine_port *,
 		    time_t);
 int		 gate_count_local(const struct engine_port *, time_t);

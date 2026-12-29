@@ -33,6 +33,7 @@
 #include "aprs.h"
 #include "aprsd.h"
 #include "log.h"
+#include "outbox.h"
 #include "state.h"
 
 /*
@@ -86,6 +87,8 @@ static struct msg_entry *msg_find(const char *, const char *, const char *,
 		    const char *);
 static void	 msg_heard(const char *, const struct aprs_message *, int,
 		    time_t);
+static struct msg_entry *msg_store(const char *, const struct aprs_message *,
+		    int, time_t);
 static void	 msg_ack(struct msg_entry *, const struct aprs_message *, int);
 static void	 copy_text(char *, size_t, const char *, size_t);
 static void	 base_call(char *, size_t, const char *);
@@ -429,6 +432,8 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 	struct msg_entry *e;
 
 	if (m->type != APRS_MSG) {
+		if (engine_own_call(m->addressee))
+			outbox_answered(src, m->msgno);
 		if (m->msgno[0] == '\0' || (e = msg_find(m->addressee, src,
 		    m->msgno, NULL)) == NULL)
 			return;
@@ -438,6 +443,8 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 			e->rejected = 1;
 		return;
 	}
+	if (m->ackno[0] != '\0' && engine_own_call(m->addressee))
+		outbox_answered(src, m->ackno);
 	if (m->ackno[0] != '\0' &&
 	    (e = msg_find(m->addressee, src, m->ackno, NULL)) != NULL)
 		e->acked = 1;
@@ -451,6 +458,17 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 		return;
 	}
 
+	e = msg_store(src, m, port, now);
+	e->is_count = port == PORT_APRSIS;
+	msg_ack(e, m, port);
+}
+
+/* Keep a message, in place of the oldest if there is no room. */
+static struct msg_entry *
+msg_store(const char *src, const struct aprs_message *m, int port, time_t now)
+{
+	struct msg_entry *e;
+
 	e = &msgs[msg_head];
 	memset(e, 0, sizeof(*e));
 	e->time = now;
@@ -458,11 +476,20 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 	strlcpy(e->src, src, sizeof(e->src));
 	e->msg = *m;
 	e->count = 1;
-	e->is_count = port == PORT_APRSIS;
 	msg_head = (msg_head + 1) % MSG_MAX;
 	if (nmsgs < MSG_MAX)
 		nmsgs++;
-	msg_ack(e, m, port);
+	return e;
+}
+
+/* Keep a message that this station has sent, first on the given port. */
+void
+msg_sent(const struct aprs_message *m, int port, time_t now)
+{
+	char call[AX25_ADDRSTRLEN];
+
+	if (ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL)
+		msg_store(call, m, port, now);
 }
 
 /* Ack a copy of a message, if it is for this station and has a number. */
@@ -486,8 +513,8 @@ msg_get(int i)
 }
 
 /*
- * Is the message for this station: any SSID of mycall's base callsign, or
- * a port's callsign?
+ * Is the message for this station, or from it: any SSID of mycall's base
+ * callsign, or a port's callsign?
  */
 int
 msg_ours(const struct msg_entry *e)
@@ -495,8 +522,11 @@ msg_ours(const struct msg_entry *e)
 	char base[STATION_NAME_MAX];
 
 	base_call(base, sizeof(base), e->msg.addressee);
-	return strcasecmp(base, mybase) == 0 ||
-	    engine_own_call(e->msg.addressee);
+	if (strcasecmp(base, mybase) == 0 ||
+	    engine_own_call(e->msg.addressee))
+		return 1;
+	base_call(base, sizeof(base), e->src);
+	return strcasecmp(base, mybase) == 0 || engine_own_call(e->src);
 }
 
 /*

@@ -51,6 +51,7 @@ The rest is part of the engine:
 	gps.c		our position, from a GPS receiver
 	nettime.c	packet timings for the net cycle time
 	state.c		stations and messages heard
+	outbox.c	our own messages, until they are acked
 	sent.c		packets sent lately, for deduplication
 	control.c	the control socket
 

@@ -31,6 +31,8 @@
 /aprsd/gps.h
 /aprsd/nettime.c
 /aprsd/nettime.h
+/aprsd/outbox.c
+/aprsd/outbox.h
 /aprsd/parse.y
 /aprsd/port.c
 /aprsd/sent.c

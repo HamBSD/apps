@@ -51,7 +51,8 @@ enum ctl_imsg_type {
 	IMSG_CTL_BEACON_SET,		/* aprsctl -> aprsd: ctl_beacon_req */
 	IMSG_CTL_BEACON_KILL,		/* aprsctl -> aprsd: ctl_beacon_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
-	IMSG_CTL_PORT_RESET		/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_MSG_REPLY		/* aprsctl -> aprsd: ctl_reply */
 };
 
 /* The names of every port, with commas. */
@@ -135,6 +136,12 @@ struct ctl_msg {
 	uint32_t	 count;
 	int		 acked;
 	int		 rejected;
+};
+
+/* A message to send. */
+struct ctl_reply {
+	char		 to[APRS_ADDRESSEE_LEN + 1];
+	char		 text[APRS_MSG_TEXT_MAX + 1];
 };
 
 /* A port, or APRS-IS, which is listed after them. */

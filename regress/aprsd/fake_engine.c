@@ -24,6 +24,7 @@
 
 #include "aprsd.h"
 #include "fake.h"
+#include "outbox.h"
 
 struct engine_port	 fake_ports[APRSD_MAX_PORTS];
 int			 fake_nports;
@@ -34,7 +35,6 @@ int			 fake_aprsis_up;
 int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
-int			 fake_nacks;
 int			 fake_fix;
 long			 fake_lat = 51500000;
 int			 fake_speed;
@@ -140,8 +140,12 @@ engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 int
 engine_ack(int port, const char *src, const struct aprs_message *m)
 {
-	fake_nacks++;
 	return 0;
+}
+
+void
+outbox_answered(const char *from, const char *msgno)
+{
 }
 
 void

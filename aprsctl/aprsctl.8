@@ -32,8 +32,8 @@ program queries and controls a running
 over its control socket.
 Root and members of the
 .Dq _aprsd
-group may use it, but only root may add and kill objects and items, and reset
-ports.
+group may use it, but only root may send messages, add and kill
+objects and items, and reset ports.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -73,9 +73,9 @@ digipeaters, when it was last heard via the Internet, and its last
 position, comment and status.
 Case is ignored.
 .It Cm msg list Oo Fl a Oc Op Ar port
-List the messages heard for this station, newest first: those for
+List the messages for this station, and those from it, newest first: to or from
 .Ic mycall
-with any SSID, or for the
+with any SSID, or the
 .Ic callsign
 of a port.
 With
@@ -97,6 +97,35 @@ if it was for this station,
 if it has been rejected, and
 .Dq no
 if neither has been heard.
+.It Cm msg reply Ar callsign text ...
+Send a message from
+.Ic mycall
+to
+.Ar callsign ,
+whether or not that station has sent one.
+The remaining arguments form the text, which is up to 67 printable characters
+without
+.Sq { ,
+.Sq |
+and
+.Sq ~ .
+.Pp
+It goes out on every port that has heard the station within three times the
+port's
+.Ic net-time .
+It takes the path that the port uses for messages from APRS-IS, described in
+.Xr aprsd.conf 5 ,
+which may have too few hops to reach a station that was heard through
+digipeaters.
+.Pp
+It goes to APRS-IS too if the station was also heard via the Internet in that
+time, or if no port that can send has heard it.
+If it cannot be sent anywhere, it is refused.
+.Pp
+Until it is acknowledged or rejected, it is sent up to 5 times in 7.5 minutes,
+with a longer wait after each.
+.Cm msg list
+shows whether it was acknowledged.
 .It Cm port list
 List the ports, and
 .Cm aprsis
@@ -146,7 +175,7 @@ After the time and the port,
 marks a packet that was heard, and
 .Dq tx
 one that was sent.
-Sent packets are beacons, objects and items, replies to queries,
+Sent packets are beacons, objects and items, replies to queries, messages,
 acknowledgements of messages, and what is digipeated or gated from APRS-IS.
 A packet that has to wait is shown when it is sent, and one that is dropped is
 not shown.
@@ -241,6 +270,11 @@ Put a picnic area on the map for an afternoon, then take it off:
 .Bd -literal -offset indent
 # aprsctl object add PARK 57.1303N 2.1039W '\e;' Duthie Park picnic
 # aprsctl object kill PARK
+.Ed
+.Pp
+Answer a message:
+.Bd -literal -offset indent
+# aprsctl msg reply G4AAA Thanks, see you on Sunday
 .Ed
 .Sh SEE ALSO
 .Xr aprsd.conf 5 ,
