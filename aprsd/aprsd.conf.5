@@ -312,6 +312,11 @@ and
 .Ic gap
 leave time for.
 .Pp
+With
+.Ic smartbeaconing ,
+a moving station sends its position more often than this: see
+.Sx SmartBeaconing .
+.Pp
 The default depends on the
 .Ic transmit via
 path: 10 minutes for one hop or none, 20 minutes for two and 30 minutes for
@@ -628,6 +633,8 @@ in a port.
 .It Ic net-time Ar time
 How often to upload each of the station's beacons and objects, from 5
 minutes to 24 hours.
+As on a port, the position is sent more often than this with
+.Ic smartbeaconing .
 The default is 10 minutes.
 .It Xo
 .Ic gate from Ar port | Brq Ar port ...
