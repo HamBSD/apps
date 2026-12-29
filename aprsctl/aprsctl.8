@@ -111,7 +111,7 @@ The flags are:
 .It down
 not connected to its TNC, or still running its chat script, or for
 .Cm aprsis ,
-not logged in with a correct passcode
+not logged in, or not with a correct passcode
 .It digi
 digipeats
 .It gate
@@ -119,7 +119,9 @@ gated to APRS-IS
 .It msgs
 sends messages from APRS-IS
 .It rx-only
-never transmits
+never transmits, or for
+.Cm aprsis ,
+never uploads
 .El
 .It Cm port reset Ar port
 Close the device of a

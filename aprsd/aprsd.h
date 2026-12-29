@@ -157,7 +157,8 @@ struct aprsis_conf {
 	char			 port[6];
 	int			 passcode;
 	char			 filter[APRSIS_FILTER_MAX]; /* or "" */
-	int			 net_time;	/* seconds */
+	int			 net_time;	/* seconds, 0 with no_upload */
+	int			 no_upload;
 };
 
 struct aprsd_conf {
@@ -204,7 +205,7 @@ enum imsg_type {
 	IMSG_PORT_RESET,	/* engine -> port: id = port */
 	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
-	IMSG_IS_STATE,		/* APRS-IS -> engine: int, uploads accepted */
+	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */
 	IMSG_IS_LINE,		/* APRS-IS -> engine: a line, no CR/LF */
 	IMSG_IS_DROPPED		/* APRS-IS -> engine: a line was not sent */
 };
@@ -264,6 +265,7 @@ int			 engine_tx_open(struct engine_port *);
 int			 engine_tx(struct engine_port *,
 			    const struct ax25_addr *, const struct ax25_addr *,
 			    int, const char *, size_t);
+int			 engine_has_aprsis(void);
 int			 engine_aprsis_net_time(void);
 int			 engine_aprsis_up(void);
 void			 engine_aprsis_counts(unsigned long *,

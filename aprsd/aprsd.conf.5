@@ -591,6 +591,19 @@ to show.
 The filters are described in
 .Lk http://www.aprs-is.net/javAPRSFilter.aspx "Server-side Filter Commands" .
 Messages can be gated without one.
+.It Ic no-upload
+Log in without a passcode and only receive, so that nothing is uploaded, not
+even the station's own beacons.
+What is received depends on the
+.Ic filter .
+It cannot be used with
+.Ic passcode ,
+.Ic net-time
+or
+.Ic gate from ,
+or with
+.Ic gate from aprsis
+in a port.
 .It Ic net-time Ar time
 How often to upload each of the station's beacons, objects and items, from 5
 minutes to 24 hours.

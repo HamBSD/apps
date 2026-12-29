@@ -542,6 +542,9 @@ test_monitor(void)
 	engine_tx(vhf, &mycall, path, 0, S(">lost"));
 	vhf->up = 1;
 	CHECK(engine_upload(&mycall, S(">upload")) == 0);
+	aprsis_net_time = 0;
+	CHECK(engine_upload(&mycall, S(">no upload")) == -1);
+	aprsis_net_time = NET_TIME_DEFAULT;
 	CHECK_STR(shown, "");
 	out[0] = '\0';
 }

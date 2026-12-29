@@ -63,7 +63,7 @@ static int			 fd = -1;
 static struct bufferevent	*bev;
 static struct event		 ev_connect, ev_retry;
 static int			 backoff = APRSIS_BACKOFF_MIN;
-static int			 verified;
+static int			 logged_in;
 static char			 peer[NI_MAXHOST];
 
 static struct imsgev		*iev_parent;
@@ -78,7 +78,7 @@ static void	 aprsis_connect_done(int, short, void *);
 static void	 aprsis_connected(void);
 static void	 aprsis_retry(void);
 static void	 aprsis_close(void);
-static void	 aprsis_verified(int);
+static void	 aprsis_login(int);
 static void	 aprsis_read(struct bufferevent *, void *);
 static void	 aprsis_error(struct bufferevent *, short, void *);
 static void	 aprsis_line(char *, size_t);
@@ -360,7 +360,7 @@ aprsis_close(void)
 		fd = -1;
 	}
 	state = IS_IDLE;
-	aprsis_verified(0);
+	aprsis_login(0);
 }
 
 static void
@@ -406,13 +406,16 @@ aprsis_error(struct bufferevent *b, short what, void *arg)
 	aprsis_retry();
 }
 
-/* Note whether uploads are accepted, and tell the engine. */
+/*
+ * Note whether we are logged in, which takes a correct passcode unless
+ * nothing is to be uploaded, and tell the engine.
+ */
 static void
-aprsis_verified(int up)
+aprsis_login(int up)
 {
-	if (up == verified)
+	if (up == logged_in)
 		return;
-	verified = up;
+	logged_in = up;
 	imsg_compose_event(iev_engine, IMSG_IS_STATE, 0, 0, -1, &up,
 	    sizeof(up));
 }
@@ -437,12 +440,13 @@ aprsis_line(char *line, size_t len)
 
 	if (state == IS_CONNECTED && strstr(vline, "# logresp ") == vline) {
 		state = IS_LOGGED_IN;
-		aprsis_verified(strstr(vline, " unverified") == NULL &&
-		    strstr(vline, " verified") != NULL);
+		aprsis_login(conf.no_upload ||
+		    (strstr(vline, " unverified") == NULL &&
+		    strstr(vline, " verified") != NULL));
 		/* A login that worked resets the backoff. */
 		backoff = APRSIS_BACKOFF_MIN;
 		log_info("aprsis: %s", vline + 2);
-		if (!verified)
+		if (!logged_in)
 			log_warnx("aprsis: login not verified; check the "
 			    "passcode. Nothing will be uploaded.");
 		return;
@@ -460,7 +464,7 @@ aprsis_send(const char *line, size_t len, int own)
 	char vline[UTIL_VIS_SIZE(APRSIS_MAXLINE)];
 
 	util_vis(vline, line, len);
-	if (state != IS_LOGGED_IN || !verified) {
+	if (state != IS_LOGGED_IN || !logged_in || conf.no_upload) {
 		log_info("aprsis: not logged in; dropped %s", vline);
 	} else if (EVBUFFER_LENGTH(EVBUFFER_OUTPUT(bev)) > APRSIS_BUFMAX) {
 		log_warnx("aprsis: %s is not keeping up; dropped a line",

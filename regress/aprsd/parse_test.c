@@ -269,6 +269,11 @@ test_options(void)
 	CHECK(ax25_addr_eq(&pc->gate_path[1], &pc->path[1]));
 	free_config(conf);
 
+	conf = good("mycall N0CALL-10\naprsis {\nno-upload\n}\n");
+	CHECK(conf->aprsis.no_upload && conf->aprsis.net_time == 0);
+	CHECK(conf->aprsis.passcode == -1);
+	free_config(conf);
+
 	/* A macro, a comment, a continued line and no final newline. */
 	conf = good("call = \"N0CALL-1\"	# ours\nmycall \\\n$call\n"
 	    "aprsis {\nserver localhost port 1234\n}");
@@ -418,6 +423,18 @@ test_mistakes(void)
 	bad("mycall N0CALL-10\n" PORT("gate from aprsis"),
 	    "needs an aprsis block");
 	bad(BASE("aprsis {\ngate from vhf\n}"), "needs a passcode");
+	bad(BASE("aprsis {\nno-upload\nno-upload\n}"),
+	    "no-upload given twice");
+	bad(BASE("aprsis {\nno-upload\npasscode 1\n}"),
+	    "no-upload cannot be used with");
+	bad(BASE("aprsis {\npasscode please\nno-upload\n}"),
+	    "no-upload cannot be used with");
+	bad(BASE("aprsis {\nno-upload\nnet-time 1h\n}"),
+	    "no-upload cannot be used with");
+	bad(BASE("aprsis {\nno-upload\ngate from vhf\n}"),
+	    "no-upload cannot be used with");
+	bad("mycall N0CALL-10\naprsis {\nno-upload\n}\n"
+	    PORT("gate from aprsis"), "no-upload cannot be used with");
 	bad(BASE("aprsis {\npasscode 1\ngate from vhf\ngate from vhf\n}"),
 	    "listed twice in gate from");
 	bad(BASE("aprsis {\nserver a\nserver b\n}"), "server given twice");

@@ -194,6 +194,7 @@ static int		 passcode_please;
 #define I_PASSCODE	0x02
 #define I_FILTER	0x04
 #define I_NETTIME	0x08
+#define I_NOUPLOAD	0x10
 static int		 aprsis_opts;
 
 /*
@@ -245,7 +246,7 @@ typedef struct {
 %token	CALLSIGN BATCH GAP QUEUE NETTIME
 %token	DIGIPEAT ALIAS WIDE MAXHOPS PREEMPT
 %token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
-%token	APRSIS SERVER PASSCODE FILTER GATE FROM
+%token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM POSITION NMEA SENSOR COMMENT STATUS
 %token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
@@ -1004,6 +1005,11 @@ aprsisopt	: SERVER STRING optisport {
 				YYERROR;
 			conf->aprsis.net_time = $2;
 		}
+		| NOUPLOAD {
+			if (aprsis_opt(I_NOUPLOAD, "no-upload") == -1)
+				YYERROR;
+			conf->aprsis.no_upload = 1;
+		}
 		| GATE FROM portlist optdelay {
 			if (ngates == APRSD_MAX_PORTS) {
 				yyerror("too many gate from lines");
@@ -1144,6 +1150,7 @@ lookup(char *s)
 		{ "net-time",		NETTIME },
 		{ "nmea",		NMEA },
 		{ "no-altitude",	NOALTITUDE },
+		{ "no-upload",		NOUPLOAD },
 		{ "none",		NONE },
 		{ "object",		OBJECT },
 		{ "on",			ON },
@@ -2026,6 +2033,15 @@ finish_aprsis(void)
 		TAILQ_FOREACH(pc, &conf->ports, entry)
 			if (ports & (1U << pc->id))
 				pc->gate_delay = gates[i].delay;
+	}
+	if (conf->aprsis.no_upload) {
+		if (from != 0 || to ||
+		    (aprsis_opts & (I_PASSCODE | I_NETTIME))) {
+			log_warnx("%s: no-upload cannot be used with "
+			    "passcode, net-time or gate from", file_name);
+			return -1;
+		}
+		conf->aprsis.net_time = 0;
 	}
 	if ((from != 0 || to) && !(aprsis_opts & I_PASSCODE)) {
 		log_warnx("%s: gate from needs a passcode", file_name);

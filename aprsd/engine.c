@@ -51,8 +51,8 @@ static struct ax25_addr		 mycall;
 static struct imsgev		*iev_parent;
 static struct imsgev		*iev_port;
 static struct imsgev		*iev_aprsis;
-static int			 aprsis_up;	/* uploads are accepted */
-static int			 aprsis_net_time;
+static int			 aprsis_up;	/* logged in */
+static int			 aprsis_net_time; /* 0 for no uploads */
 static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
 static struct event		 ev_expire;
 static struct filter_rule	 filters[FILTER_MAX];
@@ -269,7 +269,8 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    (sfd = imsg_get_fd(&imsg)) == -1 ||
 			    imsg_get_data(&imsg, &aprsis_net_time,
 			    sizeof(aprsis_net_time)) == -1 ||
-			    aprsis_net_time < NET_TIME_MIN)
+			    (aprsis_net_time != 0 &&
+			    aprsis_net_time < NET_TIME_MIN))
 				fatalx("engine: bad IMSG_SOCKET_APRSIS");
 			if ((iev_aprsis = calloc(1, sizeof(*iev_aprsis))) ==
 			    NULL)
@@ -1113,7 +1114,13 @@ engine_tx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 	ep->batched++;
 }
 
-/* The net time of APRS-IS, or 0 if there is no aprsis block. */
+int
+engine_has_aprsis(void)
+{
+	return iev_aprsis != NULL;
+}
+
+/* The net time of APRS-IS, or 0 if nothing is uploaded there. */
 int
 engine_aprsis_net_time(void)
 {
@@ -1139,7 +1146,8 @@ engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 	char line[APRSIS_MAXLINE + 1];
 	ssize_t n;
 
-	if (!aprsis_up || !ax25_aton("TCPIP", &path) ||
+	if (!aprsis_up || aprsis_net_time == 0 ||
+	    !ax25_aton("TCPIP", &path) ||
 	    engine_frame(&f, src, &path, 1, info, len) == -1)
 		return -1;
 	/* Shown as TCPIP*, as it did come by the Internet. */

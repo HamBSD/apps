@@ -486,7 +486,7 @@ control_port_list(struct ctl_conn *c)
 		    sizeof(cp));
 	}
 
-	if (engine_aprsis_net_time() == 0)
+	if (!engine_has_aprsis())
 		return;
 	memset(&cp, 0, sizeof(cp));
 	strlcpy(cp.name, APRSD_PORT_APRSIS, sizeof(cp.name));
@@ -498,6 +498,7 @@ control_port_list(struct ctl_conn *c)
 	strlcpy(cp.path, "-", sizeof(cp.path));
 	cp.down = !engine_aprsis_up();
 	cp.net_time = engine_aprsis_net_time();
+	cp.rxonly = cp.net_time == 0;
 	engine_aprsis_counts(&cp.rx, &cp.tx, &cp.lost);
 	imsg_compose_event(&c->iev, IMSG_CTL_PORT, 0, 0, -1, &cp, sizeof(cp));
 }
@@ -586,6 +587,8 @@ control_beacon_list(struct ctl_conn *c)
 				strlcat(cb.ports, ",", sizeof(cb.ports));
 			strlcat(cb.ports, ep->conf.name, sizeof(cb.ports));
 		}
+		if (cb.ports[0] == '\0' && engine_aprsis_net_time() == 0)
+			strlcpy(cb.ports, "-", sizeof(cb.ports));
 		cb.last = wall_time(b->last);
 		cb.next = wall_time(b->next);
 		cb.killed = b->killed;
