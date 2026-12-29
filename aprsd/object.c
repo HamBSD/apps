@@ -29,6 +29,7 @@
 #include "aprsd.h"
 #include "log.h"
 #include "object.h"
+#include "outbox.h"
 #include "state.h"
 
 /*
@@ -43,7 +44,7 @@ static void		 object_set(struct beacon_conf *,
 			    const struct object_req *);
 static int		 object_name_free(const struct beacon_conf *, int,
 			    char *, size_t);
-static int		 object_theirs(const char *, struct beacon_other *);
+static int		 object_theirs(const char *, int, struct beacon_other *);
 
 /* Find one of our objects, replaced or not, unless it is being killed. */
 static struct beacon *
@@ -257,25 +258,25 @@ object_rm(const char *name, char *err, size_t errlen)
 }
 
 /*
- * Find what another station sends under a name that is not a permanent
- * object. If that replaced one of ours, it was noted there too, and more than
+ * Find what another station sends under a name, but not a permanent object
+ * unless any is set. If that replaced one of ours, it was noted there too, and more than
  * the station list does: that omits what IGates send. One in a message will do
  * if there is nothing else. Returns 1 if found.
  */
 static int
-object_theirs(const char *name, struct beacon_other *o)
+object_theirs(const char *name, int any, struct beacon_other *o)
 {
 	const struct beacon *b;
 	struct station *st;
 	int found = 0, in_msg = 0;
 
 	if ((b = object_ours(name)) != NULL && b->replaced &&
-	    b->other.alive && !b->other.permanent) {
+	    b->other.alive && (any || !b->other.permanent)) {
 		*o = b->other;
 		found = 1;
 	}
 	for (st = station_first(); st != NULL; st = station_next(st)) {
-		if (st->kind == STATION_STATION || st->permanent ||
+		if (st->kind == STATION_STATION || (st->permanent && !any) ||
 		    strcmp(st->name, name) != 0 ||
 		    engine_own_call(st->owner))
 			continue;
@@ -315,7 +316,7 @@ object_adopt(const struct object_req *req, char *err, size_t errlen)
 		    req->name, owner);
 		return -1;
 	}
-	if (!object_theirs(req->name, &o)) {
+	if (!object_theirs(req->name, 0, &o)) {
 		snprintf(err, errlen, "%s was not heard from another station",
 		    req->name);
 		return -1;
@@ -353,4 +354,45 @@ object_restore(const char *name, char *err, size_t errlen)
 	bc = b->conf;
 	object_keep(&bc);
 	return beacon_add(&bc, 1, err, errlen);
+}
+
+/*
+ * Send an object to one station in a message, as an item, which is what
+ * https://www.aprs.org/aprs12/item-in-msg.txt says. It may be one of ours, or
+ * else one of another station. The comment is cut to what fits. Returns 0, or
+ * -1 with the reason in err.
+ */
+int
+object_msg(const struct object_req *req, char *err, size_t errlen)
+{
+	const struct beacon *b;
+	struct beacon_other o;
+	struct aprs_position p;
+	char text[APRS_MAX_INFO];
+	ssize_t n;
+	size_t i;
+
+	if ((b = object_ours(req->name)) != NULL && !b->replaced) {
+		beacon_where(b, &p);
+		p.symtable = b->conf.symtable;
+		p.symcode = b->conf.symcode;
+		strlcpy(o.text, b->conf.text, sizeof(o.text));
+	} else if (object_theirs(req->name, 1, &o))
+		p = o.pos;
+	else {
+		snprintf(err, errlen, "no such object");
+		return -1;
+	}
+	p.comment = NULL;
+	if ((n = aprs_compose_item(text, sizeof(text), req->name, &p)) == -1) {
+		snprintf(err, errlen, "%s cannot be sent in a message: that "
+		    "needs a name of at least %d characters, without ! or _",
+		    req->name, APRS_ITEM_NAME_MIN);
+		return -1;
+	}
+	for (i = 0; n < APRS_MSG_TEXT_MAX && o.text[i] >= ' ' &&
+	    o.text[i] <= '~' && strchr("{|~", o.text[i]) == NULL; i++)
+		text[n++] = o.text[i];
+	text[n] = '\0';
+	return outbox_add(req->to, text, PORT_ANY, err, errlen);
 }

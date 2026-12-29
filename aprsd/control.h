@@ -56,6 +56,7 @@ enum ctl_imsg_type {
 	IMSG_CTL_OBJECT_RM,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_ADOPT,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_RESTORE,	/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_MSG,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_POSITION_SET,		/* aprsctl -> aprsd: ctl_position */
@@ -71,6 +72,7 @@ enum ctl_imsg_type {
 /* A change to an object: object.h says what is used for each. */
 struct ctl_object_req {
 	char		 name[APRS_NAME_MAX + 1];
+	char		 to[STATION_NAME_MAX];
 	int		 kind;			/* enum object_kind, or
 						   OBJECT_KIND_ANY */
 	int		 force;

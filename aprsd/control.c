@@ -329,6 +329,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_OBJECT_RM:
 	case IMSG_CTL_OBJECT_ADOPT:
 	case IMSG_CTL_OBJECT_RESTORE:
+	case IMSG_CTL_OBJECT_MSG:
 		if (control_object_change(c, imsg) == -1)
 			return;		/* error already sent */
 		break;
@@ -723,12 +724,14 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 		return -1;
 	}
 	req.name[sizeof(req.name) - 1] = '\0';
+	req.to[sizeof(req.to) - 1] = '\0';
 	req.text[sizeof(req.text) - 1] = '\0';
 	req.ports[sizeof(req.ports) - 1] = '\0';
 	req.path[sizeof(req.path) - 1] = '\0';
 
 	memset(&obj, 0, sizeof(obj));
 	strlcpy(obj.name, req.name, sizeof(obj.name));
+	strlcpy(obj.to, req.to, sizeof(obj.to));
 	obj.kind = req.kind;
 	obj.force = req.force;
 	obj.lat = req.lat;
@@ -767,6 +770,9 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 		break;
 	case IMSG_CTL_OBJECT_RESTORE:
 		r = object_restore(obj.name, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_MSG:
+		r = object_msg(&obj, err, sizeof(err));
 		break;
 	default:
 		fatalx("control_object_change: unknown request");

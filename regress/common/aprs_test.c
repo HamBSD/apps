@@ -196,6 +196,12 @@ test_object(void)
 	CHECK_STR(buf, ";LEADER   *010000z5722.49N/00223.09W&Net tonight");
 	CHECK(aprs_compose_object(buf, sizeof(buf), "LEADER", 0, 0, &p) > 0);
 	CHECK_STR(buf, ";LEADER   _010000z5722.49N/00223.09W&Net tonight");
+	CHECK(aprs_compose_item(buf, sizeof(buf), "LEADER", &p) > 0);
+	CHECK_STR(buf, ")LEADER!5722.49N/00223.09W&Net tonight");
+	CHECK(aprs_compose_item(buf, sizeof(buf), "AB", &p) == -1);
+	CHECK(aprs_compose_item(buf, sizeof(buf), "A!B", &p) == -1);
+	CHECK(aprs_compose_item(buf, sizeof(buf), "A_B", &p) == -1);
+	CHECK(aprs_compose_item(buf, 8, "LEADER", &p) == -1);
 	CHECK(aprs_compose_object(buf, sizeof(buf), "", 1, 0, &p) == -1);
 	CHECK(aprs_compose_object(buf, sizeof(buf), "TENCHARSXX", 1, 0, &p) ==
 	    -1);

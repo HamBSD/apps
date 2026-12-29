@@ -119,7 +119,8 @@ usage(void)
 	    "\tobject kill [-f] name\n"
 	    "\tobject rm name\n"
 	    "\tobject adopt [kind] name\n"
-	    "\tobject restore name\n", __progname);
+	    "\tobject restore name\n"
+	    "\tobject msg callsign name\n", __progname);
 	exit(1);
 }
 
@@ -357,6 +358,7 @@ parse_object(int argc, char *argv[])
 		{ "adopt",	IMSG_CTL_OBJECT_ADOPT,		1, 1 },
 		{ "kill",	IMSG_CTL_OBJECT_KILL,		1, 1 },
 		{ "move",	IMSG_CTL_OBJECT_MOVE,		3, 3 },
+		{ "msg",	IMSG_CTL_OBJECT_MSG,		2, 2 },
 		{ "restore",	IMSG_CTL_OBJECT_RESTORE,	1, 1 },
 		{ "rm",		IMSG_CTL_OBJECT_RM,		1, 1 }
 	};
@@ -395,6 +397,10 @@ parse_object(int argc, char *argv[])
 	if (argc < min || (max != 0 && argc > max))
 		usage();
 
+	if (request == IMSG_CTL_OBJECT_MSG) {
+		parse_callsign(argv[0], oreq.to, sizeof(oreq.to));
+		argv++;
+	}
 	if (!aprs_object_name_valid(argv[0]))
 		errx(1, "invalid object name: %s", argv[0]);
 	strlcpy(oreq.name, argv[0], sizeof(oreq.name));

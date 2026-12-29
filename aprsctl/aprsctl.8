@@ -338,6 +338,18 @@ or
 Without it, and for its ports and path, an object that replaced one of this
 station's is sent as that was, and any other is temporary and is sent as one
 that is added without options.
+.It Cm object msg Ar callsign name
+Show an object to one station, by sending it in a message.
+It may be an object of this station, or an object or item that was heard.
+Not every program puts such a message on its map: others show it as text.
+.Pp
+The message is sent as with
+.Cm msg reply .
+The comment is cut to what fits.
+The object is sent as an item, so its name needs at least 3 characters, without
+.Sq \&!
+or
+.Sq _ .
 .El
 .Pp
 A permanent object of another station cannot be adopted, and an object that it

@@ -217,6 +217,28 @@ aprs_compose_object(char *buf, size_t len, const char *name, int alive,
 }
 
 /*
+ * Compose an item, which is alive, for the text of a message. Returns the
+ * length, or -1 on error, as when an item cannot have the name.
+ */
+ssize_t
+aprs_compose_item(char *buf, size_t len, const char *name,
+    const struct aprs_position *p)
+{
+	ssize_t r;
+	int n;
+
+	if (!aprs_position_valid(p) || !aprs_object_name_valid(name) ||
+	    strlen(name) < APRS_ITEM_NAME_MIN || strpbrk(name, "!_") != NULL)
+		return -1;
+	n = snprintf(buf, len, ")%s!", name);
+	if (n < 0 || (size_t)n >= len)
+		return -1;
+	if ((r = aprs_base(&buf[n], len - n, p)) == -1)
+		return -1;
+	return n + r;
+}
+
+/*
  * Compose a status report without a timestamp. Returns the length, or -1
  * if the text is too long or holds a character a status may not.
  */

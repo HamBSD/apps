@@ -27,6 +27,8 @@ extern int			 fake_course;
 extern char			 fake_last[AX25_MAX_INFO + 1];
 extern char			 fake_dst[AX25_ADDRSTRLEN];
 extern char			 fake_via[128];	/* its path */
+extern char			 fake_to[STATION_NAME_MAX];
+extern char			 fake_msg[APRS_MSG_TEXT_MAX + 1];
 
 struct engine_port	*fake_port(const char *, const char *);
 

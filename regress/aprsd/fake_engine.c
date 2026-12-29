@@ -42,6 +42,8 @@ int			 fake_course;
 char			 fake_last[AX25_MAX_INFO + 1];
 char			 fake_dst[AX25_ADDRSTRLEN];
 char			 fake_via[128];
+char			 fake_to[STATION_NAME_MAX];
+char			 fake_msg[APRS_MSG_TEXT_MAX + 1];
 
 /* Add a port that is up, with the defaults of aprsd.conf(5). */
 struct engine_port *
@@ -156,6 +158,19 @@ int
 engine_ack(const struct route *r, const char *src,
     const struct aprs_message *m, int wide)
 {
+	return 0;
+}
+
+int
+outbox_add(const char *to, const char *text, int only, char *err,
+    size_t errlen)
+{
+	strlcpy(fake_to, to, sizeof(fake_to));
+	if (strlcpy(fake_msg, text, sizeof(fake_msg)) >= sizeof(fake_msg) ||
+	    strchr(text, '{') != NULL) {
+		snprintf(err, errlen, "invalid text");
+		return -1;
+	}
 	return 0;
 }
 

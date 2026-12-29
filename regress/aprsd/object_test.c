@@ -370,6 +370,54 @@ test_adopt(void)
 	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
 }
 
+/* An object of ours, or of others, goes in a message as an item. */
+static void
+test_msg(void)
+{
+	struct object_req req;
+
+	req = mkreq("LEADER", 57150000, "first car, 145.500 {really}");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	strlcpy(req.to, "N0CALL-2", sizeof(req.to));
+	CHECK(object_msg(&req, err, sizeof(err)) == 0);
+	CHECK_STR(fake_to, "N0CALL-2");
+	CHECK_STR(fake_msg, ")LEADER!5709.00N/00000.00Er"
+	    "first car, 145.500 ");
+
+	/* The comment is cut to fit. */
+	req = mkreq("NINECHARS", 57150000,
+	    "1234567890123456789012345678901234567890123");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(object_msg(&req, err, sizeof(err)) == 0);
+	CHECK(strlen(fake_msg) == APRS_MSG_TEXT_MAX);
+
+	/* Once replaced, what is there now is sent. */
+	hear("G4AAA", THEIRS("LEADER   ", "*", "291200z"));
+	req = mkreq("LEADER", 0, "");
+	CHECK(object_msg(&req, err, sizeof(err)) == 0);
+	CHECK_STR(fake_msg, ")LEADER!5709.00N/00205.00Wntheirs");
+	hear("G4AAA", THEIRS("GB3ZZ    ", "*", "111111z"));
+	req = mkreq("GB3ZZ", 0, "");
+	CHECK(object_msg(&req, err, sizeof(err)) == 0);
+	CHECK_STR(fake_msg, ")GB3ZZ!5709.00N/00205.00Wntheirs");
+
+	/* Not every name can be that of an item. */
+	fake_msg[0] = '\0';
+	req = mkreq("A1", 0, "");
+	CHECK(object_msg(&req, err, sizeof(err)) == -1);
+	CHECK_STR(err, "no such object");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(object_msg(&req, err, sizeof(err)) == -1);
+	req = mkreq("STOP!", 0, "");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(object_msg(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "cannot be sent in a message") != NULL);
+	req = mkreq("A{B", 0, "");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(object_msg(&req, err, sizeof(err)) == -1);
+	CHECK_STR(fake_msg, ")A{B!0000.00N/00000.00Er");
+}
+
 int
 main(void)
 {
@@ -387,6 +435,7 @@ main(void)
 	test_restore();
 	test_kill();
 	test_adopt();
+	test_msg();
 
 	TEST_DONE();
 }
