@@ -37,15 +37,13 @@
  */
 
 static struct beacon	*object_ours(const char *);
+static void		 object_keep(struct beacon_conf *);
 static void		 object_default(struct beacon_conf *, const char *);
 static void		 object_set(struct beacon_conf *,
 			    const struct object_req *);
-static const char	*object_other(const char *, int);
 static int		 object_name_free(const struct beacon_conf *, int,
 			    char *, size_t);
 static int		 object_theirs(const char *, struct beacon_other *);
-static void		 object_copy(struct beacon_conf *,
-			    const struct beacon_other *);
 
 /* Find one of our objects, replaced or not, unless it is being killed. */
 static struct beacon *
@@ -55,6 +53,16 @@ object_ours(const char *name)
 
 	b = beacon_find(BEACON_OBJECT, name);
 	return (b != NULL && !b->killed) ? b : NULL;
+}
+
+/* What the operator changes is not the object manager's any more. */
+static void
+object_keep(struct beacon_conf *bc)
+{
+	bc->from[0] = '\0';
+	bc->managed = 0;
+	bc->every = 0;
+	bc->expires = 0;
 }
 
 /*
@@ -73,6 +81,7 @@ object_default(struct beacon_conf *bc, const char *name)
 		bc->has_alt = 0;
 		bc->alt = 0;
 		bc->set = 0;
+		object_keep(bc);
 		return;
 	}
 	bc->type = BEACON_OBJECT;
@@ -101,7 +110,7 @@ object_set(struct beacon_conf *bc, const struct object_req *req)
  * Which other station sends an object or item with a name, permanent or not?
  * Returns NULL if none was heard lately.
  */
-static const char *
+const char *
 object_other(const char *name, int permanent)
 {
 	const struct beacon *b;
@@ -193,7 +202,8 @@ object_move(const struct object_req *req, char *err, size_t errlen)
 	}
 	object_default(&bc, req->name);
 	if (b->replaced) {
-		object_copy(&bc, &b->other);
+		beacon_copy(&bc, &b->other);
+		object_keep(&bc);
 		bc.set = 0;
 	}
 	bc.lat = req->lat;
@@ -285,28 +295,6 @@ object_theirs(const char *name, struct beacon_other *o)
 }
 
 /*
- * Take the position, symbol and comment of another station's object. The
- * comment ends at the first character that we may not send.
- */
-static void
-object_copy(struct beacon_conf *bc, const struct beacon_other *o)
-{
-	size_t i;
-
-	bc->lat = o->pos.lat;
-	bc->lon = o->pos.lon;
-	bc->symtable = o->pos.symtable;
-	bc->symcode = o->pos.symcode;
-	bc->set = time(NULL) - (getmonotime() - o->heard);
-	strlcpy(bc->text, o->text, APRS_COMMENT_MAX + 1);
-	for (i = 0; bc->text[i] != '\0'; i++)
-		if (bc->text[i] < ' ' || bc->text[i] > '~' ||
-		    bc->text[i] == '|' || bc->text[i] == '~')
-			break;
-	bc->text[i] = '\0';
-}
-
-/*
  * Send another station's object as our own from now on. Returns 0, or -1 with
  * the reason in err.
  */
@@ -334,7 +322,7 @@ object_adopt(const struct object_req *req, char *err, size_t errlen)
 	}
 	object_default(&bc, req->name);
 	object_set(&bc, req);
-	object_copy(&bc, &o);
+	beacon_copy(&bc, &o);
 	return beacon_add(&bc, 1, err, errlen);
 }
 
@@ -363,5 +351,6 @@ object_restore(const char *name, char *err, size_t errlen)
 		return -1;
 	}
 	bc = b->conf;
+	object_keep(&bc);
 	return beacon_add(&bc, 1, err, errlen);
 }

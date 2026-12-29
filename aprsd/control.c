@@ -658,6 +658,9 @@ control_beacon_list(struct ctl_conn *c)
 	struct aprs_position p;
 
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
+		/* Nobody asked for these: the station list has them. */
+		if (b->conf.managed && b->replaced)
+			continue;
 		memset(&cb, 0, sizeof(cb));
 		cb.type = b->conf.type;
 		strlcpy(cb.name, b->conf.name, sizeof(cb.name));
@@ -695,6 +698,8 @@ control_beacon_list(struct ctl_conn *c)
 		cb.replaced = b->replaced;
 		cb.other_killed = b->replaced && !b->other.alive;
 		strlcpy(cb.other, b->other.owner, sizeof(cb.other));
+		strlcpy(cb.from, b->conf.from, sizeof(cb.from));
+		cb.expires = wall_time(b->conf.expires);
 		imsg_compose_event(&c->iev, IMSG_CTL_BEACON, 0, 0, -1, &cb,
 		    sizeof(cb));
 	}

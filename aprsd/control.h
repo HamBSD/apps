@@ -117,6 +117,8 @@ struct ctl_beacon {
 	int		 replaced;		/* by another station */
 	int		 other_killed;		/* which killed it */
 	char		 other[STATION_NAME_MAX];
+	char		 from[STATION_NAME_MAX]; /* if adopted, or "" */
+	time_t		 expires;		/* 0 if never */
 };
 
 struct ctl_filter {

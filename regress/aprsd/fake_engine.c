@@ -40,6 +40,7 @@ long			 fake_lat = 51500000;
 int			 fake_speed;
 int			 fake_course;
 char			 fake_last[AX25_MAX_INFO + 1];
+char			 fake_dst[AX25_ADDRSTRLEN];
 char			 fake_via[128];
 
 /* Add a port that is up, with the defaults of aprsd.conf(5). */
@@ -112,12 +113,14 @@ engine_tx_open(struct engine_port *ep)
 
 int
 engine_tx(struct engine_port *ep, const struct ax25_addr *src,
-    const struct ax25_addr *path, int npath, const char *info, size_t len)
+    const char *dst, const struct ax25_addr *path, int npath,
+    const char *info, size_t len)
 {
 	char call[AX25_ADDRSTRLEN];
 	int i;
 
 	fake_ntx++;
+	strlcpy(fake_dst, dst, sizeof(fake_dst));
 	fake_via[0] = '\0';
 	for (i = 0; i < npath; i++) {
 		if (i > 0)
@@ -142,7 +145,8 @@ engine_aprsis_up(void)
 }
 
 int
-engine_upload(const struct ax25_addr *src, const char *info, size_t len)
+engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
+    size_t len)
 {
 	fake_nuploads++;
 	return 0;

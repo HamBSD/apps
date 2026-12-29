@@ -240,6 +240,8 @@ which also gives the symbol and comment.
 List only the objects.
 One that another station has replaced or killed is not sent any more, and is
 shown with the callsign of that station.
+One that was adopted is shown with the callsign of its sender, and if its sender
+asked for that, with how much longer it is sent for.
 .It Xo
 .Cm object add
 .Op Fl f
@@ -342,6 +344,15 @@ A permanent object of another station cannot be adopted, and an object that it
 replaced cannot be restored until it is killed.
 If the other station goes on sending its own, it replaces this station's again
 the next time that it is heard.
+.Pp
+.Xr aprsd 8
+can also adopt objects by itself: see
+.Dq Object manager
+in
+.Xr aprsd.conf 5 .
+Such an object can be changed or killed like any other.
+One that is changed is then an object of this station, which is not dropped when
+its time is over.
 .Pp
 The position, and objects added or changed with
 .Nm ,

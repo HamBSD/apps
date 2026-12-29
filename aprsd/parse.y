@@ -90,11 +90,17 @@ static int	 port_end(void);
 static int	 add_digi(enum digi_type, const char *, long long);
 static void	 finish_ports(void);
 static int	 finish_digis(void);
+struct pfilter;
+static int	 filter_empty(void);
 static int	 filter_end(void);
 static int	 filter_name(const char *, const char *, char *);
 static int	 add_source(const char *);
 static int	 add_type(const char *);
 static int	 finish_filters(void);
+static int	 manager_begin(void);
+static int	 adopt_end(void);
+static int	 finish_rule(struct pfilter *, int);
+static int	 finish_manager(void);
 static int	 add_port(const char *);
 static long long parse_time(const char *);
 static int	 parse_unit(const char *, const char *, long long, long long,
@@ -174,6 +180,16 @@ static struct pfilter	 pfilters[FILTER_MAX];
 static int		 npfilters;
 static struct pfilter	 pf;			/* being parsed */
 
+/* The object-manager block: its rules are parsed like those of a filter. */
+static struct padopt {
+	struct pfilter		 pf;
+	int			 oncall;
+} padopts[MANAGER_RULES_MAX];
+static int		 npadopts;
+static int		 adopt_oncall;		/* the one being parsed */
+static int		 manager_set;
+static int		 manager_via;
+
 /* What a list of ports may name, for resolve_ports(). */
 #define PL_ANY		0x00
 #define PL_TX		0x01		/* only ports we can send on */
@@ -249,6 +265,7 @@ typedef struct {
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
+%token	OBJECTMANAGER ADOPT ONCALL DISABLE
 %token	POSITION NMEA SENSOR COMMENT STATUS
 %token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
 %token	MAXERROR
@@ -364,6 +381,21 @@ main		: MYCALL STRING {
 		} '{' optnl blockopts_l '}' {
 			if (block_end() == -1)
 				YYERROR;
+		}
+		| OBJECTMANAGER DISABLE {
+			if (manager_begin() == -1)
+				YYERROR;
+			conf->manager.noncall = 0;
+		}
+		| OBJECTMANAGER {
+			if (manager_begin() == -1)
+				YYERROR;
+		} '{' optnl manageropts_l '}' {
+			if (npadopts == 0) {
+				yyerror("object-manager needs something to "
+				    "adopt");
+				YYERROR;
+			}
 		}
 		| ITEM STRING {
 			free($2);
@@ -658,6 +690,38 @@ time		: NUMBER {
 			if ($$ == -1)
 				YYERROR;
 		}
+		;
+
+manageropts_l	: manageropts_l manageropt nl
+		| manageropt optnl
+		;
+
+manageropt	: ADOPT {
+			memset(&pf, 0, sizeof(pf));
+			pf.rule.lineno = yylval.lineno;
+			adopt_oncall = 0;
+		} adoptmatches {
+			if (adopt_end() == -1)
+				YYERROR;
+		}
+		| TRANSMIT via {
+			if (manager_via) {
+				yyerror("transmit via given twice");
+				YYERROR;
+			}
+			manager_via = 1;
+			memcpy(conf->manager.path, via_path,
+			    sizeof(conf->manager.path));
+			conf->manager.npath = via_npath;
+		}
+		;
+
+adoptmatches	: /* empty */
+		| adoptmatches adoptmatch
+		;
+
+adoptmatch	: filtermatch
+		| ONCALL		{ adopt_oncall = 1; }
 		;
 
 filterrules_l	: filterrules_l filterrule nl
@@ -1145,6 +1209,7 @@ lookup(char *s)
 {
 	/* this has to be sorted always */
 	static const struct keywords keywords[] = {
+		{ "adopt",		ADOPT },
 		{ "alias",		ALIAS },
 		{ "altitude",		ALTITUDE },
 		{ "aprsis",		APRSIS },
@@ -1159,6 +1224,7 @@ lookup(char *s)
 		{ "digipeat",		DIGIPEAT },
 		{ "digipeated",		DIGIPEATED },
 		{ "direct",		DIRECT },
+		{ "disable",		DISABLE },
 		{ "distance",		DISTANCE },
 		{ "every",		EVERY },
 		{ "fast",		FAST },
@@ -1183,7 +1249,9 @@ lookup(char *s)
 		{ "no-upload",		NOUPLOAD },
 		{ "none",		NONE },
 		{ "object",		OBJECT },
+		{ "object-manager",	OBJECTMANAGER },
 		{ "on",			ON },
+		{ "on-call",		ONCALL },
 		{ "over",		OVER },
 		{ "parity",		PARITY },
 		{ "passcode",		PASSCODE },
@@ -1882,13 +1950,20 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 	return 0;
 }
 
+/* Does the rule being parsed have nothing to match? */
+static int
+filter_empty(void)
+{
+	return pf.from.n == 0 && pf.to.n == 0 && pf.rule.types == 0 &&
+	    pf.rule.nsources == 0 && pf.rule.path[0] == '\0' &&
+	    pf.rule.heard == HEARD_NOT && pf.rule.over_km == 0;
+}
+
 /* Keep a rule of the filter block, once it has been read in full. */
 static int
 filter_end(void)
 {
-	if (pf.from.n == 0 && pf.to.n == 0 && pf.rule.types == 0 &&
-	    pf.rule.nsources == 0 && pf.rule.path[0] == '\0' &&
-	    pf.rule.heard == HEARD_NOT && pf.rule.over_km == 0) {
+	if (filter_empty()) {
 		yyerror("block needs something to match");
 		return -1;
 	}
@@ -1937,28 +2012,93 @@ add_type(const char *name)
 	return 0;
 }
 
+/* Work out the ports of a rule. from is what it may be from. */
+static int
+finish_rule(struct pfilter *p, int from)
+{
+	struct filter_rule *r = &p->rule;
+	struct beacon_conf *bc;
+
+	if (resolve_ports(&p->from, r->lineno, from, NULL, &r->from) == -1 ||
+	    resolve_ports(&p->to, r->lineno, PL_APRSIS | PL_TX, NULL,
+	    &r->to) == -1)
+		return -1;
+	if (r->over_km == 0)
+		return 0;
+	TAILQ_FOREACH(bc, &conf->beacons, entry)
+		if (bc->type == BEACON_POSITION)
+			return 0;
+	log_warnx("%s:%d: warning: distance has no effect without a position "
+	    "in the beacon block", file_name, r->lineno);
+	return 0;
+}
+
 static int
 finish_filters(void)
 {
-	struct filter_rule *r;
-	struct beacon_conf *bc;
-	int has_pos = 0, i;
+	int i;
 
-	TAILQ_FOREACH(bc, &conf->beacons, entry)
-		if (bc->type == BEACON_POSITION)
-			has_pos = 1;
 	for (i = 0; i < npfilters; i++) {
-		r = &pfilters[i].rule;
-		if (resolve_ports(&pfilters[i].from, r->lineno,
-		    PL_APRSIS | PL_ENGINE, NULL, &r->from) == -1 ||
-		    resolve_ports(&pfilters[i].to, r->lineno,
-		    PL_APRSIS | PL_TX, NULL, &r->to) == -1)
+		if (finish_rule(&pfilters[i], PL_APRSIS | PL_ENGINE) == -1)
 			return -1;
-		if (r->over_km != 0 && !has_pos)
-			log_warnx("%s:%d: warning: distance has no effect "
-			    "without a position in the beacon block",
-			    file_name, r->lineno);
-		conf->filters[conf->nfilters++] = *r;
+		conf->filters[conf->nfilters++] = pfilters[i].rule;
+	}
+	return 0;
+}
+
+static int
+manager_begin(void)
+{
+	if (manager_set) {
+		yyerror("object-manager given twice");
+		return -1;
+	}
+	manager_set = 1;
+	return 0;
+}
+
+/* Keep a rule of the object-manager block, once it has been read in full. */
+static int
+adopt_end(void)
+{
+	if (pf.to.n > 0 || pf.rule.types != 0) {
+		yyerror("adopt does not take to or type");
+		return -1;
+	}
+	if (!adopt_oncall && filter_empty()) {
+		yyerror("adopt needs something to match");
+		return -1;
+	}
+	if (adopt_oncall && pf.rule.heard == HEARD_DIGIPEATED) {
+		yyerror("on-call is only for what is heard direct");
+		return -1;
+	}
+	if (npadopts == MANAGER_RULES_MAX) {
+		yyerror("too many adopt lines (at most %d)",
+		    MANAGER_RULES_MAX);
+		return -1;
+	}
+	pf.rule.types = FILTER_OBJECT | FILTER_ITEM;
+	padopts[npadopts].pf = pf;
+	padopts[npadopts++].oncall = adopt_oncall;
+	return 0;
+}
+
+static int
+finish_manager(void)
+{
+	struct manager_conf *mc = &conf->manager;
+	int i;
+
+	if (npadopts > 0)
+		mc->noncall = 0;
+	for (i = 0; i < npadopts; i++) {
+		if (finish_rule(&padopts[i].pf, PL_TX) == -1)
+			return -1;
+		if (padopts[i].oncall)
+			mc->oncall[mc->noncall++] = padopts[i].pf.rule;
+		else
+			mc->rules[mc->nrules++] = padopts[i].pf.rule;
 	}
 	return 0;
 }
@@ -2410,6 +2550,10 @@ parse_config(const char *filename)
 	TAILQ_INIT(&conf->beacons);
 	ngates = 0;
 	npfilters = 0;
+	npadopts = manager_set = manager_via = 0;
+	/* Without a block for it, adopt what we are asked to on any port. */
+	conf->manager.noncall = 1;
+	conf->manager.oncall[0].types = FILTER_OBJECT | FILTER_ITEM;
 	aprsis_opts = passcode_please = 0;
 
 	memset(&f, 0, sizeof(f));
@@ -2458,6 +2602,8 @@ parse_config(const char *filename)
 	if (errors == 0 && finish_beacons() == -1)
 		errors++;
 	if (errors == 0 && finish_filters() == -1)
+		errors++;
+	if (errors == 0 && finish_manager() == -1)
 		errors++;
 	if (errors == 0 && finish_net_times() == -1)
 		errors++;

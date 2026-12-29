@@ -82,7 +82,7 @@ static void	 engine_sig_handler(int, short, void *);
 static void	 engine_dispatch_parent(int, short, void *);
 static void	 engine_dispatch_port(int, short, void *);
 static void	 engine_dispatch_aprsis(int, short, void *);
-static void	 engine_digipeat(struct engine_port *,
+static void	 engine_digipeat(struct engine_port *, int,
 		    const struct ax25_frame *, time_t);
 static void	 engine_gate_rf(struct engine_port *,
 		    const struct ax25_frame *);
@@ -103,6 +103,7 @@ static void	 engine_expire(int, short, void *);
 static int	 engine_unwrap(const struct ax25_frame *,
 		    struct aprsis_packet *, struct ax25_frame *);
 static int	 engine_frame(struct ax25_frame *, const struct ax25_addr *,
+		    const char *,
 		    const struct ax25_addr *, int, const char *, size_t);
 static enum filter_heard engine_heard(const struct ax25_frame *);
 static void	 engine_here(struct filter_here *);
@@ -230,6 +231,7 @@ engine_dispatch_parent(int fd, short event, void *arg)
 	struct engine_port *ep;
 	struct imsg imsg;
 	struct beacon_conf bc;
+	struct manager_conf mc;
 	char call[AX25_ADDRSTRLEN], err[128];
 	int keep, n, sfd;
 
@@ -296,6 +298,15 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    filters[nfilters].nsources > FILTER_SOURCES_MAX)
 				fatalx("engine: bad IMSG_CONF_FILTER");
 			filters[nfilters++].path[FILTER_CALL_MAX - 1] = '\0';
+			break;
+		case IMSG_CONF_MANAGER:
+			if (imsg_get_data(&imsg, &mc, sizeof(mc)) == -1 ||
+			    mc.nrules < 0 || mc.nrules > MANAGER_RULES_MAX ||
+			    mc.noncall < 0 ||
+			    mc.noncall > MANAGER_RULES_MAX ||
+			    mc.npath < 0 || mc.npath > AX25_MAX_DIGIS)
+				fatalx("engine: bad IMSG_CONF_MANAGER");
+			manager_init(&mc);
 			break;
 		case IMSG_CONF_BEACON:
 			if (imsg_get_data(&imsg, &bc, sizeof(bc)) == -1)
@@ -461,6 +472,7 @@ engine_expire(int fd, short event, void *arg)
 	struct timeval tv = { 60, 0 };
 
 	state_expire(getmonotime());
+	manager_expire(getmonotime());
 	evtimer_add(&ev_expire, &tv);
 }
 
@@ -469,9 +481,11 @@ static void
 engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 {
 	struct ax25_frame f;
+	struct filter_here here;
 	char line[TNC2_STRLEN], vline[UTIL_VIS_SIZE(TNC2_STRLEN)];
 	ssize_t linelen;
 	time_t now;
+	int adopted;
 
 	/* The port process checked this, but trust nothing from it. */
 	if (ax25_parse(frame, len, &f) == -1) {
@@ -497,8 +511,10 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 
 	now = getmonotime();
 	state_heard(ep->conf.id, &f, now);
+	engine_here(&here);
+	adopted = manager_heard(ep, &f, engine_heard(&f), &here, now);
 	engine_query(ep, &f);
-	engine_digipeat(ep, &f, now);
+	engine_digipeat(ep, adopted, &f, now);
 
 	if (ep->conf.gate_rf_to_is && iev_aprsis != NULL)
 		engine_gate_rf(ep, &f);
@@ -536,8 +552,8 @@ engine_unwrap(const struct ax25_frame *f, struct aprsis_packet *p,
  * take longer than one from a digipeater.
  */
 static void
-engine_digipeat(struct engine_port *from, const struct ax25_frame *f,
-    time_t now)
+engine_digipeat(struct engine_port *from, int adopted,
+    const struct ax25_frame *f, time_t now)
 {
 	struct aprsis_packet p;
 	struct aprs_message m;
@@ -554,6 +570,9 @@ engine_digipeat(struct engine_port *from, const struct ax25_frame *f,
 	    &m) == 0 && engine_own_call(m.addressee))
 		return;
 	TAILQ_FOREACH(ep, &eports, entry) {
+		/* What it asks for goes out there anyway. */
+		if (adopted && ep == from)
+			continue;
 		if (!digi_path(ep->conf.digi, ep->conf.ndigi,
 		    &ep->conf.callsign, from->conf.id, f, &out))
 			continue;
@@ -654,8 +673,8 @@ engine_gate_send(struct engine_port *ep, const char *src, const char *dst,
 		    ep->conf.name, src);
 		return -1;
 	}
-	if (engine_frame(&f, &mycall, ep->conf.gate_path, ep->conf.gate_npath,
-	    buf, n) == -1)
+	if (engine_frame(&f, &mycall, APRSD_TOCALL, ep->conf.gate_path,
+	    ep->conf.gate_npath, buf, n) == -1)
 		return -1;
 	if (engine_sent(ep, &f, now)) {
 		log_debug("port %s: packet from %s sent lately, not gated "
@@ -704,8 +723,8 @@ engine_tx_to(struct engine_port *ep, const struct ax25_addr *src, int ack,
 		    "minute; did not send an ack", ep->conf.name, GATE_RATE);
 		return -1;
 	}
-	if (engine_tx(ep, src, ep->conf.gate_path, ep->conf.gate_npath, buf,
-	    len) == -1)
+	if (engine_tx(ep, src, APRSD_TOCALL, ep->conf.gate_path,
+	    ep->conf.gate_npath, buf, len) == -1)
 		return 0;
 	if (ack)
 		ep->gate_count++;
@@ -734,7 +753,7 @@ engine_send_to(const struct ax25_addr *src, const char *to,
 	int all, is, n = 0, ret;
 
 	if (*port == PORT_APRSIS)
-		return engine_upload(src, buf, len) == 0;
+		return engine_upload(src, APRSD_TOCALL, buf, len) == 0;
 	if (*port != PORT_ANY)
 		return (ep = engine_port_find(*port)) != NULL &&
 		    engine_tx_to(ep, src, ack, buf, len) == 1;
@@ -755,7 +774,7 @@ engine_send_to(const struct ax25_addr *src, const char *to,
 		}
 	}
 
-	is = engine_upload(src, buf, len) == 0;
+	is = engine_upload(src, APRSD_TOCALL, buf, len) == 0;
 	*port = PORT_APRSIS;
 	for (;;) {
 		TAILQ_FOREACH(ep, &eports, entry) {
@@ -966,7 +985,8 @@ engine_query(struct engine_port *ep, const struct ax25_frame *f)
 	if (objects > 0)
 		beacon_objects_now(ep);
 	if (len > 0)
-		engine_tx(ep, &mycall, ep->conf.path, ep->conf.npath, reply,
+		engine_tx(ep, &mycall, APRSD_TOCALL, ep->conf.path,
+		    ep->conf.npath, reply,
 		    len);
 }
 
@@ -1051,15 +1071,16 @@ engine_tx_open(struct engine_port *ep)
 /* Make the frame of an APRS packet from src, one of our callsigns. */
 static int
 engine_frame(struct ax25_frame *f, const struct ax25_addr *src,
-    const struct ax25_addr *path, int npath, const char *info, size_t len)
+    const char *dst, const struct ax25_addr *path, int npath,
+    const char *info, size_t len)
 {
 	int i;
 
 	if (npath < 0 || npath > AX25_MAX_DIGIS)
 		return -1;
 	memset(f, 0, sizeof(*f));
-	if (!ax25_aton(APRSD_TOCALL, &f->dst))
-		fatalx("engine: bad tocall");
+	if (!ax25_aton(dst, &f->dst))
+		fatalx("engine: bad tocall %s", dst);
 	f->src = *src;
 	ax25_set_command(f, 1);
 	for (i = 0; i < npath; i++) {
@@ -1080,11 +1101,12 @@ engine_frame(struct ax25_frame *f, const struct ax25_addr *src,
  */
 int
 engine_tx(struct engine_port *ep, const struct ax25_addr *src,
-    const struct ax25_addr *path, int npath, const char *info, size_t len)
+    const char *dst, const struct ax25_addr *path, int npath,
+    const char *info, size_t len)
 {
 	struct ax25_frame f;
 
-	if (engine_frame(&f, src, path, npath, info, len) == -1)
+	if (engine_frame(&f, src, dst, path, npath, info, len) == -1)
 		return -1;
 	return engine_send(ep, FILTER_ENGINE, HEARD_NOT, &f);
 }
@@ -1304,7 +1326,8 @@ engine_aprsis_up(void)
  * construct that says so. Returns -1 if it cannot be sent.
  */
 int
-engine_upload(const struct ax25_addr *src, const char *info, size_t len)
+engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
+    size_t len)
 {
 	struct ax25_addr path;
 	struct ax25_frame f;
@@ -1313,7 +1336,7 @@ engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 
 	if (!aprsis_up || aprsis_net_time == 0 ||
 	    !ax25_aton("TCPIP", &path) ||
-	    engine_frame(&f, src, &path, 1, info, len) == -1)
+	    engine_frame(&f, src, dst, &path, 1, info, len) == -1)
 		return -1;
 	/* Shown as TCPIP*, as it did come by the Internet. */
 	ax25_digi_set_used(&f.digis[0], 1);

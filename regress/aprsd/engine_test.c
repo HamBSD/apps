@@ -173,16 +173,23 @@ mkbeacon(enum beacon_type type, const char *name, const char *text)
 
 /* Hear a packet on a port. */
 static void
-rf(struct engine_port *ep, const char *src, const char *path,
-    const char *info, size_t len)
+rf_to(struct engine_port *ep, const char *src, const char *dst,
+    const char *path, const char *info, size_t len)
 {
 	struct ax25_frame f;
 	uint8_t frame[AX25_MAX_FRAME];
 	ssize_t n;
 
-	mkframe(&f, src, "APRS", path, info, len);
+	mkframe(&f, src, dst, path, info, len);
 	CHECK((n = ax25_encode(&f, frame, sizeof(frame))) != -1);
 	engine_rx_frame(ep, frame, n);
+}
+
+static void
+rf(struct engine_port *ep, const char *src, const char *path,
+    const char *info, size_t len)
+{
+	rf_to(ep, src, "APRS", path, info, len);
 }
 
 /* Hear a line from APRS-IS. */
@@ -653,14 +660,14 @@ test_queue(void)
 	vhf->conf.gap = 15;
 	vhf->conf.batch = 2;
 	vhf->conf.queue = 2;
-	engine_tx(vhf, &mycall, path, 0, S(">1"));
-	engine_tx(vhf, &mycall, path, 0, S(">2"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">1"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">2"));
 	SENT("vhf: N0CALL-10>APBSDD:>1\nvhf: N0CALL-10>APBSDD:>2\n");
-	CHECK(engine_tx(vhf, &mycall, path, 0, S(">3")) == 0);
-	CHECK(engine_tx(vhf, &mycall, path, 0, S(">4")) == 0);
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">3")) == 0);
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">4")) == 0);
 	/* A copy of one that waits is dropped, and a new one is refused. */
-	CHECK(engine_tx(vhf, &mycall, path, 0, S(">3")) == 0);
-	CHECK(engine_tx(vhf, &mycall, path, 0, S(">5")) == -1);
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">3")) == 0);
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">5")) == -1);
 	SENT("");
 	evtimer_del(&vhf->ev_gap);
 	engine_tx_next(-1, 0, vhf);
@@ -670,9 +677,9 @@ test_queue(void)
 	SENT("");
 
 	/* What waits when the port goes down is not sent late. */
-	engine_tx(vhf, &mycall, path, 0, S(">6"));
-	engine_tx(vhf, &mycall, path, 0, S(">7"));
-	engine_tx(vhf, &mycall, path, 0, S(">8"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">6"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">7"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">8"));
 	out[0] = '\0';
 	vhf->up = 0;
 	evtimer_del(&vhf->ev_gap);
@@ -727,6 +734,87 @@ test_digipeat(void)
 	vhf->conf.gate_rf_to_is = 1;
 }
 
+/* An object that is adopted goes back out where it was heard. */
+static void
+test_manager(void)
+{
+	struct manager_conf mc;
+
+	memset(&mc, 0, sizeof(mc));
+	mc.nrules = 1;
+	mc.rules[0].types = FILTER_OBJECT | FILTER_ITEM;
+	mc.rules[0].heard = HEARD_DIRECT;
+	manager_init(&mc);
+	vhf->conf.gate_rf_to_is = 0;
+	now += 100;
+	beacon_run();
+	out[0] = '\0';
+	rf(vhf, "G4AAA", "WIDE1-1", S(";NET      *111112z5709.00N/00205.00W-hi"));
+	SENT("");
+	beacon_run();
+	CHECK(strncmp(out, "vhf: N0CALL-10>AP0O91:;NET      *", 33) == 0);
+	CHECK(strstr(out, "\naprsis: N0CALL-10>AP0O91,TCPIP*:;NET      *") !=
+	    NULL);
+	CHECK(strstr(out, "lora") == NULL);
+	out[0] = '\0';
+	CHECK(beacon_kill("NET") == 0);
+	mc.nrules = 0;
+	manager_init(&mc);
+	beacon_run();
+	CHECK(strncmp(out, "vhf: N0CALL-10>APBSDD:;NET      _", 33) == 0);
+	beacon_forget(beacon_find(BEACON_OBJECT, "NET"));
+	out[0] = '\0';
+	vhf->conf.gate_rf_to_is = 1;
+}
+
+/* A request that is adopted is not digipeated on the same port as well. */
+static void
+test_request(void)
+{
+	struct manager_conf mc;
+	struct digi_rule own;
+	const char *req = "vhf: G4AAA>AP0C13,N0CALL-10*,WIDE1-1:;VAN";
+
+	memset(&own, 0, sizeof(own));
+	own.from = ~0U;
+	own.type = DIGI_OWN;
+	vhf->conf.digi[0] = own;
+	vhf->conf.ndigi = 1;
+	vhf->conf.gate_rf_to_is = 0;
+	memset(&mc, 0, sizeof(mc));
+	mc.noncall = 1;
+	mc.oncall[0].types = FILTER_OBJECT | FILTER_ITEM;
+	manager_init(&mc);
+	now += 100;
+	beacon_run();
+	out[0] = '\0';
+
+#define VAN(k, lat)	";VAN      " k "111112z" lat "N/00205.00W-hi"
+	rf_to(vhf, "G4AAA", "AP0C13", "N0CALL-10,WIDE1-1",
+	    S(VAN("*", "5709.00")));
+	SENT("");
+	beacon_run();
+	CHECK(strncmp(out, "vhf: N0CALL-10>AP0O1", 20) == 0);
+	out[0] = '\0';
+	/* Nor is a repeat, but what is not adopted is. */
+	now += SENT_WINDOW;
+	rf_to(vhf, "G4AAA", "AP0C13", "N0CALL-10,WIDE1-1",
+	    S(VAN("*", "5709.00")));
+	SENT("");
+	rf_to(vhf, "G4AAA", "AP0C13", "N0CALL-10,WIDE1-1",
+	    S(VAN("_", "5709.00")));
+	CHECK(strncmp(out, req, strlen(req)) == 0);
+	out[0] = '\0';
+	mc.noncall = 0;
+	manager_init(&mc);
+	rf_to(vhf, "G4AAA", "AP0C13", "N0CALL-10,WIDE1-1",
+	    S(VAN("*", "5710.00")));
+	CHECK(strncmp(out, req, strlen(req)) == 0);
+	out[0] = '\0';
+	vhf->conf.ndigi = 0;
+	vhf->conf.gate_rf_to_is = 1;
+}
+
 /* Monitoring clients see what is heard, and what is sent when it is sent. */
 static void
 test_monitor(void)
@@ -749,8 +837,8 @@ test_monitor(void)
 	vhf->conf.gap = 15;
 	vhf->conf.batch = 1;
 	shown[0] = '\0';
-	engine_tx(vhf, &mycall, path, 0, S(">first"));
-	engine_tx(vhf, &mycall, path, 0, S(">second"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">first"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">second"));
 	CHECK_STR(shown, "vhf: tx N0CALL-10>APBSDD:>first\n");
 	shown[0] = '\0';
 	evtimer_del(&vhf->ev_gap);
@@ -762,11 +850,11 @@ test_monitor(void)
 	/* What a port that is down drops, and uploads, are not shown. */
 	shown[0] = '\0';
 	vhf->up = 0;
-	engine_tx(vhf, &mycall, path, 0, S(">lost"));
+	engine_tx(vhf, &mycall, APRSD_TOCALL, path, 0, S(">lost"));
 	vhf->up = 1;
-	CHECK(engine_upload(&mycall, S(">upload")) == 0);
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S(">upload")) == 0);
 	aprsis_net_time = 0;
-	CHECK(engine_upload(&mycall, S(">no upload")) == -1);
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S(">no upload")) == -1);
 	aprsis_net_time = NET_TIME_DEFAULT;
 	CHECK_STR(shown, "");
 	out[0] = '\0';
@@ -798,6 +886,8 @@ main(void)
 	test_gps();
 	test_queue();
 	test_digipeat();
+	test_manager();
+	test_request();
 	test_monitor();
 
 	TEST_DONE();

@@ -8,6 +8,9 @@
 - aprsd, aprsctl: keep an object that another station has replaced or killed, and
   add "object restore", "object adopt" and "object rm"; "object add" and
   "object kill" need -f to affect another station's object
+- aprsd: adopt objects and items of other stations, by the rules in a new
+  "object-manager" block; without one, any station that hears this one can ask
+  for that unless there is "object-manager disable"
 - aprsctl: add "object move"
 - aprsd: list objects and items that are sent in messages, whoever they are to
 - aprsd: keep permanent objects of the same name from different stations

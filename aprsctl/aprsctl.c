@@ -592,6 +592,7 @@ show(struct imsg *imsg, time_t now, int *header)
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
 		cb.path[sizeof(cb.path) - 1] = '\0';
 		cb.other[sizeof(cb.other) - 1] = '\0';
+		cb.from[sizeof(cb.from) - 1] = '\0';
 		if (objects_only && cb.type != BEACON_OBJECT)
 			return 0;
 		if (!(*header)++)
@@ -1043,6 +1044,15 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		add_note(note, sizeof(note), buf);
 	} else if (cb->killed)
 		add_note(note, sizeof(note), "killed");
+	else if (cb->from[0] != '\0') {
+		snprintf(buf, sizeof(buf), "adopted from %s", cb->from);
+		add_note(note, sizeof(note), buf);
+	}
+	if (cb->expires != 0 && !cb->killed) {
+		snprintf(buf, sizeof(buf), "for %s more", fmt_age(now,
+		    cb->expires > now ? cb->expires : now));
+		add_note(note, sizeof(note), buf);
+	}
 	if (cb->sensor[0] != '\0') {
 		snprintf(buf, sizeof(buf), "%s%s", cb->sensor,
 		    cb->fix ? "" : " has no fix");

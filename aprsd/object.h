@@ -55,6 +55,7 @@ struct object_req {
 	struct ax25_addr	 path[AX25_MAX_DIGIS];
 };
 
+const char		*object_other(const char *, int);
 int			 object_add(const struct object_req *, char *, size_t);
 int			 object_move(const struct object_req *, char *, size_t);
 int			 object_kill(const struct object_req *, char *, size_t);

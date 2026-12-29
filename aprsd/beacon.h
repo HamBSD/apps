@@ -82,6 +82,13 @@ struct beacon_conf {
 	int			 has_path;	/* or else that of each port */
 	int			 npath;
 	struct ax25_addr	 path[AX25_MAX_DIGIS];
+
+	/* An object that was adopted. */
+	char			 from[STATION_NAME_MAX]; /* whose, or "" */
+	int			 managed;	/* by the object manager */
+	int			 every;		/* seconds between repeats, if
+						   the net time is shorter */
+	time_t			 expires;	/* from getmonotime(), or 0 */
 };
 TAILQ_HEAD(beacon_conf_head, beacon_conf);
 
@@ -126,6 +133,15 @@ struct beacon {
 	int			 replaced;
 	struct beacon_other	 other;
 
+	/*
+	 * When an object was adopted, and the packet that it was sent as before
+	 * that, if from the same station: see beacon_late().
+	 */
+	time_t			 adopted;
+	char			 before[APRS_MAX_INFO];
+	int			 again;		/* times that it was adopted
+						   with no change since */
+
 	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
 	time_t			 last;
 
@@ -144,6 +160,7 @@ int			 beacon_conf_check(const struct beacon_conf *,
 			    char *, size_t);
 int			 beacon_path_parse(const char *, struct ax25_addr *,
 			    int *);
+int			 beacon_path_rfonly(const struct ax25_addr *, int);
 int			 beacon_goes_nowhere(const struct beacon_conf *);
 int			 beacon_net_fits(const struct port_conf *, int, char *,
 			    size_t);
@@ -160,6 +177,12 @@ int			 beacon_set_position(long, long, int, long, char *,
 			    size_t);
 int			 beacon_kill(const char *);
 void			 beacon_forget(struct beacon *);
+void			 beacon_heard(struct beacon_other *, const char *,
+			    const struct aprs_packet *, time_t);
+void			 beacon_copy(struct beacon_conf *,
+			    const struct beacon_other *);
+int			 beacon_same(const struct beacon_conf *,
+			    const struct beacon_other *);
 void			 beacon_taken(const char *, const struct aprs_packet *);
 struct beacon		*beacon_first(void);
 struct beacon		*beacon_next(struct beacon *);

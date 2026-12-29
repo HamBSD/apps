@@ -216,6 +216,7 @@ test_move(void)
 	CHECK(bc->lat == 5000000 && bc->lon == 0);
 	CHECK(bc->symcode == 'n' && bc->kind == OBJECT_MOBILE);
 	CHECK_STR(bc->text, "theirs");
+	CHECK_STR(bc->from, "");
 	CHECK(time(NULL) - bc->set < 60);
 
 	/* Not if it is permanent or was killed. */

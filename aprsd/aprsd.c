@@ -479,6 +479,8 @@ send_config(struct aprsd_conf *conf)
 	for (i = 0; i < conf->nfilters; i++)
 		imsg_compose_event(iev_engine, IMSG_CONF_FILTER, 0, 0, -1,
 		    &conf->filters[i], sizeof(conf->filters[i]));
+	imsg_compose_event(iev_engine, IMSG_CONF_MANAGER, 0, 0, -1,
+	    &conf->manager, sizeof(conf->manager));
 	TAILQ_FOREACH(bc, &conf->beacons, entry)
 		imsg_compose_event(iev_engine, IMSG_CONF_BEACON, 0, 0, -1,
 		    bc, sizeof(*bc));

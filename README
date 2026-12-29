@@ -49,6 +49,7 @@ The rest is part of the engine:
 	filter.c	which packets are dropped by filters
 	beacon.c	our own position, status and objects
 	object.c	changes to our objects, from aprsctl
+	manager.c	which objects of other stations are adopted
 	gps.c		our position, from a GPS receiver
 	nettime.c	packet timings for the net cycle time
 	state.c		stations and messages heard

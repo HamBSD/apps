@@ -425,6 +425,58 @@ test_sources(void)
 }
 
 static void
+test_manager(void)
+{
+	struct aprsd_conf *conf;
+	const struct manager_conf *mc;
+
+	/* Only on-call, on any port, unless told otherwise. */
+	conf = good(BASE(""));
+	mc = &conf->manager;
+	CHECK(mc->nrules == 0 && mc->noncall == 1 && mc->npath == 0);
+	CHECK(mc->oncall[0].from == 0);
+	free_config(conf);
+	conf = good(BASE("object-manager disable"));
+	CHECK(conf->manager.nrules == 0 && conf->manager.noncall == 0);
+	free_config(conf);
+
+	conf = good(BASE("object-manager {\nadopt direct from vhf\n"
+	    "adopt source { N0CALL N1CALL \"N2CALL*\" }\n"
+	    "transmit via \"N0CALL-1,N0CALL-2\"\n}"));
+	mc = &conf->manager;
+	CHECK(mc->nrules == 2 && mc->noncall == 0 && mc->npath == 2);
+	CHECK(mc->rules[0].heard == HEARD_DIRECT && mc->rules[0].from == 1);
+	CHECK(mc->rules[1].heard == HEARD_NOT && mc->rules[1].from == 0);
+	CHECK(mc->rules[1].nsources == 3);
+	CHECK(mc->rules[0].types == (FILTER_OBJECT | FILTER_ITEM));
+	free_config(conf);
+	conf = good(BASE("object-manager {\nadopt on-call source N0CALL\n"
+	    "adopt from vhf\n}"));
+	mc = &conf->manager;
+	CHECK(mc->nrules == 1 && mc->noncall == 1);
+	CHECK(mc->oncall[0].nsources == 1);
+	free_config(conf);
+
+	bad(BASE("object-manager disable\nobject-manager disable"),
+	    "given twice");
+	bad(BASE("object-manager {\ndisable\n}"), "syntax error");
+	bad(BASE("object-manager {\ntransmit via \"N0CALL\"\n}"),
+	    "needs something to adopt");
+	bad(BASE("object-manager {\nadopt\n}"), "needs something to match");
+	bad(BASE("object-manager {\nadopt direct to vhf\n}"),
+	    "does not take to or type");
+	bad(BASE("object-manager {\nadopt direct type item\n}"),
+	    "does not take to or type");
+	bad(BASE("object-manager {\nadopt on-call digipeated\n}"),
+	    "only for what is heard direct");
+	bad(BASE("object-manager {\nadopt direct from aprsis\n}"),
+	    "no port aprsis");
+	bad(BASE("object-manager {\nadopt direct from hf\n}\n"
+	    "port hf {\nprotocol kiss-tcp\nconnect 8002\nreceive-only\n}"),
+	    "receive-only");
+}
+
+static void
 test_mistakes(void)
 {
 	char text[256];
@@ -655,6 +707,7 @@ main(int argc, char *argv[])
 	test_options();
 	test_serial();
 	test_sources();
+	test_manager();
 	test_mistakes();
 
 	/* The example that is installed. */

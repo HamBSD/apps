@@ -30,6 +30,7 @@
 #include "aprs.h"
 #include "aprsd.h"
 #include "log.h"
+#include "state.h"
 
 /*
  * The engine's beacons: the station's own position and status, and its
@@ -76,7 +77,16 @@ static int	 beacon_slot_up(int);
 static int	 beacon_sensor_valid(const struct beacon_conf *);
 static int	 beacon_fits(const struct beacon_conf *, const struct beacon *,
 		    char *, size_t);
-static int	 beacon_make_room(void);
+static int	 beacon_make_room(int);
+static struct beacon *beacon_oldest_managed(int);
+static void	 beacon_trim(const struct beacon_conf *);
+static void	 beacon_timeless(const struct beacon_conf *, char *, size_t);
+static int	 beacon_late(const struct beacon *,
+		    const struct beacon_other *);
+static int	 beacon_stays(const struct beacon *,
+		    const struct beacon_other *);
+static void	 beacon_was_sent(struct beacon *, int, time_t);
+static const char *beacon_tocall(const struct beacon *, int, char *, size_t);
 static int	 beacon_is_object(const struct beacon *,
 		    const struct engine_port *);
 static void	 beacon_fixed(const struct beacon_conf *,
@@ -252,6 +262,23 @@ beacon_path_parse(const char *s, struct ax25_addr *path, int *npath)
 	return 0;
 }
 
+/* Does a path have NOGATE or RFONLY in it? */
+int
+beacon_path_rfonly(const struct ax25_addr *path, int npath)
+{
+	char call[AX25_ADDRSTRLEN];
+	int i;
+
+	for (i = 0; i < npath; i++) {
+		if (ax25_ntop(&path[i], call, sizeof(call)) == NULL)
+			continue;
+		call[strcspn(call, "*-")] = '\0';
+		if (strcmp(call, "NOGATE") == 0 || strcmp(call, "RFONLY") == 0)
+			return 1;
+	}
+	return 0;
+}
+
 /*
  * May a beacon go to APRS-IS? NOGATE or RFONLY in its own path keeps it off
  * there, by this station as by the IGates that hear it.
@@ -259,19 +286,7 @@ beacon_path_parse(const char *s, struct ax25_addr *path, int *npath)
 static int
 beacon_uploads(const struct beacon_conf *bc)
 {
-	char call[AX25_ADDRSTRLEN];
-	int i;
-
-	if (!bc->has_path)
-		return 1;
-	for (i = 0; i < bc->npath; i++) {
-		if (ax25_ntop(&bc->path[i], call, sizeof(call)) == NULL)
-			continue;
-		call[strcspn(call, "*-")] = '\0';
-		if (strcmp(call, "NOGATE") == 0 || strcmp(call, "RFONLY") == 0)
-			return 0;
-	}
-	return 1;
+	return !bc->has_path || !beacon_path_rfonly(bc->path, bc->npath);
 }
 
 /* Has a beacon no ports, and a path that keeps it off APRS-IS as well? */
@@ -517,7 +532,9 @@ beacon_spread(int slot)
 
 /*
  * Does a beacon fit in the net time of each of its ports? old is the beacon
- * it replaces, or NULL. Returns 1, or 0 with the reason in err.
+ * it replaces, or NULL. What the object manager has adopted gives way to our
+ * own, so it only counts if this is adopted too. Returns 1, or 0 with the
+ * reason in err.
  */
 static int
 beacon_fits(const struct beacon_conf *bc, const struct beacon *old, char *err,
@@ -533,6 +550,7 @@ beacon_fits(const struct beacon_conf *bc, const struct beacon *old, char *err,
 		n = 1;
 		TAILQ_FOREACH(b, &beacons, entry)
 			if (b != old && !b->killed &&
+			    (bc->managed || !b->conf.managed) &&
 			    b->slots[ep->conf.id].active)
 				n++;
 		if (!beacon_net_fits(&ep->conf, n, err, errlen))
@@ -542,19 +560,69 @@ beacon_fits(const struct beacon_conf *bc, const struct beacon *old, char *err,
 }
 
 /*
- * Make room for one more beacon, if need be by forgetting a killed one:
- * one that is still waiting for a port to come up, or else one that has
- * been sent killed several times and has only its last turns left. Returns
- * 1, or 0 if there is no room.
+ * Find the object that was adopted longest ago, of those that a port sends or,
+ * if slot is -1, of all. Ones that were replaced come first.
+ */
+static struct beacon *
+beacon_oldest_managed(int slot)
+{
+	struct beacon *b, *old = NULL;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->conf.managed && !b->killed &&
+		    (slot == -1 || b->slots[slot].active) && (old == NULL ||
+		    b->replaced > old->replaced ||
+		    (b->replaced == old->replaced &&
+		    b->adopted < old->adopted)))
+			old = b;
+	return old;
+}
+
+/* A new beacon of our own may leave a port no time for all that is adopted. */
+static void
+beacon_trim(const struct beacon_conf *bc)
+{
+	struct engine_port *ep;
+	struct beacon *b;
+	int n;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		if (!(bc->ports & (1U << ep->conf.id)))
+			continue;
+		n = 0;
+		TAILQ_FOREACH(b, &beacons, entry)
+			if (!b->killed && b->slots[ep->conf.id].active)
+				n++;
+		for (; n > net_max(&nets[ep->conf.id]); n--) {
+			if ((b = beacon_oldest_managed(ep->conf.id)) == NULL)
+				break;
+			log_info("object %s of %s dropped to make room on "
+			    "port %s", b->conf.name, b->conf.from,
+			    ep->conf.name);
+			beacon_forget(b);
+		}
+	}
+}
+
+/*
+ * Make room for one more beacon, if need be by forgetting one that the object
+ * manager adopted and that was then replaced, or a killed one: one that is
+ * still waiting for a port to come up, or else one that has been sent killed
+ * several times and has only its last turns left. Failing that, one of our own
+ * takes the place of one that was adopted. Returns 1, or 0 if there is no room.
  */
 static int
-beacon_make_room(void)
+beacon_make_room(int managed)
 {
-	struct beacon *b;
+	struct beacon *b, *old;
 	int i;
 
 	if (nbeacons < BEACON_MAX)
 		return 1;
+	if ((old = beacon_oldest_managed(-1)) != NULL && old->replaced) {
+		beacon_forget(old);
+		return 1;
+	}
 	TAILQ_FOREACH(b, &beacons, entry)
 		if (b->killed && b->next == 0) {
 			beacon_forget(b);
@@ -571,7 +639,12 @@ beacon_make_room(void)
 			return 1;
 		}
 	}
-	return 0;
+	if (managed || old == NULL)
+		return 0;
+	log_info("object %s of %s dropped to make room", old->conf.name,
+	    old->conf.from);
+	beacon_forget(old);
+	return 1;
 }
 
 /*
@@ -583,6 +656,7 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
     size_t errlen)
 {
 	struct beacon *b;
+	char info[APRS_MAX_INFO];
 
 	if (beacon_conf_check(bc, err, errlen) == -1)
 		return -1;
@@ -595,7 +669,7 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	if (started && !beacon_fits(bc, b, err, errlen))
 		return -1;
 	if (b == NULL) {
-		if (!beacon_make_room()) {
+		if (!beacon_make_room(bc->managed)) {
 			snprintf(err, errlen, "too many beacons (at most %d)",
 			    BEACON_MAX);
 			return -1;
@@ -607,15 +681,27 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 		TAILQ_INSERT_TAIL(&beacons, b, entry);
 		nbeacons++;
 	}
+	b->before[0] = '\0';
+	if (bc->from[0] != '\0') {
+		if (strcmp(b->conf.from, bc->from) == 0)
+			beacon_timeless(&b->conf, b->before, sizeof(b->before));
+		beacon_timeless(bc, info, sizeof(info));
+		b->again = strcmp(info, b->before) == 0 ? b->again + 1 : 0;
+		b->adopted = getmonotime();
+	}
 	b->conf = *bc;
 	if (b->conf.set == 0)
 		b->conf.set = time(NULL);
 	b->killed = b->replaced = 0;
-	if (runtime)
+	if (bc->from[0] != '\0')
+		log_info("object %s adopted from %s", bc->name, bc->from);
+	else if (runtime)
 		log_info("%s %s set", beacon_what(bc), bc->name);
 	if (started) {
 		beacon_slots(b);
 		beacon_changed(b);
+		if (!bc->managed)
+			beacon_trim(bc);
 		beacon_rearm(0);
 	}
 	return 0;
@@ -756,39 +842,142 @@ beacon_kill(const char *name)
 	return 0;
 }
 
+/* Note what another station sends under the name of an object. */
+void
+beacon_heard(struct beacon_other *o, const char *src,
+    const struct aprs_packet *pkt, time_t now)
+{
+	memset(o, 0, sizeof(*o));
+	strlcpy(o->owner, src, sizeof(o->owner));
+	o->alive = pkt->alive;
+	o->permanent = pkt->permanent;
+	o->heard = now;
+	o->pos = pkt->pos;
+	o->pos.comment = NULL;
+	snprintf(o->text, sizeof(o->text), "%.*s", (int)pkt->textlen,
+	    pkt->textlen > 0 ? pkt->text : "");
+}
+
+/*
+ * Take the position, symbol and comment of another station's object. The
+ * comment ends at the first character that we may not send.
+ */
+void
+beacon_copy(struct beacon_conf *bc, const struct beacon_other *o)
+{
+	size_t i;
+
+	bc->lat = o->pos.lat;
+	bc->lon = o->pos.lon;
+	bc->symtable = o->pos.symtable;
+	bc->symcode = o->pos.symcode;
+	bc->set = time(NULL) - (getmonotime() - o->heard);
+	strlcpy(bc->text, o->text, APRS_COMMENT_MAX + 1);
+	for (i = 0; bc->text[i] != '\0'; i++)
+		if (bc->text[i] < ' ' || bc->text[i] > '~' ||
+		    bc->text[i] == '|' || bc->text[i] == '~')
+			break;
+	bc->text[i] = '\0';
+	strlcpy(bc->from, o->owner, sizeof(bc->from));
+}
+
+/* Compose an object with no regard to when it is sent. */
+static void
+beacon_timeless(const struct beacon_conf *bc, char *buf, size_t len)
+{
+	struct aprs_position p;
+
+	beacon_fixed(bc, &p);
+	p.symtable = bc->symtable;
+	p.symcode = bc->symcode;
+	p.comment = bc->text;
+	if (aprs_compose_object(buf, len, bc->name, 1, 0, &p) == -1)
+		buf[0] = '\0';
+}
+
+/*
+ * Would adopting what another station sends change an object? They are compared
+ * as we send them, which may be less precise than how they were heard.
+ */
+int
+beacon_same(const struct beacon_conf *bc, const struct beacon_other *o)
+{
+	struct beacon_conf new = *bc;
+	char a[APRS_MAX_INFO], b[APRS_MAX_INFO];
+
+	beacon_copy(&new, o);
+	beacon_timeless(bc, a, sizeof(a));
+	beacon_timeless(&new, b, sizeof(b));
+	return strcmp(a, b) == 0;
+}
+
+/*
+ * Is this a late copy, from a digipeater or an IGate, of what we adopted or of
+ * what its sender sent before that? The sender has not taken it back.
+ */
+static int
+beacon_late(const struct beacon *b, const struct beacon_other *o)
+{
+	struct beacon_conf bc = b->conf;
+	char info[APRS_MAX_INFO];
+
+	if (b->conf.from[0] == '\0' || strcmp(b->conf.from, o->owner) != 0 ||
+	    !o->alive || o->permanent ||
+	    o->heard - b->adopted >= ECHO_WINDOW)
+		return 0;
+	if (beacon_same(&b->conf, o))
+		return 1;
+	beacon_copy(&bc, o);
+	beacon_timeless(&bc, info, sizeof(info));
+	return strcmp(info, b->before) == 0;
+}
+
+/*
+ * Another manager that heard the same station may have adopted an object at the
+ * same time as us. If each gave way, nobody would send it, so only the one with
+ * the later callsign does.
+ */
+static int
+beacon_stays(const struct beacon *b, const struct beacon_other *o)
+{
+	char call[AX25_ADDRSTRLEN];
+
+	return b->conf.managed && o->alive && !o->permanent &&
+	    strcmp(b->conf.from, o->owner) != 0 &&
+	    ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL &&
+	    strcmp(call, o->owner) < 0 && beacon_same(&b->conf, o);
+}
+
 /*
  * An object or item was heard from src, alive or killed. If it has the name
  * of one of ours, and src is not a callsign of this station, src has taken
  * the name over and ours is not sent any more, as APRS101 says. Nor is it
  * sent killed, even if it was being killed already: that would take src's
  * off the map. A permanent object is not taken over: others keep one from
- * each station.
+ * each station. One that the object manager adopted is forgotten if it is
+ * killed, as it was not ours to begin with.
  */
 void
 beacon_taken(const char *src, const struct aprs_packet *pkt)
 {
 	struct beacon *b;
-	struct beacon_other *o;
+	struct beacon_other o;
 
 	if ((b = beacon_find(BEACON_OBJECT, pkt->name)) == NULL ||
 	    b->conf.kind == OBJECT_PERMANENT || engine_own_call(src))
 		return;
+	beacon_heard(&o, src, pkt, getmonotime());
+	if (!b->replaced && !b->killed &&
+	    (beacon_late(b, &o) || beacon_stays(b, &o)))
+		return;
 	if (!b->replaced)
 		log_info("object %s %s by %s, not sent any more", pkt->name,
 		    pkt->alive ? "replaced" : "killed", src);
-	if (b->killed)
+	if (b->killed || (b->conf.managed && !pkt->alive))
 		beacon_forget(b);
 	else {
 		b->replaced = 1;
-		o = &b->other;
-		strlcpy(o->owner, src, sizeof(o->owner));
-		o->alive = pkt->alive;
-		o->permanent = pkt->permanent;
-		o->heard = getmonotime();
-		o->pos = pkt->pos;
-		o->pos.comment = NULL;
-		snprintf(o->text, sizeof(o->text), "%.*s", (int)pkt->textlen,
-		    pkt->textlen > 0 ? pkt->text : "");
+		b->other = o;
 		beacon_slots(b);
 		b->next = 0;
 	}
@@ -897,6 +1086,44 @@ beacon_path(const struct beacon *b, const struct engine_port *ep, int *npath)
 }
 
 /*
+ * The destination of a beacon. What the object manager has adopted says how many
+ * more hours it is sent for, 9 if there is no end, and how often, in tens of
+ * minutes.
+ */
+static const char *
+beacon_tocall(const struct beacon *b, int slot, char *buf, size_t len)
+{
+	long long left = 9;
+	int every;
+
+	if (!b->conf.managed || b->killed)
+		return APRSD_TOCALL;
+	if (b->conf.expires != 0) {
+		left = (b->conf.expires - getmonotime() + 3599) / 3600;
+		if (left < 0)
+			left = 0;
+		else if (left > 9)
+			left = 9;
+	}
+	every = b->conf.every > nets[slot].time ? b->conf.every :
+	    nets[slot].time;
+	every = (every + 599) / 600;
+	snprintf(buf, len, "AP0O%lld%d", left, every > 9 ? 9 : every);
+	return buf;
+}
+
+/* A beacon was sent somewhere: work out when it goes there next. */
+static void
+beacon_was_sent(struct beacon *b, int slot, time_t now)
+{
+	struct net net = nets[slot];
+
+	if (b->conf.every > net.time)
+		net.time = b->conf.every;
+	net_sent(&net, &b->slots[slot], now);
+}
+
+/*
  * Upload a beacon to APRS-IS: objects once, and the position and status once
  * from each callsign in use. Returns 0 if any was uploaded, or -1.
  */
@@ -905,10 +1132,13 @@ beacon_upload(const struct beacon *b, const char *info, size_t len)
 {
 	const struct ax25_addr *src;
 	struct engine_port *ep, *o;
+	const char *dst;
+	char buf[AX25_ADDRSTRLEN];
 	int r;
 
+	dst = beacon_tocall(b, BEACON_SLOT_IS, buf, sizeof(buf));
 	/* A filter may block some of them. */
-	r = engine_upload(engine_mycall(), info, len);
+	r = engine_upload(engine_mycall(), dst, info, len);
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
 		src = beacon_src(b, ep);
 		if (ax25_addr_eq(src, engine_mycall()))
@@ -916,7 +1146,7 @@ beacon_upload(const struct beacon *b, const char *info, size_t len)
 		for (o = engine_port_first(); o != ep; o = engine_port_next(o))
 			if (ax25_addr_eq(src, &o->conf.callsign))
 				break;
-		if (o == ep && engine_upload(src, info, len) == 0)
+		if (o == ep && engine_upload(src, dst, info, len) == 0)
 			r = 0;
 	}
 	return r;
@@ -931,7 +1161,7 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 {
 	const struct ax25_addr *path;
 	struct net_slot *s = &b->slots[ep->conf.id];
-	char info[APRS_MAX_INFO];
+	char dst[AX25_ADDRSTRLEN], info[APRS_MAX_INFO];
 	ssize_t n;
 	time_t now;
 	int npath;
@@ -939,12 +1169,13 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	now = getmonotime();
 	path = beacon_path(b, ep, &npath);
 	if ((n = beacon_compose(b, info, sizeof(info))) == -1 ||
-	    engine_tx(ep, beacon_src(b, ep), path, npath, info, n) == -1)
+	    engine_tx(ep, beacon_src(b, ep), beacon_tocall(b, ep->conf.id, dst,
+	    sizeof(dst)), path, npath, info, n) == -1)
 		return;
 	b->last = now;
 	beacon_record(b, ep->conf.id, now, info, n);
 	if (s->active && s->steady) {
-		net_sent(&nets[ep->conf.id], s, now);
+		beacon_was_sent(b, ep->conf.id, now);
 		beacon_earliest(b);
 		beacon_rearm(0);
 	}
@@ -1038,7 +1269,7 @@ beacon_send(struct beacon *b, time_t now)
 	const struct ax25_addr *path;
 	struct engine_port *ep;
 	struct net_slot *s;
-	char info[APRS_MAX_INFO];
+	char dst[AX25_ADDRSTRLEN], info[APRS_MAX_INFO];
 	ssize_t n;
 	int i, npath, r, sent = 0;
 
@@ -1058,14 +1289,15 @@ beacon_send(struct beacon *b, time_t now)
 			r = -1;
 		else if (ep != NULL) {
 			path = beacon_path(b, ep, &npath);
-			r = engine_tx(ep, beacon_src(b, ep), path, npath,
-			    info, n);
+			r = engine_tx(ep, beacon_src(b, ep),
+			    beacon_tocall(b, i, dst, sizeof(dst)), path,
+			    npath, info, n);
 		}
 		else
 			r = beacon_upload(b, info, n);
 		if (r == 0)
 			sent = 1;
-		net_sent(&nets[i], s, now);
+		beacon_was_sent(b, i, now);
 		if (n != -1)
 			beacon_record(b, i, now, info, n);
 	}

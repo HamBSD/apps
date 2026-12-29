@@ -732,6 +732,129 @@ A rule cannot have both.
 .Pp
 There may be 64 rules.
 A blocked packet is logged, with the line number of a rule that blocks it.
+.Ss Object manager
+Instead of repeating every packet that carries another station's object, a
+digipeater can adopt the object and send it itself, which leaves fewer
+transmissions on the channel.
+The station that the object came from stops sending it when it hears that it has
+been adopted, until there is a change to make to it.
+An event should need only one manager, if that adopts all the objects that it
+hears direct.
+.Bd -literal -offset indent
+object-manager {
+	# For an event: take over what anyone in range sends.
+	adopt direct from vhf0
+	# And this station, even through a digipeater.
+	adopt source "N0CALL-7"
+	adopt on-call
+}
+.Ed
+.Pp
+Only use
+.Ic adopt direct
+for the length of an event.
+Do not leave it on at a digipeater for general use, whether wide-area or a
+fill-in for
+.Dq WIDE1-1 ,
+as it takes over the objects of every station in range.
+.Pp
+Each
+.Ic adopt
+rule is followed by one or more of these, in any order.
+An object is adopted if it matches all of them in any one rule.
+.Bl -tag -width Ds
+.It Ic from Ar port | Brq Ar port ...
+The object was heard on one of these ports, which may not be
+.Ic receive-only .
+Without
+.Ic from ,
+the rule covers every port that is not.
+.It Ic on-call
+The sender asked for it, as described below.
+.It Xo
+.Ic direct ,
+.Ic digipeated ,
+.Ic source Ar callsign | Brq Ar callsign ... ,
+.Ic path Ar callsign ,
+.Ic distance over Ar number Ns km
+.Xc
+As in
+.Sx Filters .
+.El
+.Pp
+The block also takes
+.Ic transmit via Ar path | Ic none ,
+the digipeater path of what is adopted.
+The default is
+.Ic none ,
+and is best left so.
+At an event with several managers, each might name the others.
+If
+.Cm RFONLY
+or
+.Cm NOGATE
+was in the path that an object was heard with,
+.Cm RFONLY
+is added.
+.Pp
+Without this block there is one rule,
+.Ic adopt on-call .
+If there is a block,
+.Ic on-call
+only applies if it is listed there.
+To adopt nothing, instead of the block use:
+.Bd -literal -offset indent
+object-manager disable
+.Ed
+.Pp
+A station asks for an object to be adopted by sending it to the destination
+.Dq AP0C Ns Ar xy ,
+with the
+.Ic callsign
+of the port first in its path.
+It must be heard direct.
+.Ar x
+is for how many hours to send it, from 1 to 9, and
+.Ar y
+how often to repeat it in the end, in tens of minutes, but never more often than
+the
+.Ic net-time
+of the port.
+When the time is over it is no longer sent.
+The port does not digipeat a request for what it then sends.
+.Pp
+What is adopted is sent on the port that it was heard on, and to APRS-IS, as a
+temporary object from
+.Ic mycall .
+Its destination is
+.Dq AP0O Ns Ar xy ,
+where
+.Ar x
+is how many hours are left, or 9 if there is no end.
+It is repeated as any other object is.
+Items are adopted too, but sent as objects.
+Permanent objects are not adopted, and nor is anything with a destination that
+starts with
+.Dq AP0O ,
+which another manager sends, or that came from APRS-IS or in a third-party
+packet.
+.Pp
+If another station then changes an object that was adopted, it is adopted again
+if a rule matches that station, or else no longer sent.
+If any station kills it, it is no longer sent.
+An object in
+.Nm
+or added with
+.Xr aprsctl 8
+is never adopted after another station replaces it: that is for the operator to
+do.
+.Pp
+If there is no room for an object among the 64 beacons and objects, or in the
+.Ic net-time
+of the port, it is not adopted and its sender goes on.
+If there is no room for one that is added with
+.Xr aprsctl 8 ,
+the one that was adopted longest ago is dropped, and that is logged.
 .Ss Beacons
 .Xr aprsd 8
 can send the station's position and status, and its objects, on

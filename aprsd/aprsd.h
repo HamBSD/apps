@@ -34,6 +34,7 @@
 #include "beacon.h"
 #include "digi.h"
 #include "filter.h"
+#include "manager.h"
 #include "nettime.h"
 #include "shared.h"
 
@@ -176,6 +177,7 @@ struct aprsd_conf {
 	struct tty_conf		 gps;	/* to attach; device may be "" */
 	struct filter_rule	 filters[FILTER_MAX];
 	int			 nfilters;
+	struct manager_conf	 manager;
 };
 
 /*
@@ -195,6 +197,7 @@ enum imsg_type {
 				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
 	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
+	IMSG_CONF_MANAGER,	/* parent -> engine: struct manager_conf */
 	IMSG_CONF_END,		/* parent -> children: configuration done */
 	IMSG_ENGINE_READY,	/* engine -> port: configured, start ports */
 	IMSG_TTY_OPEN,		/* port -> parent: id = port */
@@ -268,8 +271,9 @@ struct engine_port	*engine_port_next(struct engine_port *);
 void			 engine_port_reset(struct engine_port *);
 int			 engine_tx_open(struct engine_port *);
 int			 engine_tx(struct engine_port *,
-			    const struct ax25_addr *, const struct ax25_addr *,
-			    int, const char *, size_t);
+			    const struct ax25_addr *, const char *,
+			    const struct ax25_addr *, int, const char *,
+			    size_t);
 int			 engine_has_aprsis(void);
 int			 engine_aprsis_net_time(void);
 int			 engine_aprsis_up(void);
@@ -279,7 +283,7 @@ const struct ax25_addr	*engine_mycall(void);
 int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
 int			 engine_upload(const struct ax25_addr *, const char *,
-			    size_t);
+			    const char *, size_t);
 int			 engine_send_to(const struct ax25_addr *,
 			    const char *, const struct route *, int, int,
 			    const char *, size_t, int *);
