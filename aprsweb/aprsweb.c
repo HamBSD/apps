@@ -27,6 +27,7 @@
 #include <time.h>
 #include <unistd.h>
 
+#include "aprs.h"
 #include "control.h"
 #include "text.h"
 
@@ -60,6 +61,7 @@ static __dead void	 fail(const char *, const char *);
 static int		 on_rf(const struct ctl_station *);
 static int		 is_shown(const struct ctl_station *);
 static int		 is_ours(const struct ctl_station *);
+static const struct ctl_beacon *own_position(void);
 static const char	*kind_name(int);
 static const char	*beacon_name(int);
 static void		 all_link(const char *);
@@ -69,6 +71,7 @@ static void		 show_station(const struct ctl_station *);
 static const char	*fmt_now(void);
 static const char	*fmt_span(time_t, time_t);
 static const char	*fmt_position(long, long);
+static const char	*fmt_range(const struct ctl_station *);
 static void		 json_place(const char *, const char *, long, long,
 			    char, char, const char *);
 
@@ -143,10 +146,12 @@ page_stations(void)
 
 	connect_aprsd();
 	request(IMSG_CTL_STATION_LIST, NULL);
+	request(IMSG_CTL_BEACON_LIST, NULL);
 	page_begin("Stations heard", 1);
 	all_link("/stations");
 	printf("<table>\n<tr><th>Name<th>Kind<th>Heard on<th>Last heard"
-	    "<th>Packets<th>Path<th>Position</tr>\n");
+	    "<th>Packets<th>Path<th>Position%s</tr>\n",
+	    own_position() != NULL ? "<th>Distance" : "");
 	for (i = 0; i < nstations; i++) {
 		cs = &stations[i];
 		if (!is_shown(cs))
@@ -171,6 +176,8 @@ page_stations(void)
 		else
 			text_html(cs->path);
 		cell(cs->has_pos ? fmt_position(cs->lat, cs->lon) : "-");
+		if (own_position() != NULL)
+			cell(cs->has_pos ? fmt_range(cs) : "-");
 		printf("</tr>\n");
 		shown++;
 	}
@@ -187,6 +194,7 @@ page_station(void)
 	if (text_query(query, "name", name, sizeof(name)) != 1)
 		fail("400 Bad Request", "That is not the name of a station.");
 	connect_aprsd();
+	request(IMSG_CTL_BEACON_LIST, NULL);
 	if (!request(IMSG_CTL_STATION_SHOW, name) || nstations == 0)
 		fail("404 Not Found",
 		    "That station has not been heard lately.");
@@ -232,6 +240,8 @@ show_station(const struct ctl_station *cs)
 	}
 	if (cs->has_pos) {
 		row("Position", fmt_position(cs->lat, cs->lon));
+		if (own_position() != NULL)
+			row("From this station", fmt_range(cs));
 		if (cs->ambiguity > 0) {
 			snprintf(buf, sizeof(buf), "%d digits left out",
 			    cs->ambiguity);
@@ -361,7 +371,9 @@ page_map(void)
 	text_html(script);
 	printf("/map.json%s\"\n    data-tiles=\"", all ? "?all=1" : "");
 	text_html(tiles);
-	printf("\"\n    data-attribution=\"");
+	printf("\"\n    data-station=\"");
+	text_html(script);
+	printf("/station?name=\"\n    data-attribution=\"");
 	text_html(attribution);
 	printf("\"></div>\n"
 	    "<p id=\"note\"><noscript>The map needs JavaScript.</noscript>"
@@ -394,6 +406,13 @@ page_json(void)
 		    cs->symtable, cs->symcode, cs->comment);
 		printf(",\"rf\":%s,\"port\":", on_rf(cs) ? "true" : "false");
 		text_json(cs->port);
+		printf(",\"id\":\"");
+		text_url(cs->call);
+		printf("\",\"range\":");
+		if (own_position() != NULL)
+			text_json(fmt_range(cs));
+		else
+			printf("null");
 		printf(",\"heard\":\"%s\"}\n", fmt_span(cs->last, now));
 		sep = ",";
 	}
@@ -657,6 +676,17 @@ is_ours(const struct ctl_station *cs)
 	return 0;
 }
 
+static const struct ctl_beacon *
+own_position(void)
+{
+	size_t i;
+
+	for (i = 0; i < nbeacons; i++)
+		if (beacons[i].type == BEACON_POSITION && beacons[i].has_pos)
+			return &beacons[i];
+	return NULL;
+}
+
 static const char *
 kind_name(int kind)
 {
@@ -760,5 +790,24 @@ fmt_position(long lat, long lon)
 	snprintf(buf, sizeof(buf), "%.5f\xc2\xb0%c %.5f\xc2\xb0%c",
 	    (lat < 0 ? -lat : lat) / 1e6, lat < 0 ? 'S' : 'N',
 	    (lon < 0 ? -lon : lon) / 1e6, lon < 0 ? 'W' : 'E');
+	return buf;
+}
+
+/*
+ * How far a station is from our own position, which must be known, in a
+ * buffer that the next call overwrites.
+ */
+static const char *
+fmt_range(const struct ctl_station *cs)
+{
+	static char buf[32];
+	const struct ctl_beacon *own = own_position();
+	double km;
+
+	km = aprs_km(own->lat, own->lon, cs->lat, cs->lon);
+	if (km < 0.05)
+		return "0.0 km";
+	snprintf(buf, sizeof(buf), "%.1f km at %d\xc2\xb0", km,
+	    aprs_course(own->lat, own->lon, cs->lat, cs->lon));
 	return buf;
 }

@@ -1,6 +1,8 @@
 PROG =		aprsweb
-SRCS =		aprsweb.c text.c
+SRCS =		aprsweb.c text.c aprs_decode.c
 MAN =		aprsweb.8
+
+.PATH:		${.CURDIR}/../common
 
 .include "${.CURDIR}/../hambsd-apps-version.mk"
 
@@ -10,8 +12,8 @@ CFLAGS +=	-Wstrict-prototypes -Wmissing-prototypes
 CFLAGS +=	-Wmissing-declarations -Wshadow -Wpointer-arith
 CFLAGS +=	-Wsign-compare
 CFLAGS +=	-DHAMBSD_APPS_VERSION=\"${HAMBSD_APPS_VERSION}\"
-LDADD +=	-lutil
-DPADD +=	${LIBUTIL}
+LDADD +=	-lm -lutil
+DPADD +=	${LIBM} ${LIBUTIL}
 # It runs in a chroot without shared libraries.
 LDSTATIC =	${STATIC}
 

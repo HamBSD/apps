@@ -87,7 +87,15 @@
 			    .textContent = text;
 		}
 
-		line(place.name);
+		if (type === 'own')
+			line(place.name);
+		else {
+			var link = document.createElement('a');
+
+			link.href = div.dataset.station + place.id;
+			link.textContent = place.name;
+			el.appendChild(link);
+		}
 		line('Symbol ' + place.symbol);
 		if (place.text)
 			line(place.text);
@@ -95,9 +103,12 @@
 			line('Sent by this station');
 			if (place.gps !== null)
 				line(place.gps ? 'GPS fix' : 'No GPS fix');
-		} else
+		} else {
+			if (place.range !== null)
+				line(place.range + ' from this station');
 			line('Heard on ' + place.port + ' ' + place.heard +
 			    ' ago');
+		}
 		return el;
 	}
 
