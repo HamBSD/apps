@@ -224,6 +224,19 @@ is missing or is unplugged, the port is down and
 .Xr aprsd 8
 tries again as for
 .Ic connect .
+.Pp
+A TNC that has lost power or left KISS mode looks the same as a quiet channel.
+If nothing is heard on the port for 1.2 times its
+.Ic net-time ,
+or for 12 minutes if it is
+.Ic receive-only ,
+it is reset as by
+.Ql aprsctl port reset ,
+and again each time that passes until something is heard.
+The station's own packets count only once a digipeater has repeated them.
+Packets that arrive during a reset are missed, so on a channel that is often
+quiet use a longer
+.Ic net-time .
 .It Ic init Ar path
 A script that puts the TNC on a
 .Ic device

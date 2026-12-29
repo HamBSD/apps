@@ -129,6 +129,9 @@ Close the device of a
 port, open it again and run its chat script.
 This is for when the TNC has left KISS mode, such as after its power was off,
 or when the script has been changed.
+.Xr aprsd 8
+also does this by itself when nothing is heard for a while, as described in
+.Xr aprsd.conf 5 .
 The port is down until the script has finished, which
 .Cm port list
 shows.

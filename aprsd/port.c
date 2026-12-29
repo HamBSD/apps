@@ -54,7 +54,9 @@
  * the engine is told whether the port is up.
  *
  * A kiss-serial port is like a connect port, but the parent opens its tty,
- * and the port is up only once its chat script has run.
+ * and the port is up only once its chat script has run. A tty does not show
+ * that the TNC has lost power or left KISS mode, so one that is quiet for too
+ * long is taken to be down, and is opened again.
  */
 
 #define CHAT_LOG_MAX	80	/* bytes of a script's input on a line */
@@ -90,6 +92,8 @@ struct port {
 	uint8_t			 chat_heard[CHAT_LOG_MAX]; /* not logged yet */
 	size_t			 chat_heardlen;
 	struct event		 ev_chat;
+	struct event		 ev_quiet;	/* pending while up */
+	int			 nquiet;	/* resets since a frame */
 	char			 peer[UTIL_ADDR_MAX];
 	TAILQ_HEAD(, client)	 clients;
 	int			 nclients;
@@ -120,6 +124,8 @@ static void	 port_tty_opened(struct port *, int, const char *, size_t);
 static void	 port_tty_gone(struct port *, const char *);
 static void	 port_tty_reset(struct port *);
 static void	 port_tty_down(struct port *);
+static void	 port_quiet_wait(struct port *);
+static void	 port_quiet(int, short, void *);
 static void	 port_chat_failed(struct port *, const char *);
 static void	 port_chat_run(struct port *);
 static void	 port_chat_wait(struct port *, int);
@@ -134,6 +140,7 @@ static void	 client_read(struct bufferevent *, void *);
 static void	 client_error(struct bufferevent *, short, void *);
 static void	 client_close(struct client *);
 static void	 client_frame(void *, uint8_t, const uint8_t *, size_t);
+static int	 port_echo(const struct port *, const struct ax25_frame *);
 static void	 port_send(struct port *, struct client *, const uint8_t *,
 		    size_t);
 
@@ -511,6 +518,7 @@ port_tty_start(struct port *p)
 	p->backoff = PORT_BACKOFF_MIN;
 	evtimer_set(&p->ev_retry, port_tty_ask, p);
 	evtimer_set(&p->ev_chat, port_chat_timer, p);
+	evtimer_set(&p->ev_quiet, port_quiet, p);
 	port_tty_ask(-1, 0, p);
 }
 
@@ -576,6 +584,7 @@ port_tty_reset(struct port *p)
 	log_info("port %s: reset", p->conf.name);
 	p->backoff = PORT_BACKOFF_MIN;
 	p->conn_failed = 0;
+	p->nquiet = 0;
 	if (p->tty_asked)
 		return;
 	evtimer_del(&p->ev_retry);
@@ -589,6 +598,7 @@ port_tty_down(struct port *p)
 	struct client *c;
 
 	evtimer_del(&p->ev_chat);
+	evtimer_del(&p->ev_quiet);
 	chat_free(p->chat);
 	p->chat = NULL;
 	p->chat_delay = 0;
@@ -598,6 +608,35 @@ port_tty_down(struct port *p)
 		client_close(c);
 	if (p->up)
 		port_state(p, 0);
+}
+
+static void
+port_quiet_wait(struct port *p)
+{
+	struct timeval tv = { PORT_QUIET(p->conf.net_time), 0 };
+
+	evtimer_add(&p->ev_quiet, &tv);
+}
+
+/*
+ * Nothing has been heard for too long. The channel may just be quiet, so log
+ * the first of a run of resets only.
+ */
+static void
+port_quiet(int fd, short event, void *arg)
+{
+	struct port *p = arg;
+
+	if (p->nquiet++ == 0)
+		log_warnx("port %s: nothing heard for %d seconds; resetting "
+		    "until something is", p->conf.name,
+		    PORT_QUIET(p->conf.net_time));
+	else
+		log_debug("port %s: still nothing heard; resetting",
+		    p->conf.name);
+	p->backoff = PORT_BACKOFF_MIN;
+	port_tty_down(p);
+	port_tty_ask(-1, 0, p);
 }
 
 static void
@@ -675,10 +714,14 @@ port_chat_run(struct port *p)
 		}
 	}
 
+	if (p->nquiet > 1 && !p->conn_failed)
+		log_debug("port %s: ready on %s", p->conf.name, p->peer);
+	else
+		log_info("port %s: ready on %s", p->conf.name, p->peer);
 	p->conn_failed = 0;
 	p->conn_time = getmonotime();
-	log_info("port %s: ready on %s", p->conf.name, p->peer);
 	port_state(p, 1);
+	port_quiet_wait(p);
 	/* What came after the script is from the radio. */
 	client_read(c->bev, c);
 }
@@ -863,6 +906,17 @@ client_close(struct client *c)
 	free(c);
 }
 
+/*
+ * A TNC that has left KISS mode may echo what it is sent. Unlike a packet of
+ * ours that is heard, an echo has not been repeated by a digipeater.
+ */
+static int
+port_echo(const struct port *p, const struct ax25_frame *f)
+{
+	return ax25_addr_eq(&f->src, &p->conf.callsign) &&
+	    (f->ndigis == 0 || !ax25_digi_used(&f->digis[0]));
+}
+
 /* A complete KISS frame from a client or a TNC. */
 static void
 client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
@@ -870,6 +924,7 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 	struct client *c = arg;
 	struct port *p = c->port;
 	struct ax25_frame f;
+	int valid;
 
 	/*
 	 * A listen port is one channel, so the KISS port number is ignored.
@@ -880,6 +935,12 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 		    p->conf.name, c->addr, cmd);
 		return;
 	}
+	valid = ax25_parse(data, len, &f) == 0;
+	/* Any channel shows that the TNC works. */
+	if (p->conf.type == PORT_KISS_SERIAL && valid && !port_echo(p, &f)) {
+		p->nquiet = 0;
+		port_quiet_wait(p);
+	}
 	/* A TNC may have several channels; this port is one of them. */
 	if (p->conf.type != PORT_KISS_TCP_LISTEN &&
 	    KISS_PORT(cmd) != p->conf.kiss_port) {
@@ -887,7 +948,7 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 		    p->conf.name, KISS_PORT(cmd));
 		return;
 	}
-	if (ax25_parse(data, len, &f) == -1) {
+	if (!valid) {
 		imsg_compose_event(iev_engine, IMSG_FRAME_BAD, p->conf.id, 0,
 		    -1, NULL, 0);
 		log_debug("port %s: client %s: dropping invalid frame "

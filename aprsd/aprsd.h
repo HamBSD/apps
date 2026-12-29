@@ -51,6 +51,7 @@ struct passwd;
 #define KISSTCP_TIMEOUT		15	/* seconds for a connection attempt */
 #define PORT_BACKOFF_MIN	5	/* seconds before the first retry */
 #define PORT_BACKOFF_MAX	60
+#define PORT_QUIET(net_time)	((net_time) * 6 / 5)	/* seconds */
 
 #define APRSIS_SERVER		"rotate.aprs2.net"
 #define APRSIS_PORT		"14580"
