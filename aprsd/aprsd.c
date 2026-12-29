@@ -64,7 +64,7 @@ static void		 parent_dispatch(int, short, void *);
 static pid_t		 start_child(void (*)(int, int, struct passwd *),
 			    int, int, struct passwd *, int, int);
 static int		 open_listener(struct port_conf *);
-static int		 control_open(const char *, gid_t);
+static int		 control_open(const char *, gid_t, int);
 static void		 send_config(struct aprsd_conf *);
 static void	 keep_serial_ports(struct aprsd_conf *);
 static int	 find_usb_tty(const char *, char *, size_t, char *, size_t);
@@ -84,6 +84,8 @@ static pid_t		 engine_pid;
 static pid_t		 aprsis_pid;
 static const char	*sockname = APRSD_SOCKET;
 static int		 ctl_fd = -1;
+static char		 rsockname[CONTROL_PATH_MAX];	/* or "" */
+static int		 rctl_fd = -1;
 
 static TAILQ_HEAD(, serial_port) serial_ports =
 			    TAILQ_HEAD_INITIALIZER(serial_ports);
@@ -174,8 +176,14 @@ main(int argc, char *argv[])
 	log_info("startup");
 
 	/* Before any child exists, so that failing leaves nothing behind. */
-	if ((ctl_fd = control_open(sockname, gr->gr_gid)) == -1)
+	if ((ctl_fd = control_open(sockname, gr->gr_gid, 0)) == -1)
 		fatalx("cannot create control socket %s", sockname);
+	strlcpy(rsockname, conf->rsock, sizeof(rsockname));
+	if (rsockname[0] != '\0' &&
+	    (rctl_fd = control_open(rsockname, 0, 1)) == -1) {
+		unlink(sockname);
+		fatalx("cannot create restricted socket %s", rsockname);
+	}
 
 	if (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    PF_UNSPEC, pipe_parent_port) == -1 ||
@@ -241,9 +249,12 @@ main(int argc, char *argv[])
 		    sizeof(conf->aprsis.net_time));
 	}
 
-	/* The engine serves the control socket. */
+	/* The engine serves the control sockets. */
 	imsg_compose_event(iev_engine, IMSG_CONF_CONTROL, 0, 0, ctl_fd,
 	    NULL, 0);
+	if (rctl_fd != -1)
+		imsg_compose_event(iev_engine, IMSG_CONF_CONTROL, 1, 0,
+		    rctl_fd, NULL, 0);
 
 	attach_gps(conf);
 	send_config(conf);
@@ -270,6 +281,8 @@ main(int argc, char *argv[])
 		    unveil(sp->conf.tty.init, "r") == -1)
 			fatal("unveil %s", sp->conf.tty.init);
 	}
+	if (rsockname[0] != '\0' && unveil(rsockname, "c") == -1)
+		fatal("unveil %s", rsockname);
 	if (unveil(sockname, "c") == -1 || unveil(NULL, NULL) == -1)
 		fatal("unveil");
 	if (pledge(TAILQ_EMPTY(&serial_ports) ? "stdio proc cpath" :
@@ -301,8 +314,10 @@ start_child(void (*child_main)(int, int, struct passwd *), int parent_fd,
 		return pid;
 	}
 
-	/* Only the engine gets the control socket, and over imsg. */
+	/* Only the engine gets the control sockets, and over imsg. */
 	close(ctl_fd);
+	if (rctl_fd != -1)
+		close(rctl_fd);
 	/*
 	 * Nor may a child keep the ends of the pipes that belong to others. It
 	 * could pose as them, and would not notice when they exit.
@@ -368,11 +383,11 @@ open_listener(struct port_conf *pc)
 }
 
 /*
- * Create the control socket, readable and writable by root and the
- * given group only.
+ * Create a control socket, readable and writable by root and the given
+ * group only, or by anyone if it is the restricted one.
  */
 static int
-control_open(const char *path, gid_t gid)
+control_open(const char *path, gid_t gid, int restricted)
 {
 	struct sockaddr_un sun;
 	mode_t old;
@@ -405,7 +420,8 @@ control_open(const char *path, gid_t gid)
 		close(fd);
 		return -1;
 	}
-	old = umask(S_IXUSR | S_IXGRP | S_IRWXO);
+	old = umask(restricted ? S_IXUSR | S_IXGRP | S_IXOTH :
+	    S_IXUSR | S_IXGRP | S_IRWXO);
 	if (bind(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1) {
 		log_warn("bind %s", path);
 		umask(old);
@@ -413,8 +429,8 @@ control_open(const char *path, gid_t gid)
 		return -1;
 	}
 	umask(old);
-	if (chown(path, 0, gid) == -1 ||
-	    chmod(path, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP) == -1) {
+	if (!restricted && (chown(path, 0, gid) == -1 ||
+	    chmod(path, S_IRUSR | S_IWUSR | S_IRGRP | S_IWGRP) == -1)) {
 		log_warn("%s", path);
 		unlink(path);
 		close(fd);
@@ -774,6 +790,8 @@ parent_shutdown(void)
 	while (waitpid(-1, NULL, 0) != -1 || errno == EINTR)
 		;
 	unlink(sockname);
+	if (rsockname[0] != '\0')
+		unlink(rsockname);
 	log_info("terminating");
 	exit(0);
 }

@@ -132,7 +132,8 @@ test_options(void)
 	struct beacon_conf *bc;
 
 	/* mycall and the ports that are named may come later. */
-	conf = good("filter {\nblock from vhf to aprsis type { status item } "
+	conf = good("socket \"/var/run/aprsd.rsock\" restricted\n"
+	    "filter {\nblock from vhf to aprsis type { status item } "
 	    "distance over 50km direct\n}\n"
 	    "aprsis {\npasscode 1\nnet-time 1h\ngate from vhf delay 10s\n}\n"
 	    "object \"NET\" {\n" POS "comment \"hi\"\n"
@@ -142,6 +143,7 @@ test_options(void)
 	    "gate from aprsis via none\ndigipeat\n"
 	    "digipeat alias LORA preempt\ndigipeat wide max-hops 2")
 	    "mycall N0CALL-10\n");
+	CHECK_STR(conf->rsock, "/var/run/aprsd.rsock");
 	pc = TAILQ_FIRST(&conf->ports);
 	CHECK(pc->kiss_port == 2 && pc->batch == 2 && pc->gap == 30 &&
 	    pc->queue == 0 && pc->net_time == 1200);
@@ -377,8 +379,17 @@ test_serial(void)
 static void
 test_mistakes(void)
 {
+	char text[256];
+
 	bad(PORT(""), "no mycall set");
 	bad("mycall N0CALL-10\n", "no ports or aprsis block");
+	bad(BASE("socket \"/a\" restricted\nsocket \"/b\" restricted"),
+	    "socket already set");
+	bad(BASE("socket aprsd.rsock restricted"), "must be an absolute path");
+	bad(BASE("socket \"/var/run/aprsd.sock\""), "syntax error");
+	snprintf(text, sizeof(text), BASE("socket \"/%0*d\" restricted"),
+	    CONTROL_PATH_MAX - 1, 0);
+	bad(text, "socket path too long");
 	bad("mycall N0CALL-16\n", "invalid callsign");
 	bad("mycall N0CALL\nmycall N0CALL\n", "mycall already set");
 	bad(BASE("nonsense\n"), "syntax error");

@@ -101,7 +101,7 @@ aprsd_drop_privs(struct passwd *pw, const char *title, int dochroot)
 }
 
 void
-control_init(int fd)
+control_init(int fd, int restricted)
 {
 }
 

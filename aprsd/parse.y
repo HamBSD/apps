@@ -80,6 +80,7 @@ static int	 findeol(void);
 static int	 allowed_in_string(int);
 static int	 symset(const char *, const char *);
 static char	*symget(const char *);
+static int	 set_socket(const char *);
 static int	 port_begin(const char *);
 static int	 port_opt(int, const char *);
 static int	 port_addr(enum port_type, const char *, long long);
@@ -238,6 +239,7 @@ typedef struct {
 
 %}
 
+%token	SOCKET RESTRICTED
 %token	MYCALL PORT KISSTCP LISTEN PROTOCOL CONNECT KISSPORT RECEIVEONLY
 %token	KISSSERIAL DEVICE SPEED PARITY STOPBITS FLOWCONTROL INIT
 %token	CALLSIGN BATCH GAP QUEUE NETTIME
@@ -307,6 +309,14 @@ main		: MYCALL STRING {
 			}
 			conf->mycall_set = 1;
 			free($2);
+		}
+		| SOCKET STRING RESTRICTED {
+			int r;
+
+			r = set_socket($2);
+			free($2);
+			if (r == -1)
+				YYERROR;
 		}
 		| PORT STRING {
 			int r;
@@ -1147,9 +1157,11 @@ lookup(char *s)
 		{ "protocol",		PROTOCOL },
 		{ "queue",		QUEUE },
 		{ "receive-only",	RECEIVEONLY },
+		{ "restricted",		RESTRICTED },
 		{ "sensor",		SENSOR },
 		{ "server",		SERVER },
 		{ "smartbeaconing",	SMARTBEACONING },
+		{ "socket",		SOCKET },
 		{ "source",		SOURCE },
 		{ "speed",		SPEED },
 		{ "status",		STATUS },
@@ -1425,6 +1437,25 @@ nodigits:
 	if (c == EOF)
 		return 0;
 	return c;
+}
+
+static int
+set_socket(const char *path)
+{
+	if (conf->rsock[0] != '\0') {
+		yyerror("socket already set");
+		return -1;
+	}
+	if (path[0] != '/') {
+		yyerror("socket must be an absolute path: %s", path);
+		return -1;
+	}
+	if (strlcpy(conf->rsock, path, sizeof(conf->rsock)) >=
+	    sizeof(conf->rsock)) {
+		yyerror("socket path too long: %s", path);
+		return -1;
+	}
+	return 0;
 }
 
 static int

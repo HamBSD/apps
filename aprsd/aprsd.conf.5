@@ -75,6 +75,14 @@ mycall $call
 .It Ic mycall Ar callsign
 The station's callsign, with an optional SSID from 0 to 15.
 It is required.
+.It Ic socket Ar path Ic restricted
+Create a second control socket at the absolute
+.Ar path ,
+for programs that show others what the station hears.
+Any local user can connect to it, but only to list stations, ports and the
+station's own beacons.
+It leaves out the devices and addresses of ports.
+Messages cannot be read, and nothing can be changed.
 .El
 .Ss Ports
 At least one port or an

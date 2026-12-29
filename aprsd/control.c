@@ -40,32 +40,44 @@
 #include "util.h"
 
 /*
- * The engine's side of the control socket. The parent creates the socket,
- * which only root and the _aprsd group can use, and passes it here. Anyone who
- * can connect may read state; only root may change what aprsd transmits.
+ * The engine's side of the control sockets. The parent creates them and
+ * passes them here. Only root and the _aprsd group can use the first. They may
+ * read state; only root may change what aprsd transmits. Anyone can use the
+ * restricted one, which only lists stations, ports and beacons.
  * The handling of connections is based on control.c in the OpenBSD daemons.
  */
 
-#define CONTROL_MAX		16	/* connections at once */
+#define CONTROL_MAX		16	/* connections at once, to each */
+#define CONTROL_TIME		30	/* seconds for a restricted connection */
 #define CONTROL_MONITOR_QUEUE	1024	/* frames queued for a slow client */
+
+struct ctl_listener {
+	int			 fd;
+	int			 restricted;
+	int			 nconns;
+	struct event		 ev_accept;
+	struct event		 ev_pause;
+};
 
 struct ctl_conn {
 	TAILQ_ENTRY(ctl_conn)	 entry;
 	struct imsgev		 iev;
+	struct ctl_listener	*listener;
+	struct event		 ev_timeout;	/* if restricted */
 	uid_t			 uid;		/* of the peer */
 	int			 monitor;
 	char			 monitor_port[APRSD_PORT_NAME_MAX]; /* or "" */
 };
 
 static TAILQ_HEAD(, ctl_conn)	 conns = TAILQ_HEAD_INITIALIZER(conns);
-static int			 nconns;
-static int			 listen_fd = -1;
-static struct event		 ev_accept, ev_pause;
+static struct ctl_listener	 listeners[2] = { { .fd = -1 }, { .fd = -1 } };
 
 static void	 control_accept(int, short, void *);
 static void	 control_resume(int, short, void *);
+static void	 control_timeout(int, short, void *);
 static void	 control_dispatch(int, short, void *);
 static void	 control_close(struct ctl_conn *);
+static int	 control_allowed(const struct ctl_conn *, uint32_t);
 static void	 control_request(struct ctl_conn *, struct imsg *);
 static void	 station_to_ctl(const struct station *, struct ctl_station *);
 static void	 control_station_list(struct ctl_conn *,
@@ -84,32 +96,41 @@ static const char *port_name(int);
 static int	 port_known(const char *);
 
 void
-control_init(int fd)
+control_init(int fd, int restricted)
 {
-	if (listen_fd != -1)
-		fatalx("control_init: already have a control socket");
-	listen_fd = fd;
-	event_set(&ev_accept, listen_fd, EV_READ | EV_PERSIST,
-	    control_accept, NULL);
-	event_add(&ev_accept, NULL);
-	evtimer_set(&ev_pause, control_resume, NULL);
+	struct ctl_listener *l = &listeners[restricted];
+
+	if (l->fd != -1)
+		fatalx("control_init: already have that control socket");
+	l->fd = fd;
+	l->restricted = restricted;
+	event_set(&l->ev_accept, fd, EV_READ | EV_PERSIST, control_accept, l);
+	event_add(&l->ev_accept, NULL);
+	evtimer_set(&l->ev_pause, control_resume, l);
 }
 
 static void
 control_accept(int fd, short event, void *arg)
 {
-	struct timeval tv = { 1, 0 };
+	struct ctl_listener *l = arg;
+	struct timeval tv = { 1, 0 }, timeout = { CONTROL_TIME, 0 };
 	struct ctl_conn *c;
 	uid_t uid;
 	gid_t gid;
 	int s;
 
-	if ((s = accept4(listen_fd, NULL, NULL,
+	if (l->restricted && l->nconns >= CONTROL_MAX) {
+		/* Let web visitors wait rather than fill the log. */
+		event_del(&l->ev_accept);
+		evtimer_add(&l->ev_pause, &tv);
+		return;
+	}
+	if ((s = accept4(fd, NULL, NULL,
 	    SOCK_NONBLOCK | SOCK_CLOEXEC)) == -1) {
 		if (errno == ENFILE || errno == EMFILE) {
 			/* Out of descriptors: stop accepting for a while. */
-			event_del(&ev_accept);
-			evtimer_add(&ev_pause, &tv);
+			event_del(&l->ev_accept);
+			evtimer_add(&l->ev_pause, &tv);
 		} else if (errno != EINTR && errno != EWOULDBLOCK &&
 		    errno != ECONNABORTED)
 			log_warn("control: accept");
@@ -120,7 +141,7 @@ control_accept(int fd, short event, void *arg)
 		close(s);
 		return;
 	}
-	if (nconns >= CONTROL_MAX) {
+	if (l->nconns >= CONTROL_MAX) {
 		log_warnx("control: too many connections");
 		close(s);
 		return;
@@ -131,22 +152,38 @@ control_accept(int fd, short event, void *arg)
 		return;
 	}
 	c->uid = uid;
+	c->listener = l;
 	imsgev_init(&c->iev, s, control_dispatch);
 	TAILQ_INSERT_TAIL(&conns, c, entry);
-	nconns++;
+	l->nconns++;
+	if (l->restricted) {
+		/* Nobody can keep others out by holding connections open. */
+		evtimer_set(&c->ev_timeout, control_timeout, c);
+		evtimer_add(&c->ev_timeout, &timeout);
+	}
 }
 
 static void
 control_resume(int fd, short event, void *arg)
 {
-	event_add(&ev_accept, NULL);
+	struct ctl_listener *l = arg;
+
+	event_add(&l->ev_accept, NULL);
+}
+
+static void
+control_timeout(int fd, short event, void *arg)
+{
+	control_close(arg);
 }
 
 static void
 control_close(struct ctl_conn *c)
 {
+	if (c->listener->restricted)
+		evtimer_del(&c->ev_timeout);
 	TAILQ_REMOVE(&conns, c, entry);
-	nconns--;
+	c->listener->nconns--;
 	event_del(&c->iev.ev);
 	imsgbuf_clear(&c->iev.ibuf);
 	close(c->iev.ibuf.fd);
@@ -187,10 +224,35 @@ control_dispatch(int fd, short event, void *arg)
 		}
 		if (n == 0)
 			break;
+		/*
+		 * Whoever can use the restricted socket must not be able to
+		 * use up memory by asking without reading the replies.
+		 */
+		if (c->listener->restricted &&
+		    imsgbuf_queuelen(&c->iev.ibuf) > 0) {
+			imsg_free(&imsg);
+			control_close(c);
+			return;
+		}
 		control_request(c, &imsg);
 		imsg_free(&imsg);
 	}
 	imsg_event_add(&c->iev);
+}
+
+static int
+control_allowed(const struct ctl_conn *c, uint32_t type)
+{
+	if (!c->listener->restricted)
+		return 1;
+	switch (type) {
+	case IMSG_CTL_STATION_LIST:
+	case IMSG_CTL_STATION_SHOW:
+	case IMSG_CTL_PORT_LIST:
+	case IMSG_CTL_BEACON_LIST:
+		return 1;
+	}
+	return 0;
 }
 
 static void
@@ -198,6 +260,10 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 {
 	struct ctl_filter flt;
 
+	if (!control_allowed(c, imsg_get_type(imsg))) {
+		control_error(c, "not allowed on the restricted socket");
+		return;
+	}
 	memset(&flt, 0, sizeof(flt));
 	switch (imsg_get_type(imsg)) {
 	case IMSG_CTL_STATION_LIST:
@@ -384,12 +450,14 @@ control_port_list(struct ctl_conn *c)
 			strlcpy(cp.type, "kiss-serial", sizeof(cp.type));
 			break;
 		}
-		if (ep->conf.type == PORT_KISS_SERIAL)
+		if (c->listener->restricted)
+			strlcpy(cp.addr, "-", sizeof(cp.addr));
+		else if (ep->conf.type == PORT_KISS_SERIAL)
 			strlcpy(cp.addr, ep->conf.tty.device, sizeof(cp.addr));
 		else
 			util_addr((struct sockaddr *)&ep->conf.ss, cp.addr,
 			    sizeof(cp.addr));
-		if (ep->conf.kiss_port != 0) {
+		if (ep->conf.kiss_port != 0 && !c->listener->restricted) {
 			snprintf(chan, sizeof(chan), " ch %d",
 			    ep->conf.kiss_port);
 			strlcat(cp.addr, chan, sizeof(cp.addr));

@@ -61,6 +61,8 @@ struct passwd;
 #define APRSIS_BACKOFF_MAX	300
 #define APRSIS_BUFMAX		(64 * 1024)	/* output queued */
 
+#define CONTROL_PATH_MAX	104	/* as sun_path */
+
 enum port_type {
 	PORT_KISS_TCP_LISTEN,		/* a simulated channel */
 	PORT_KISS_TCP_CONNECT,		/* a TNC or modem on the network */
@@ -161,6 +163,7 @@ struct aprsis_conf {
 struct aprsd_conf {
 	struct ax25_addr	 mycall;
 	int			 mycall_set;
+	char			 rsock[CONTROL_PATH_MAX]; /* or "" */
 	struct port_conf_head	 ports;
 	int			 nports;
 	int			 aprsis_set;
@@ -184,7 +187,8 @@ enum imsg_type {
 	IMSG_CONF_PORT,		/* parent -> children: struct port_conf */
 	IMSG_CONF_LISTEN,	/* parent -> port: id = port, socket */
 	IMSG_CONF_APRSIS,	/* parent -> APRS-IS: struct aprsis_conf */
-	IMSG_CONF_CONTROL,	/* parent -> engine: control socket */
+	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
+				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
 	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
 	IMSG_CONF_END,		/* parent -> children: configuration done */
@@ -271,7 +275,7 @@ int			 engine_upload(const struct ax25_addr *, const char *,
 			    size_t);
 
 /* control.c */
-void	 control_init(int);
+void	 control_init(int, int);
 void	 control_frame(const char *, int, const char *, size_t, time_t);
 
 /* aprsis.c */

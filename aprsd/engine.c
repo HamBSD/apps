@@ -279,7 +279,7 @@ engine_dispatch_parent(int fd, short event, void *arg)
 		case IMSG_CONF_CONTROL:
 			if ((sfd = imsg_get_fd(&imsg)) == -1)
 				fatalx("engine: bad IMSG_CONF_CONTROL");
-			control_init(sfd);
+			control_init(sfd, imsg_get_id(&imsg) != 0);
 			break;
 		case IMSG_CONF_FILTER:
 			if (nfilters == FILTER_MAX ||
