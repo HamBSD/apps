@@ -589,7 +589,8 @@ show_station(const struct ctl_station *cs, time_t now)
 	char path[STATION_PATH_MAX + 16];
 
 	if (cs->kind != STATION_STATION)
-		snprintf(path, sizeof(path), "from %s", cs->owner);
+		snprintf(path, sizeof(path), "%sfrom %s",
+		    cs->permanent ? "permanent, " : "", cs->owner);
 	else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 && cs->direct)
 		strlcpy(path, "direct", sizeof(path));
 	else
@@ -606,7 +607,9 @@ show_station_long(const struct ctl_station *cs, time_t now)
 
 	rf = strcmp(cs->port, APRSD_PORT_APRSIS) != 0;
 	if (cs->kind == STATION_OBJECT)
-		printf("Object %s, from %s\n", cs->call, cs->owner);
+		printf("%s %s, from %s\n",
+		    cs->permanent ? "Permanent object" : "Object", cs->call,
+		    cs->owner);
 	else if (cs->kind == STATION_ITEM)
 		printf("Item %s, from %s\n", cs->call, cs->owner);
 	else

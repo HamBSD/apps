@@ -354,6 +354,7 @@ station_to_ctl(const struct station *st, struct ctl_station *cs)
 	cs->kind = st->kind;
 	strlcpy(cs->call, st->name, sizeof(cs->call));
 	strlcpy(cs->owner, st->owner, sizeof(cs->owner));
+	cs->permanent = st->permanent;
 	strlcpy(cs->port, port_name(st->port), sizeof(cs->port));
 	cs->rf_last = wall_time(st->rf_last);
 	if (st->rf_last != 0)
@@ -409,7 +410,8 @@ control_station_show(struct ctl_conn *c, const struct ctl_filter *flt)
 	/*
 	 * Callsigns are upper case on RF but need not be on APRS-IS, and
 	 * object names are as their owner wrote them, so ignore case. A
-	 * station, an object and an item may share a name: show each.
+	 * station, an object and an item may share a name, and so may
+	 * permanent objects: show each.
 	 */
 	for (st = station_first(); st != NULL; st = station_next(st)) {
 		if (strcasecmp(st->name, flt->call) != 0)

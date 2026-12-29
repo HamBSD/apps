@@ -28,6 +28,7 @@
 #define APRS_WIDE_MAX		7	/* the largest n of WIDEn-N */
 #define APRS_NAME_MAX		9	/* object and item names */
 #define APRS_TIME_PERM		((time_t)-1)	/* of a permanent object */
+#define APRS_PERMANENT		"111111z"	/* and as it is sent */
 #define APRS_COMMENT_MAX	43	/* position, object and item comments */
 #define APRS_STATUS_MAX		62	/* status text, without a timestamp */
 
@@ -120,6 +121,7 @@ struct aprs_packet {
 	struct aprs_position	 pos;
 	char			 name[APRS_NAME_MAX + 1]; /* object or item */
 	int			 alive;
+	int			 permanent;	/* object */
 	int			 has_msg;
 	struct aprs_message	 msg;
 	const char		*text;

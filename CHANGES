@@ -5,6 +5,7 @@
 - aprsd, aprsctl: an object can have a path of its own, and be sent on other
   ports when it is added with aprsctl; RFONLY or NOGATE in its path keeps it
   off APRS-IS
+- aprsd: keep permanent objects of the same name from different stations
 - aprsd, aprsctl: do not send items any more: change "item" in aprsd.conf to
   "object"; items from others are still shown and passed on
 

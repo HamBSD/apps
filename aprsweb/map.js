@@ -103,6 +103,8 @@
 			line('C: ' + place.text).className = 'comment';
 		if (place.status)
 			line('S: ' + place.status).className = 'status';
+		if (place.owner)
+			line('Permanent object of ' + place.owner);
 		if (type === 'own') {
 			line('Sent by this station');
 			if (place.gps !== null)
@@ -117,7 +119,8 @@
 	}
 
 	function show(place, type, seen) {
-		var key = [type, place.kind, place.name].join(' ');
+		var key = [type, place.kind, place.name,
+		    place.owner].join(' ');
 		var look = place.symbol + icons;
 		var old = markers.get(key);
 

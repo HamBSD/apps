@@ -676,7 +676,7 @@ aprs_parse_object(const char *info, size_t len, char *name, int *alive,
 		return -1;
 	name[n] = '\0';
 	*alive = info[10] == '*';
-	/* The timestamp is not looked at, as in a position report. */
+	/* The time may be anything, as in a position report. */
 	if (parse_body(info + 18, len - 18, p, &body) == -1)
 		return -1;
 	*commentoff = 18 + body;
@@ -754,6 +754,8 @@ aprs_decode(const char *dst, const char *info, size_t len,
 		pkt->type = APRS_OBJECT;
 		pkt->has_pos = aprs_parse_object(info, len, pkt->name,
 		    &pkt->alive, &pkt->pos, &off) == 0;
+		pkt->permanent = pkt->has_pos &&
+		    memcmp(info + 11, APRS_PERMANENT, 7) == 0;
 		break;
 	case ')':
 		pkt->type = APRS_ITEM;

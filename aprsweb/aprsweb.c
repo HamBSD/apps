@@ -169,7 +169,7 @@ page_stations(void)
 		printf("<td>%s ago<td class=\"n\">%u<td>",
 		    fmt_span(cs->last, now), cs->count);
 		if (cs->kind != STATION_STATION) {
-			printf("from ");
+			printf("%sfrom ", cs->permanent ? "permanent, " : "");
 			text_html(cs->owner);
 		} else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 &&
 		    cs->direct)
@@ -200,7 +200,7 @@ page_station(void)
 		fail("404 Not Found",
 		    "That station has not been heard lately.");
 	page_begin(name, 1);
-	/* A station, an object and an item may share a name. */
+	/* A station, objects and an item may share a name. */
 	for (i = 0; i < nstations; i++)
 		show_station(&stations[i]);
 	page_end();
@@ -213,7 +213,7 @@ show_station(const struct ctl_station *cs)
 
 	printf("<table class=\"detail\">\n");
 	row("Name", cs->call);
-	row("Kind", kind_name(cs->kind));
+	row("Kind", cs->permanent ? "permanent object" : kind_name(cs->kind));
 	if (cs->kind != STATION_STATION)
 		row("Sent by", cs->owner);
 	row("Heard on", cs->port);
@@ -412,6 +412,9 @@ page_json(void)
 		printf("%s{", sep);
 		json_place(kind_name(cs->kind), cs->call, cs->lat, cs->lon,
 		    cs->symtable, cs->symcode, cs->comment);
+		/* Permanent objects are told apart by who sends them. */
+		printf(",\"owner\":");
+		text_json(cs->permanent ? cs->owner : "");
 		printf(",\"rf\":%s,\"port\":", on_rf(cs) ? "true" : "false");
 		text_json(cs->port);
 		printf(",\"status\":");

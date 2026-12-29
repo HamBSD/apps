@@ -28,9 +28,6 @@
  * 16 (status reports).
  */
 
-/* The timestamp that marks a permanent object. */
-#define PERMANENT	"111111z"
-
 static int	 aprs_comment_valid(const char *);
 static void	 aprs_coord(char *, size_t, long, int, char, char);
 static void	 aprs_ambiguate(char *, int, int);
@@ -149,13 +146,13 @@ aprs_timestamp(char *buf, size_t len, time_t t)
 	struct tm tm;
 
 	if (t == APRS_TIME_PERM)
-		return strlcpy(buf, PERMANENT, len) < len ? 7 : -1;
+		return strlcpy(buf, APRS_PERMANENT, len) < len ? 7 : -1;
 	if (gmtime_r(&t, &tm) == NULL)
 		return -1;
 	if (strftime(buf, len, "%d%H%Mz", &tm) != 7)
 		return -1;
 	/* One minute a month looks permanent, so be a minute early. */
-	if (strcmp(buf, PERMANENT) == 0)
+	if (strcmp(buf, APRS_PERMANENT) == 0)
 		buf[5] = '0';
 	return 7;
 }

@@ -122,6 +122,7 @@ struct ctl_station {
 	int		 kind;			/* enum station_kind */
 	char		 call[STATION_NAME_MAX]; /* or object or item name */
 	char		 owner[STATION_NAME_MAX];	/* objects and items */
+	int		 permanent;		/* objects */
 	char		 port[APRSD_PORT_NAME_MAX];	/* or "aprsis" */
 	time_t		 rf_last;		/* 0 never heard on RF */
 	char		 rf_port[APRSD_PORT_NAME_MAX];

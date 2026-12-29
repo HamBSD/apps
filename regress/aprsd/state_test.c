@@ -178,6 +178,68 @@ taker(const char *src, const char *path, const char *info)
 	return taken;
 }
 
+static int
+nobjects(const char *name)
+{
+	struct station *st;
+	int n = 0;
+
+	for (st = station_first(); st != NULL; st = station_next(st))
+		if (st->kind == STATION_OBJECT && strcmp(st->name, name) == 0)
+			n++;
+	return n;
+}
+
+static struct station *
+find_permanent(const char *name, const char *owner)
+{
+	struct station *st;
+
+	for (st = station_first(); st != NULL; st = station_next(st))
+		if (st->permanent && strcmp(st->name, name) == 0 &&
+		    strcmp(st->owner, owner) == 0)
+			return st;
+	return NULL;
+}
+
+/* A permanent object of each station is kept, beside one that is not. */
+static void
+test_permanent(void)
+{
+#define PERM(k)	";GB3AA    " k "111111z5709.00N/00205.00Wrperm"
+#define TEMP(k)	";GB3AA    " k "291200z5709.00N/00205.00Wrtemp"
+	struct station *st;
+
+	taker("G4III", NULL, PERM("*"));
+	taker("G4KKK", NULL, PERM("*"));
+	taker("G4LLL", NULL, TEMP("*"));
+	taker("G4III", NULL, PERM("*"));
+	CHECK(nobjects("GB3AA") == 3);
+	CHECK((st = find_permanent("GB3AA", "G4III")) != NULL);
+	CHECK(st->count == 2);
+	CHECK(find_permanent("GB3AA", "G4LLL") == NULL);
+	CHECK((st = station_find(STATION_OBJECT, "GB3AA")) != NULL);
+	CHECK_STR(st->owner, "G4LLL");
+
+	/* A kill is of the sender's, and of one that is not permanent. */
+	taker("G4KKK", NULL, PERM("_"));
+	CHECK(find_permanent("GB3AA", "G4KKK") == NULL);
+	CHECK(station_find(STATION_OBJECT, "GB3AA") == NULL);
+	CHECK(nobjects("GB3AA") == 1);
+	taker("G4KKK", NULL, TEMP("_"));
+	CHECK(nobjects("GB3AA") == 1);
+
+	/* A station has only one of the name. */
+	taker("G4III", NULL, TEMP("*"));
+	CHECK(nobjects("GB3AA") == 1);
+	CHECK(find_permanent("GB3AA", "G4III") == NULL);
+	taker("G4III", NULL, PERM("*"));
+	CHECK(nobjects("GB3AA") == 1);
+	CHECK(find_permanent("GB3AA", "G4III") != NULL);
+	taker("G4III", NULL, TEMP("_"));
+	CHECK(nobjects("GB3AA") == 0);
+}
+
 static void
 test_taken(void)
 {
@@ -187,7 +249,7 @@ test_taken(void)
 	const char *kill = "G4III>APRS,TCPIP*,qAC,T2TEST:"
 	    ")NET_5709.00N/00205.00Wr";
 
-#define BODY	"111111z5709.00N/00205.00Wrnet"
+#define BODY	"291200z5709.00N/00205.00Wrnet"
 	CHECK_STR(taker("G4III", "AA1A*", ";NET      *" BODY), "G4III NET");
 	CHECK_STR(taker("G4III", NULL, ")NET!5709.00N/00205.00Wr"),
 	    "G4III NET");
@@ -228,6 +290,7 @@ main(void)
 
 	test_retry();
 	test_text();
+	test_permanent();
 	test_taken();
 
 	TEST_DONE();

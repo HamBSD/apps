@@ -898,9 +898,13 @@ One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.
 .Pp
-A permanent object is sent whatever others do.
-Its name should say whose it is, as many programs show only the one that they
-heard last.
+A permanent object cannot be adopted or replaced by another station: this one
+goes on sending it whatever others send.
+It is meant for permanent, fixed infrastructure.
+Not all programs handle permanent objects correctly.
+If two stations send permanent objects with the same name, those programs may
+flap between the two rather than show both, so choose a name that others are
+unlikely to use.
 .Ss Position from a GPS receiver
 With
 .Ic position nmea ,

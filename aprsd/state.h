@@ -36,10 +36,6 @@
 #define PORT_ANY		(-2)	/* wherever a station may be */
 
 /*
- * A station, or another station's object or item, keyed by kind and name.
- * Times are from getmonotime(), and are 0 if it never happened.
- */
-/*
  * How a packet from a station came here. One heard from the station itself
  * says more about where it is than a copy sent on RF by an IGate, or than one
  * from APRS-IS, and fewer digipeaters say more than many.
@@ -61,11 +57,19 @@ struct route {
 /* A worse copy this many seconds after a better one is only an echo of it. */
 #define ECHO_WINDOW	60
 
+/*
+ * A station, or another station's object or item, keyed by kind and name.
+ * Permanent objects do not replace each other, nor a temporary one, so there
+ * is one for each owner. Times are from getmonotime(), and are 0 if it never
+ * happened.
+ */
 struct station {
 	RB_ENTRY(station)	 rb;
 	TAILQ_ENTRY(station)	 lru;		/* most recently heard first */
 	int			 kind;		/* enum station_kind */
 	char			 name[STATION_NAME_MAX];
+
+	int			 permanent;	/* an object */
 
 	/* The station that sent an object or item. */
 	char			 owner[STATION_NAME_MAX];

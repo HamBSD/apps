@@ -76,7 +76,8 @@ struct heard {
 	struct route	 route;
 };
 
-static struct station *station_get(int, const char *, time_t);
+static struct station *station_lookup(int, const char *, const char *);
+static struct station *station_get(int, const char *, const char *, time_t);
 static void	 station_remove(struct station *);
 static void	 heard(struct heard *);
 static void	 heard_how(struct station *, const struct heard *);
@@ -105,9 +106,15 @@ static void	 keep_posit(struct station *, const struct heard *);
 static int
 station_cmp(struct station *a, struct station *b)
 {
+	int r;
+
 	if (a->kind != b->kind)
 		return a->kind < b->kind ? -1 : 1;
-	return strcmp(a->name, b->name);
+	if ((r = strcmp(a->name, b->name)) != 0)
+		return r;
+	if (a->permanent != b->permanent)
+		return a->permanent < b->permanent ? -1 : 1;
+	return a->permanent ? strcmp(a->owner, b->owner) : 0;
 }
 
 /* Stations are kept for STATION_EXPIRE seconds, or keep if that is more. */
@@ -123,17 +130,35 @@ state_init(const struct ax25_addr *mycall, int keep)
 	base_call(mybase, sizeof(mybase), call);
 }
 
-/* Find a station, object or item, or make it; it becomes most recent. */
+/* perm is the owner of a permanent object, or else NULL. */
 static struct station *
-station_get(int kind, const char *name, time_t now)
+station_lookup(int kind, const char *name, const char *perm)
 {
-	struct station key, *st;
+	struct station key;
 
 	memset(&key, 0, sizeof(key));
 	key.kind = kind;
-	if (strlcpy(key.name, name, sizeof(key.name)) >= sizeof(key.name))
+	key.permanent = perm != NULL;
+	if (strlcpy(key.name, name, sizeof(key.name)) >= sizeof(key.name) ||
+	    strlcpy(key.owner, perm != NULL ? perm : "", sizeof(key.owner)) >=
+	    sizeof(key.owner))
 		return NULL;
-	if ((st = RB_FIND(station_tree, &stations, &key)) == NULL) {
+	return RB_FIND(station_tree, &stations, &key);
+}
+
+/*
+ * Find a station, object or item, or make it; it becomes most recent. perm is
+ * as for station_lookup().
+ */
+static struct station *
+station_get(int kind, const char *name, const char *perm, time_t now)
+{
+	struct station *st;
+
+	if (strlen(name) >= sizeof(st->name) ||
+	    (perm != NULL && strlen(perm) >= sizeof(st->owner)))
+		return NULL;
+	if ((st = station_lookup(kind, name, perm)) == NULL) {
 		if (nstations >= STATION_MAX)
 			station_remove(TAILQ_LAST(&lru, station_lru));
 		if ((st = calloc(1, sizeof(*st))) == NULL) {
@@ -142,6 +167,10 @@ station_get(int kind, const char *name, time_t now)
 		}
 		st->kind = kind;
 		strlcpy(st->name, name, sizeof(st->name));
+		if (perm != NULL) {
+			st->permanent = 1;
+			strlcpy(st->owner, perm, sizeof(st->owner));
+		}
 		st->first = now;
 		RB_INSERT(station_tree, &stations, st);
 		nstations++;
@@ -261,7 +290,7 @@ heard(struct heard *h)
 {
 	struct station *st;
 
-	if ((st = station_get(STATION_STATION, h->src, h->now)) == NULL)
+	if ((st = station_get(STATION_STATION, h->src, NULL, h->now)) == NULL)
 		return;
 	h->route.port = h->port;
 	h->route.time = h->now;
@@ -376,7 +405,10 @@ keep_posit(struct station *st, const struct heard *h)
 	st->pos_infolen = h->len;
 }
 
-/* Keep an object or item under its name, or forget it if it was killed. */
+/*
+ * Keep an object or item under its name, or forget it if it was killed. Its
+ * owner has only one with that name, permanent or not.
+ */
 static void
 heard_object(const struct heard *h, const struct aprs_packet *pkt)
 {
@@ -385,12 +417,16 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
 
 	kind = pkt->type == APRS_OBJECT ? STATION_OBJECT : STATION_ITEM;
 	beacon_taken(h->src, pkt->name, pkt->alive);
-	if (!pkt->alive) {
-		if ((st = station_find(kind, pkt->name)) != NULL)
-			station_remove(st);
+	if ((!pkt->alive || !pkt->permanent) &&
+	    (st = station_lookup(kind, pkt->name, h->src)) != NULL)
+		station_remove(st);
+	if ((st = station_find(kind, pkt->name)) != NULL && (!pkt->alive ||
+	    (pkt->permanent && strcmp(st->owner, h->src) == 0)))
+		station_remove(st);
+	if (!pkt->alive)
 		return;
-	}
-	if ((st = station_get(kind, pkt->name, h->now)) == NULL)
+	if ((st = station_get(kind, pkt->name, pkt->permanent ? h->src : NULL,
+	    h->now)) == NULL)
 		return;
 	strlcpy(st->owner, h->src, sizeof(st->owner));
 	heard_how(st, h);
@@ -672,16 +708,11 @@ station_next(struct station *st)
 	return TAILQ_NEXT(st, lru);
 }
 
+/* Find a station, or an object or item that is not permanent. */
 struct station *
 station_find(int kind, const char *name)
 {
-	struct station key;
-
-	memset(&key, 0, sizeof(key));
-	key.kind = kind;
-	if (strlcpy(key.name, name, sizeof(key.name)) >= sizeof(key.name))
-		return NULL;
-	return RB_FIND(station_tree, &stations, &key);
+	return station_lookup(kind, name, NULL);
 }
 
 /*

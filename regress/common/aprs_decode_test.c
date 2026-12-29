@@ -340,6 +340,7 @@ test_message(void)
 static void
 test_object_item(void)
 {
+	struct aprs_packet pkt;
 	struct aprs_position p;
 	char name[APRS_NAME_MAX + 1];
 	size_t off;
@@ -361,6 +362,13 @@ test_object_item(void)
 	CHECK_STR(name, "NET 2");
 	CHECK(!alive);
 	CHECK(off == 37);
+
+	aprs_decode("APRS", S(";NET 2    _111111z5709.00N/00206.00WnTue"),
+	    &pkt);
+	CHECK(pkt.has_pos && pkt.permanent && !pkt.alive);
+	aprs_decode("APRS", S(";NET 2    *111110z5709.00N/00206.00WnTue"),
+	    &pkt);
+	CHECK(pkt.has_pos && !pkt.permanent);
 
 	/* Compressed. */
 	CHECK(aprs_parse_object(S(";CAR      *092345z/5L!!<*e7>7P["), name,
