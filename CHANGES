@@ -11,6 +11,7 @@
 - aprsctl: add "object move"
 - aprsd: list objects and items that are sent in messages, whoever they are to
 - aprsd: keep permanent objects of the same name from different stations
+- aprsd: a filter rule can list several stations after "source"
 - aprsd, aprsctl: do not send items any more: change "item" in aprsd.conf to
   "object"; items from others are still shown and passed on
 

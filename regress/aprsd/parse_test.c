@@ -411,6 +411,20 @@ test_serial(void)
 }
 
 static void
+test_sources(void)
+{
+	struct aprsd_conf *conf;
+
+	conf = good(BASE("filter {\nblock source m0abc-7\n"
+	    "block source { \"M0ABC*\" G0XYZ }\n}"));
+	CHECK(conf->filters[0].nsources == 1);
+	CHECK_STR(conf->filters[0].sources[0], "M0ABC-7");
+	CHECK(conf->filters[1].nsources == 2);
+	CHECK_STR(conf->filters[1].sources[1], "G0XYZ");
+	free_config(conf);
+}
+
+static void
 test_mistakes(void)
 {
 	char text[256];
@@ -484,6 +498,10 @@ test_mistakes(void)
 
 	bad(BASE("filter {\nblock distance over 5km distance over 5km\n}"),
 	    "distance given twice");
+	bad(BASE("filter {\nblock source M0ABC source G0XYZ\n}"),
+	    "source given twice");
+	bad(BASE("filter {\nblock source { M0ABC G0/XYZ }\n}"),
+	    "invalid source");
 	bad(BASE("filter {\nblock direct digipeated\n}"),
 	    "direct or digipeated given twice");
 
@@ -636,6 +654,7 @@ main(int argc, char *argv[])
 	test_defaults();
 	test_options();
 	test_serial();
+	test_sources();
 	test_mistakes();
 
 	/* The example that is installed. */

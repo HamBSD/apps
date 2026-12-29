@@ -92,6 +92,7 @@ static void	 finish_ports(void);
 static int	 finish_digis(void);
 static int	 filter_end(void);
 static int	 filter_name(const char *, const char *, char *);
+static int	 add_source(const char *);
 static int	 add_type(const char *);
 static int	 finish_filters(void);
 static int	 add_port(const char *);
@@ -692,14 +693,12 @@ filtermatch	: FROM portlist {
 		}
 		| TYPE type
 		| TYPE '{' types_l '}'
-		| SOURCE STRING {
-			int r;
-
-			r = filter_name("source", $2, pf.rule.source);
-			free($2);
-			if (r == -1)
+		| SOURCE {
+			if (pf.rule.nsources > 0) {
+				yyerror("source given twice");
 				YYERROR;
-		}
+			}
+		} sources
 		| PATH STRING {
 			int r;
 
@@ -737,6 +736,24 @@ filtermatch	: FROM portlist {
 
 heard		: DIRECT		{ $$ = HEARD_DIRECT; }
 		| DIGIPEATED		{ $$ = HEARD_DIGIPEATED; }
+		;
+
+sources		: source
+		| '{' sources_l '}'
+		;
+
+sources_l	: source
+		| sources_l optcomma source
+		;
+
+source		: STRING {
+			int r;
+
+			r = add_source($1);
+			free($1);
+			if (r == -1)
+				YYERROR;
+		}
 		;
 
 types_l		: type
@@ -1870,7 +1887,7 @@ static int
 filter_end(void)
 {
 	if (pf.from.n == 0 && pf.to.n == 0 && pf.rule.types == 0 &&
-	    pf.rule.source[0] == '\0' && pf.rule.path[0] == '\0' &&
+	    pf.rule.nsources == 0 && pf.rule.path[0] == '\0' &&
 	    pf.rule.heard == HEARD_NOT && pf.rule.over_km == 0) {
 		yyerror("block needs something to match");
 		return -1;
@@ -1895,6 +1912,16 @@ filter_name(const char *what, const char *s, char *buf)
 		return -1;
 	}
 	return 0;
+}
+
+static int
+add_source(const char *s)
+{
+	if (pf.rule.nsources == FILTER_SOURCES_MAX) {
+		yyerror("too many sources (at most %d)", FILTER_SOURCES_MAX);
+		return -1;
+	}
+	return filter_name("source", s, pf.rule.sources[pf.rule.nsources++]);
 }
 
 static int

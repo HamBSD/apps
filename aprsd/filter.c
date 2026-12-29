@@ -47,6 +47,8 @@ struct filter_info {
 static void	 filter_look(struct filter_info *, const struct ax25_frame *,
 		    const struct filter_here *);
 static int	 filter_call_eq(const char *, const char *);
+static int	 filter_source(const struct filter_rule *,
+		    const struct filter_info *);
 static int	 filter_path_has(const char *, const struct ax25_frame *);
 
 static const struct {
@@ -106,6 +108,18 @@ filter_call_eq(const char *pattern, const char *call)
 	if (len > 0 && pattern[len - 1] == '*')
 		return strncmp(pattern, call, len - 1) == 0;
 	return strcmp(pattern, call) == 0;
+}
+
+static int
+filter_source(const struct filter_rule *r, const struct filter_info *fi)
+{
+	int i;
+
+	for (i = 0; i < r->nsources; i++)
+		if (filter_call_eq(r->sources[i], fi->source) ||
+		    filter_call_eq(r->sources[i], fi->outer))
+			return 1;
+	return 0;
 }
 
 /* Is there such a hop in the path, used or not? */
@@ -193,9 +207,7 @@ filter_check(const struct filter_rule *rules, int nrules, int from, int to,
 			continue;
 		if (r->heard != HEARD_NOT && r->heard != heard)
 			continue;
-		if (r->source[0] != '\0' &&
-		    !filter_call_eq(r->source, fi.source) &&
-		    !filter_call_eq(r->source, fi.outer))
+		if (r->nsources > 0 && !filter_source(r, &fi))
 			continue;
 		if (r->path[0] != '\0' && !filter_path_has(r->path, f))
 			continue;

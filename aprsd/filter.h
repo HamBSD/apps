@@ -23,6 +23,7 @@
 
 #define FILTER_MAX	64	/* rules */
 #define FILTER_CALL_MAX	11	/* a callsign, '*' and NUL */
+#define FILTER_SOURCES_MAX 32
 #define FILTER_KM_MAX	20000	/* about half way round the Earth */
 
 /* What is not a port but may be named like one; ports have lower ids. */
@@ -52,7 +53,8 @@ struct filter_rule {
 	uint32_t		 from;		/* by id, 0 for any */
 	uint32_t		 to;		/* by id, 0 for any */
 	unsigned int		 types;		/* 0 for any */
-	char			 source[FILTER_CALL_MAX];	/* or "" */
+	int			 nsources;	/* 0 for any */
+	char			 sources[FILTER_SOURCES_MAX][FILTER_CALL_MAX];
 	char			 path[FILTER_CALL_MAX];		/* or "" */
 	enum filter_heard	 heard;		/* HEARD_NOT for any */
 	int			 over_km;	/* 0 for any distance */

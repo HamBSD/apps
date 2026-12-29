@@ -97,10 +97,18 @@ main(void)
 
 	/* Source, with and without '*'. */
 	memset(&r, 0, sizeof(r));
-	CHECK(filter_call("m0abc-7", r.source, sizeof(r.source)) == 0);
+	CHECK(filter_call("m0abc-7", r.sources[0], FILTER_CALL_MAX) == 0);
+	r.nsources = 1;
 	CHECK(blocks(&r, HEARD_DIRECT, "M0ABC-7", "APRS", NULL, ">hi"));
 	CHECK(!blocks(&r, HEARD_DIRECT, "M0ABC", "APRS", NULL, ">hi"));
-	CHECK(filter_call("M0ABC*", r.source, sizeof(r.source)) == 0);
+	CHECK(filter_call("G0XYZ", r.sources[1], FILTER_CALL_MAX) == 0);
+	CHECK(!blocks(&r, HEARD_DIRECT, "G0XYZ", "APRS", NULL, ">hi"));
+	r.nsources = 2;
+	CHECK(blocks(&r, HEARD_DIRECT, "G0XYZ", "APRS", NULL, ">hi"));
+	CHECK(blocks(&r, HEARD_DIRECT, "M0ABC-7", "APRS", NULL, ">hi"));
+	CHECK(!blocks(&r, HEARD_DIRECT, "M0ABC", "APRS", NULL, ">hi"));
+	r.nsources = 1;
+	CHECK(filter_call("M0ABC*", r.sources[0], FILTER_CALL_MAX) == 0);
 	CHECK(blocks(&r, HEARD_DIRECT, "M0ABC", "APRS", NULL, ">hi"));
 	CHECK(blocks(&r, HEARD_DIRECT, "M0ABC-7", "APRS", NULL, ">hi"));
 	CHECK(!blocks(&r, HEARD_DIRECT, "M0ABD", "APRS", NULL, ">hi"));

@@ -292,7 +292,9 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    imsg_get_data(&imsg, &filters[nfilters],
 			    sizeof(filters[0])) == -1)
 				fatalx("engine: bad IMSG_CONF_FILTER");
-			filters[nfilters].source[FILTER_CALL_MAX - 1] = '\0';
+			if (filters[nfilters].nsources < 0 ||
+			    filters[nfilters].nsources > FILTER_SOURCES_MAX)
+				fatalx("engine: bad IMSG_CONF_FILTER");
 			filters[nfilters++].path[FILTER_CALL_MAX - 1] = '\0';
 			break;
 		case IMSG_CONF_BEACON:
