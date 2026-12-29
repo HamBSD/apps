@@ -86,6 +86,7 @@ static struct msg_entry *msg_find(const char *, const char *, const char *,
 		    const char *);
 static void	 msg_heard(const char *, const struct aprs_message *, int,
 		    time_t);
+static void	 msg_ack(struct msg_entry *, const struct aprs_message *, int);
 static void	 copy_text(char *, size_t, const char *, size_t);
 static void	 base_call(char *, size_t, const char *);
 static int	 is_alias(const char *);
@@ -418,7 +419,8 @@ msg_find(const char *src, const char *addressee, const char *msgno,
  * A message heard: store it, unless it is a copy (a retry, or another
  * digipeater's copy) of one already stored. Acks and rejects mark the
  * message they answer, and so does an ack inside a reply. That may differ
- * between copies of the reply, so it is looked for in each.
+ * between copies of the reply, so it is looked for in each. Every copy of a
+ * message to one of our callsigns is acked.
  */
 static void
 msg_heard(const char *src, const struct aprs_message *m, int port,
@@ -445,6 +447,7 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 		e->count++;
 		if (port == PORT_APRSIS)
 			e->is_count++;
+		msg_ack(e, m, port);
 		return;
 	}
 
@@ -459,6 +462,18 @@ msg_heard(const char *src, const struct aprs_message *m, int port,
 	msg_head = (msg_head + 1) % MSG_MAX;
 	if (nmsgs < MSG_MAX)
 		nmsgs++;
+	msg_ack(e, m, port);
+}
+
+/* Ack a copy of a message, if it is for this station and has a number. */
+static void
+msg_ack(struct msg_entry *e, const struct aprs_message *m, int port)
+{
+	if (m->number[0] == '\0' || !engine_own_call(m->addressee) ||
+	    engine_own_call(e->src))
+		return;
+	if (engine_ack(port, e->src, m) == 0)
+		e->acked = 1;
 }
 
 /* The i'th most recent message, from 0, or NULL. */

@@ -20,6 +20,7 @@ extern int			 fake_aprsis_up;
 extern int			 fake_busy;	/* no port may send now */
 extern int			 fake_ntx;	/* packets sent on ports */
 extern int			 fake_nuploads;	/* our own, to APRS-IS */
+extern int			 fake_nacks;	/* of messages to us */
 extern int			 fake_fix;
 extern long			 fake_lat;
 extern int			 fake_speed;

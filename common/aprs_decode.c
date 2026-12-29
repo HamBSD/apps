@@ -43,6 +43,7 @@ static int	 parse_body(const char *, size_t, struct aprs_position *,
 static const char *parse_degrees(const char *, const char *, long, long *);
 static size_t	 status_time(const char *, size_t);
 static void	 copy_ackno(struct aprs_message *, const char *, size_t);
+static void	 copy_number(struct aprs_message *, const char *, size_t);
 
 static int
 digit(char c)
@@ -422,6 +423,22 @@ copy_ackno(struct aprs_message *m, const char *s, size_t len)
 	memcpy(m->ackno, s, len);
 }
 
+/* Keep a number as it was sent, less any spaces after it, if it is valid. */
+static void
+copy_number(struct aprs_message *m, const char *s, size_t len)
+{
+	size_t i;
+
+	while (len > 0 && s[len - 1] == ' ')
+		len--;
+	if (len > APRS_NUMBER_MAX || (len > 0 && s[0] == '}'))
+		return;
+	for (i = 0; i < len; i++)
+		if (!isgraph((unsigned char)s[i]) || s[i] == '{')
+			return;
+	memcpy(m->number, s, len);
+}
+
 /*
  * Decode a message ":ADDRESSEE:text{msgno", including acknowledgements and
  * rejects. In a reply-ack, "{MM}AA", MM is the number of the message and AA
@@ -482,6 +499,7 @@ aprs_parse_message(const char *info, size_t len, struct aprs_message *m)
 	brace = memchr(text, '{', tlen);
 	if (brace != NULL) {
 		n = tlen - (brace + 1 - text);
+		copy_number(m, brace + 1, n);
 		for (i = 0; i < n && brace[1 + i] != '}' &&
 		    isprint((unsigned char)brace[1 + i]); i++)
 			;

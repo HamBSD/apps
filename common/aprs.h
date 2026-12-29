@@ -58,6 +58,7 @@ struct aprs_position {
 #define APRS_ADDRESSEE_LEN	9
 #define APRS_MSG_TEXT_MAX	67
 #define APRS_MSGNO_MAX		5
+#define APRS_NUMBER_MAX		(2 * APRS_MSGNO_MAX + 1)	/* "MM}AA" */
 
 enum aprs_msg_type {
 	APRS_MSG,
@@ -71,6 +72,10 @@ struct aprs_message {
 	char			 text[APRS_MSG_TEXT_MAX + 1];
 	char			 msgno[APRS_MSGNO_MAX + 1];	/* "" if none */
 	char			 ackno[APRS_MSGNO_MAX + 1];	/* also acked */
+	char			 number[APRS_NUMBER_MAX + 1]; /* all that came
+							after the '{', for an
+							ack; "" if it cannot
+							be acked */
 };
 
 /*
@@ -127,6 +132,8 @@ ssize_t	 aprs_compose_object(char *, size_t, const char *, int, time_t,
 ssize_t	 aprs_compose_item(char *, size_t, const char *, int,
 	    const struct aprs_position *);
 ssize_t	 aprs_compose_status(char *, size_t, const char *);
+ssize_t	 aprs_compose_ack(char *, size_t, const char *,
+	    const struct aprs_message *);
 
 int	 aprs_text_valid(const char *, size_t);
 int	 aprs_object_name_valid(const char *);

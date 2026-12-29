@@ -555,8 +555,9 @@ as a third-party packet,
 .Dq }SENDER>DEST,TCPIP,MYCALL*:message .
 The sender's last position from APRS-IS is sent after it, at most every 30
 minutes, so that stations on RF can see where the sender is.
-At most 10 packets a minute are gated to each port, and none that was sent
-there in the last 30 seconds.
+At most 10 packets a minute are gated to each port, counting the
+acknowledgements of messages to this station, and none that was sent there in
+the last 30 seconds.
 .Pp
 When a message for a station that has been heard on RF is not sent, the
 reason is logged.

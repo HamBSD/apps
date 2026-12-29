@@ -90,7 +90,9 @@ The last 500 messages are kept, with up to 67 bytes of text each.
 .Pp
 The ACK column shows whether a numbered message has been answered:
 .Dq yes
-if it has been acknowledged,
+if it has been acknowledged, by
+.Xr aprsd 8
+if it was for this station,
 .Dq rej
 if it has been rejected, and
 .Dq no
@@ -144,8 +146,8 @@ After the time and the port,
 marks a packet that was heard, and
 .Dq tx
 one that was sent.
-Sent packets are beacons, objects and items, replies to queries, and what is
-digipeated or gated from APRS-IS.
+Sent packets are beacons, objects and items, replies to queries,
+acknowledgements of messages, and what is digipeated or gated from APRS-IS.
 A packet that has to wait is shown when it is sent, and one that is dropped is
 not shown.
 Anything but printable ASCII is shown as an octal escape.

@@ -252,6 +252,27 @@ aprs_compose_status(char *buf, size_t len, const char *text)
 	return n;
 }
 
+/*
+ * Compose the ack of a message from a station. It has all of the number, so
+ * for a reply-ack "{MM}AA" it is "ackMM}AA". Returns the length, or -1 if the
+ * message has no number that can be acked.
+ */
+ssize_t
+aprs_compose_ack(char *buf, size_t len, const char *to,
+    const struct aprs_message *m)
+{
+	int n;
+
+	if (m->type != APRS_MSG || m->number[0] == '\0' ||
+	    strlen(to) > APRS_ADDRESSEE_LEN)
+		return -1;
+	n = snprintf(buf, len, ":%-*s:ack%s", APRS_ADDRESSEE_LEN, to,
+	    m->number);
+	if (n < 0 || (size_t)n >= len)
+		return -1;
+	return n;
+}
+
 /* Text for a comment or status: printable, no '|' or '~', not too long. */
 int
 aprs_text_valid(const char *s, size_t max)

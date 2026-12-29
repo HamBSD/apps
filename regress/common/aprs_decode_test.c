@@ -252,13 +252,18 @@ test_message(void)
 	CHECK_STR(m.text, "hi");
 	CHECK_STR(m.msgno, "12");
 	CHECK_STR(m.ackno, "34");
+	CHECK_STR(m.number, "12}34");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12}34\r"), &m) == 0);
 	CHECK_STR(m.ackno, "34");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12}"), &m) == 0);
 	CHECK_STR(m.msgno, "12");
 	CHECK_STR(m.ackno, "");
+	CHECK_STR(m.number, "12}");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12"), &m) == 0);
 	CHECK_STR(m.ackno, "");
+	CHECK_STR(m.number, "12");
+	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12 "), &m) == 0);
+	CHECK_STR(m.number, "12");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{}34"), &m) == 0);
 	CHECK_STR(m.ackno, "");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12}345678"), &m) == 0);
@@ -266,6 +271,16 @@ test_message(void)
 	CHECK_STR(m.ackno, "");
 	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{12}3 4"), &m) == 0);
 	CHECK_STR(m.ackno, "");
+
+	/* These have no number that can be acked. */
+	CHECK(aprs_parse_message(S(":KB2ICI-14:hi"), &m) == 0);
+	CHECK_STR(m.number, "");
+	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{}34"), &m) == 0);
+	CHECK_STR(m.number, "");
+	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{1 2"), &m) == 0);
+	CHECK_STR(m.number, "");
+	CHECK(aprs_parse_message(S(":KB2ICI-14:hi{123456789012"), &m) == 0);
+	CHECK_STR(m.number, "");
 
 	/* The number in an ack to a reply-ack ends at the '}'. */
 	CHECK(aprs_parse_message(S(":KB2ICI-14:ack12}34"), &m) == 0);

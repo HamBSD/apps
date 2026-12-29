@@ -263,12 +263,10 @@ test_gate_msg(void)
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:}M0AAA>APRS,TCPIP,N0CALL-10*:"
 	    ":G4BBB    :hello{4\n");
 
-	/* Not if the path forbids it, or for one of our own callsigns. */
+	/* Not if the path forbids it. */
 	is("M0AAA>APRS,TCPXX*,qAX,T2::G4BBB    :hello{5");
 	SENT("");
 	CHECK(strstr(fake_logged, "TCPXX* in its path") != NULL);
-	is("M0AAA>APRS,TCPIP*,qAC,T2::N0CALL-11:hello{6");
-	SENT("");
 
 	/* Nor if its sender is on RF here too. */
 	rf(vhf, "M0AAA", NULL, S(">near"));
@@ -306,8 +304,72 @@ test_gate_msg(void)
 	}
 	is("G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :many{x");
 	SENT("");
-	CHECK(strstr(fake_logged, "gating more than") != NULL);
+	CHECK(strstr(fake_logged, "more than 10 gated") != NULL);
 	now += 60;
+}
+
+/* Messages to our callsigns that have a number are acked. */
+static void
+test_ack(void)
+{
+	char line[128];
+	int i;
+
+	vhf->conf.gate_rf_to_is = lora->conf.gate_rf_to_is = 0;
+	rf(vhf, "G4ACK", "WIDE1-1", S(":N0CALL-10:hello{1"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack1\n");
+	CHECK(msg_get(0)->acked);
+	/* A copy from a digipeater is not, but a later retry is. */
+	rf(vhf, "G4ACK", "DIGI*", S(":N0CALL-10:hello{1"));
+	SENT("");
+	now += SENT_WINDOW;
+	rf(vhf, "G4ACK", "WIDE1-1", S(":N0CALL-10:hello{1"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack1\n");
+
+	/* The ack is from the callsign that the message was for. */
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-11:hello{2}1"));
+	SENT("vhf: N0CALL-11>APBSDD,WIDE1-1::G4ACK    :ack2}1\n");
+
+	/* Not for another SSID, without a number, or of an ack or our own. */
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-12:hello{3"));
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello"));
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:ack4"));
+	rf(vhf, "N0CALL-11", "DIGI*", S(":N0CALL-10:hello{5"));
+	SENT("");
+
+	/* One that an IGate sent on RF is acked there. */
+	rf(vhf, "G4BBB", NULL,
+	    S("}M0ACK>APRS,TCPIP,G4BBB*::N0CALL-10:hello{6"));
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::M0ACK    :ack6\n");
+
+	/* One from APRS-IS is acked there, unless its sender is local. */
+	is("M0ACK>APRS,TCPIP*,qAC,T2::N0CALL-11:hello{7");
+	SENT("aprsis: N0CALL-11>APBSDD,TCPIP*::M0ACK    :ack7\n");
+	is("G4ACK>APRS,WIDE1-1,qAO,G4BBB::N0CALL-10:hello{8");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4ACK    :ack8\n");
+
+	/* A receive-only port leaves it to APRS-IS, if that is up. */
+	vhf->conf.rxonly = 1;
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello{9"));
+	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4ACK    :ack9\n");
+	aprsis_up = 0;
+	rf(vhf, "G4ACK", NULL, S(":N0CALL-10:hello{10"));
+	SENT("");
+	CHECK(!msg_get(0)->acked);
+	aprsis_up = 1;
+	vhf->conf.rxonly = 0;
+
+	/* They count towards GATE_RATE. */
+	now += 60;
+	for (i = 0; i <= GATE_RATE; i++) {
+		snprintf(line, sizeof(line), ":N0CALL-10:many{%d", i);
+		rf(vhf, "G4ACK", NULL, line, strlen(line));
+		CHECK((out[0] != '\0') == (i < GATE_RATE));
+		out[0] = '\0';
+	}
+	CHECK(strstr(fake_logged, "did not ack") != NULL);
+	now += 60;
+	vhf->conf.gate_rf_to_is = lora->conf.gate_rf_to_is = 1;
 }
 
 /* Each reply needs the holdoff of the last to be over. */
@@ -569,6 +631,7 @@ main(void)
 	test_gate_rf();
 	test_gate_delay();
 	test_gate_msg();
+	test_ack();
 	test_queries();
 	test_gps();
 	test_queue();

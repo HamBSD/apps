@@ -117,7 +117,7 @@ struct msg_entry {
 	uint32_t		 count;
 	uint32_t		 is_count;
 
-	/* Set when an ack or a reject has been heard. */
+	/* Set when an ack or a reject has been heard, or we have acked it. */
 	int			 acked;
 	int			 rejected;
 };

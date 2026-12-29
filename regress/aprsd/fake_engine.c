@@ -34,6 +34,7 @@ int			 fake_aprsis_up;
 int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
+int			 fake_nacks;
 int			 fake_fix;
 long			 fake_lat = 51500000;
 int			 fake_speed;
@@ -133,6 +134,13 @@ int
 engine_upload(const struct ax25_addr *src, const char *info, size_t len)
 {
 	fake_nuploads++;
+	return 0;
+}
+
+int
+engine_ack(int port, const char *src, const struct aprs_message *m)
+{
+	fake_nacks++;
 	return 0;
 }
 

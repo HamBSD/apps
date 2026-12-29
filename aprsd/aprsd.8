@@ -137,6 +137,30 @@ Other replies are sent from
 All of them take the
 .Ic transmit via
 path of the port, whichever way the query came.
+.Ss Messages
+A message with a number to
+.Ic mycall
+or the
+.Ic callsign
+of a port is acknowledged when it arrives, so that its sender does not repeat
+it.
+This does not mean that anyone has read it:
+.Ic msg list
+in
+.Xr aprsctl 8
+shows the messages for this station.
+.Pp
+The acknowledgement goes out on the port that heard the message, by its
+.Ic transmit via
+path.
+For a message from APRS-IS, it goes to APRS-IS, or on the port that last heard
+the sender if the sender is local to it, as described in
+.Xr aprsd.conf 5 .
+If the port is
+.Ic receive-only ,
+it goes to APRS-IS instead.
+A repeated message is acknowledged again, but on each port at most once in 30
+seconds.
 .Sh FILES
 .Bl -tag -width "/var/run/aprsd.sock" -compact
 .It Pa /etc/aprsd.conf

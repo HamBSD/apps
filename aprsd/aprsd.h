@@ -141,7 +141,8 @@ TAILQ_HEAD(port_conf_head, port_conf);
  * most likely gone, and one further away would not hear the message.
  */
 #define GATE_WITHIN_NETS	3
-#define GATE_RATE		10	/* packets a minute on each port */
+#define GATE_RATE		10	/* packets a minute on each port, with
+					   acks of messages to us */
 #define GATE_POSIT_EVERY	1800	/* seconds between courtesy positions */
 
 /*
@@ -252,7 +253,7 @@ struct engine_port {
 	unsigned long		 rx_errors;	/* invalid frames */
 	unsigned long		 tx_frames;
 	time_t			 last_query_reply;
-	time_t			 gate_minute;	/* for the gating rate */
+	time_t			 gate_minute;	/* for GATE_RATE */
 	int			 gate_count;
 	unsigned long		 gated_msgs;	/* messages gated to RF */
 };
@@ -276,6 +277,8 @@ int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
 int			 engine_upload(const struct ax25_addr *, const char *,
 			    size_t);
+int			 engine_ack(int, const char *,
+			    const struct aprs_message *);
 
 /* control.c */
 void	 control_init(int, int);
