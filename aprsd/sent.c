@@ -119,7 +119,14 @@ sent_note(const struct ax25_frame *f, int port, time_t now)
 int
 sent_lately(const struct ax25_frame *f, int port, time_t now)
 {
+	return sent_within(f, port, now, SENT_WINDOW);
+}
+
+/* As sent_lately(), for another number of seconds. */
+int
+sent_within(const struct ax25_frame *f, int port, time_t now, int window)
+{
 	const struct sent *s;
 
-	return (s = sent_find(f, port)) != NULL && now - s->time < SENT_WINDOW;
+	return (s = sent_find(f, port)) != NULL && now - s->time < window;
 }

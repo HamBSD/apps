@@ -100,6 +100,8 @@ static int	 engine_capabilities(const struct engine_port *, char *,
 static int	 engine_may_reply(struct engine_port *, const char *,
 		    const char *);
 static void	 engine_expire(int, short, void *);
+static int	 engine_unwrap(const struct ax25_frame *,
+		    struct aprsis_packet *, struct ax25_frame *);
 static int	 engine_frame(struct ax25_frame *, const struct ax25_addr *,
 		    const struct ax25_addr *, int, const char *, size_t);
 static enum filter_heard engine_heard(const struct ax25_frame *);
@@ -501,24 +503,61 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 }
 
 /*
+ * Get the packet that a third-party packet carries, with no path. p holds
+ * what orig points to. Returns 0 if there is none.
+ */
+static int
+engine_unwrap(const struct ax25_frame *f, struct aprsis_packet *p,
+    struct ax25_frame *orig)
+{
+	if (f->infolen == 0 || f->info[0] != '}' ||
+	    aprsis_parse((const char *)f->info + 1, f->infolen - 1, p) == -1)
+		return 0;
+	memset(orig, 0, sizeof(*orig));
+	if (!ax25_aton(p->src, &orig->src) || !ax25_aton(p->dst, &orig->dst))
+		return 0;
+	orig->ctrl = AX25_CTRL_UI;
+	orig->pid = AX25_PID_NOL3;
+	orig->info = (const uint8_t *)p->info;
+	orig->infolen = p->infolen;
+	return 1;
+}
+
+/*
  * Digipeat a frame heard on a port, on each port that answers a hop in its
  * path. A packet goes out on a port at most once in SENT_WINDOW seconds,
- * however many copies are heard, and one of our own never does.
+ * however many copies are heard, and one of our own never does. Nor does a
+ * message to this station, which has arrived.
+ *
+ * An IGate may send a packet back to RF that we digipeated. That is a copy in
+ * a third-party packet, and would reach nobody new on the same port. It can
+ * take longer than one from a digipeater.
  */
 static void
 engine_digipeat(struct engine_port *from, const struct ax25_frame *f,
     time_t now)
 {
+	struct aprsis_packet p;
+	struct aprs_message m;
 	struct engine_port *ep;
-	struct ax25_frame out;
+	struct ax25_frame orig, out;
+	const struct ax25_frame *pkt = f;
 
 	if (engine_own(&f->src))
+		return;
+	if (engine_unwrap(f, &p, &orig))
+		pkt = &orig;
+	if (pkt->infolen > 0 && pkt->info[0] == ':' &&
+	    aprs_parse_message((const char *)pkt->info, pkt->infolen,
+	    &m) == 0 && engine_own_call(m.addressee))
 		return;
 	TAILQ_FOREACH(ep, &eports, entry) {
 		if (!digi_path(ep->conf.digi, ep->conf.ndigi,
 		    &ep->conf.callsign, from->conf.id, f, &out))
 			continue;
-		if (engine_sent(ep, &out, now)) {
+		if (engine_sent(ep, &out, now) || (pkt == &orig &&
+		    (engine_tx_queued(ep, &orig) ||
+		    sent_within(&orig, ep->conf.id, now, ECHO_WINDOW)))) {
 			log_debug("port %s: packet from port %s sent lately, "
 			    "not digipeated again", ep->conf.name,
 			    from->conf.name);

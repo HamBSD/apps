@@ -27,5 +27,6 @@
 int	 sent_same(const struct ax25_frame *, const struct ax25_frame *);
 void	 sent_note(const struct ax25_frame *, int, time_t);
 int	 sent_lately(const struct ax25_frame *, int, time_t);
+int	 sent_within(const struct ax25_frame *, int, time_t, int);
 
 #endif /* SENT_H */

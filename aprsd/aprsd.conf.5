@@ -510,7 +510,12 @@ A packet is sent on each port at most once in 30 seconds, however many
 copies of it are heard.
 Packets from
 .Ic mycall
-and from the callsign of any port are not digipeated.
+and from the callsign of any port are not digipeated, and nor are messages to
+them.
+.Pp
+An IGate may send a packet from RF back to RF, inside a third-party packet.
+Such a copy is not digipeated on a port that sent the original in the last
+minute.
 .Ss Gating messages
 A port with
 .Ic gate from aprsis

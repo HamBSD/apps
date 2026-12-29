@@ -681,6 +681,27 @@ test_digipeat(void)
 	/* Our own is not, however it comes back. */
 	rf(vhf, "N0CALL-11", "OTHER*,WIDE2-1", S(">mine"));
 	SENT("");
+
+	/* Nor is a copy from an IGate, on a port that sent the original. */
+	lora->conf.digi[0] = *r;
+	lora->conf.ndigi = 1;
+	now += ECHO_WINDOW - 1;
+	rf(lora, "G4BBB", "WIDE1-1", S("}G4AAA>APRS,TCPIP,G4BBB*:>digi"));
+	SENT("lora: G4BBB>APRS,N0CALL-11*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n");
+	now += SENT_WINDOW;
+	rf(lora, "G4BBB", "WIDE1-1", S("}G4AAA>APRS,TCPIP,G4BBB*:>digi"));
+	SENT("vhf: G4BBB>APRS,N0CALL-10*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n"
+	    "lora: G4BBB>APRS,N0CALL-11*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n");
+	lora->conf.ndigi = 0;
+
+	/* Nor is a message to us, but one for another station is. */
+	rf(vhf, "G4AAA", "WIDE1-1", S(":N0CALL-10:hi"));
+	rf(vhf, "G4AAA", "WIDE1-1", S(":N0CALL-11:ack77"));
+	rf(vhf, "G4BBB", "WIDE1-1",
+	    S("}G4AAA>APRS,TCPIP,G4BBB*::N0CALL-10:hi"));
+	SENT("");
+	rf(vhf, "G4AAA", "WIDE1-1", S(":G4CCC    :hi"));
+	SENT("vhf: G4AAA>APRS,N0CALL-10*::G4CCC    :hi\n");
 	vhf->conf.ndigi = 0;
 	vhf->conf.gate_rf_to_is = 1;
 }

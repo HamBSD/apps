@@ -69,6 +69,8 @@ main(void)
 	CHECK(sent_lately(&a, 0, now + 29));
 	CHECK(!sent_lately(&a, 0, now + 30));
 	CHECK(sent_lately(&a, 1, now + 30));
+	CHECK(sent_within(&a, 0, now + 59, 60));
+	CHECK(!sent_within(&a, 0, now + 60, 60));
 	sent_note(&a, 0, now + 30);
 	CHECK(sent_lately(&a, 0, now + 59));
 	CHECK(!sent_lately(&a, 0, now + 60));
