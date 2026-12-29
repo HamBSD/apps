@@ -93,6 +93,7 @@ static void	 msg_heard(const char *, const struct aprs_message *,
 		    const struct route *);
 static struct msg_entry *msg_store(const char *, const struct aprs_message *,
 		    int, time_t);
+static void	 msg_answer(struct msg_entry *, int);
 static void	 msg_ack(struct msg_entry *, const struct aprs_message *,
 		    const struct route *);
 static void	 copy_text(char *, size_t, const char *, size_t);
@@ -475,17 +476,14 @@ msg_heard(const char *src, const struct aprs_message *m,
 		if (m->msgno[0] == '\0' || (e = msg_find(m->addressee, src,
 		    m->msgno, NULL)) == NULL)
 			return;
-		if (m->type == APRS_MSG_ACK)
-			e->acked = 1;
-		else
-			e->rejected = 1;
+		msg_answer(e, m->type == APRS_MSG_REJ);
 		return;
 	}
 	if (m->ackno[0] != '\0' && engine_own_call(m->addressee))
 		outbox_answered(src, m->ackno);
 	if (m->ackno[0] != '\0' &&
 	    (e = msg_find(m->addressee, src, m->ackno, NULL)) != NULL)
-		e->acked = 1;
+		msg_answer(e, 0);
 
 	if ((e = msg_find(src, m->addressee, m->msgno, m->text)) != NULL) {
 		e->time = r->time;
@@ -498,7 +496,22 @@ msg_heard(const char *src, const struct aprs_message *m,
 
 	e = msg_store(src, m, r->port, r->time);
 	e->is_count = r->port == PORT_APRSIS;
+	control_msg(e, MSG_NEW);
 	msg_ack(e, m, r);
+}
+
+/* An ack or a reject of a message was heard. */
+static void
+msg_answer(struct msg_entry *e, int rejected)
+{
+	int again = e->acked || e->rejected;
+
+	if (rejected)
+		e->rejected = 1;
+	else
+		e->acked = 1;
+	if (!again && engine_own_call(e->src))
+		control_msg(e, MSG_ANSWERED);
 }
 
 /* Keep a message, in place of the oldest if there is no room. */
@@ -527,7 +540,19 @@ msg_sent(const struct aprs_message *m, int port, time_t now)
 	char call[AX25_ADDRSTRLEN];
 
 	if (ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL)
-		msg_store(call, m, port, now);
+		control_msg(msg_store(call, m, port, now), MSG_NEW);
+}
+
+/* A message that this station sent was never answered. */
+void
+msg_failed(const struct aprs_message *m)
+{
+	const struct msg_entry *e;
+	char call[AX25_ADDRSTRLEN];
+
+	if (ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL &&
+	    (e = msg_find(call, m->addressee, m->msgno, m->text)) != NULL)
+		control_msg(e, MSG_FAILED);
 }
 
 /*

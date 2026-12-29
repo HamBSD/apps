@@ -68,6 +68,7 @@ struct ctl_conn {
 	uid_t			 uid;		/* of the peer */
 	int			 monitor;
 	char			 monitor_port[APRSD_PORT_NAME_MAX]; /* or "" */
+	char			 chat[STATION_NAME_MAX];	/* with, or "" */
 };
 
 static TAILQ_HEAD(, ctl_conn)	 conns = TAILQ_HEAD_INITIALIZER(conns);
@@ -85,7 +86,11 @@ static void	 control_station_list(struct ctl_conn *,
 		    const struct ctl_filter *);
 static void	 control_station_show(struct ctl_conn *,
 		    const struct ctl_filter *);
+static void	 msg_to_ctl(const struct msg_entry *, enum msg_event,
+		    struct ctl_msg *);
+static int	 msg_with(const struct msg_entry *, const char *);
 static void	 control_msg_list(struct ctl_conn *, const struct ctl_filter *);
+static void	 control_msg_chat(struct ctl_conn *, const struct ctl_filter *);
 static void	 control_port_list(struct ctl_conn *);
 static int	 control_port_reset(struct ctl_conn *,
 		    const struct ctl_filter *);
@@ -271,6 +276,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_STATION_LIST:
 	case IMSG_CTL_STATION_SHOW:
 	case IMSG_CTL_MSG_LIST:
+	case IMSG_CTL_MSG_CHAT:
 	case IMSG_CTL_MONITOR:
 	case IMSG_CTL_PORT_RESET:
 		if (imsg_get_data(imsg, &flt, sizeof(flt)) == -1) {
@@ -295,6 +301,9 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		break;
 	case IMSG_CTL_MSG_LIST:
 		control_msg_list(c, &flt);
+		break;
+	case IMSG_CTL_MSG_CHAT:
+		control_msg_chat(c, &flt);
 		break;
 	case IMSG_CTL_MSG_REPLY:
 		if (control_msg_reply(c, imsg) == -1)
@@ -407,6 +416,24 @@ control_station_show(struct ctl_conn *c, const struct ctl_filter *flt)
 }
 
 static void
+msg_to_ctl(const struct msg_entry *e, enum msg_event event,
+    struct ctl_msg *cm)
+{
+	memset(cm, 0, sizeof(*cm));
+	cm->event = event;
+	cm->own = engine_own_call(e->src);
+	cm->time = wall_time(e->time);
+	strlcpy(cm->port, port_name(e->port), sizeof(cm->port));
+	strlcpy(cm->src, e->src, sizeof(cm->src));
+	strlcpy(cm->addressee, e->msg.addressee, sizeof(cm->addressee));
+	strlcpy(cm->text, e->msg.text, sizeof(cm->text));
+	strlcpy(cm->msgno, e->msg.msgno, sizeof(cm->msgno));
+	cm->count = e->count;
+	cm->acked = e->acked;
+	cm->rejected = e->rejected;
+}
+
+static void
 control_msg_list(struct ctl_conn *c, const struct ctl_filter *flt)
 {
 	const struct msg_entry *e;
@@ -419,16 +446,53 @@ control_msg_list(struct ctl_conn *c, const struct ctl_filter *flt)
 		if (flt->port[0] != '\0' &&
 		    strcmp(port_name(e->port), flt->port) != 0)
 			continue;
-		memset(&cm, 0, sizeof(cm));
-		cm.time = wall_time(e->time);
-		strlcpy(cm.port, port_name(e->port), sizeof(cm.port));
-		strlcpy(cm.src, e->src, sizeof(cm.src));
-		strlcpy(cm.addressee, e->msg.addressee, sizeof(cm.addressee));
-		strlcpy(cm.text, e->msg.text, sizeof(cm.text));
-		strlcpy(cm.msgno, e->msg.msgno, sizeof(cm.msgno));
-		cm.count = e->count;
-		cm.acked = e->acked;
-		cm.rejected = e->rejected;
+		msg_to_ctl(e, MSG_KEPT, &cm);
+		imsg_compose_event(&c->iev, IMSG_CTL_MSG, 0, 0, -1, &cm,
+		    sizeof(cm));
+	}
+}
+
+/* Is a message between a callsign of this station and call? */
+static int
+msg_with(const struct msg_entry *e, const char *call)
+{
+	return (strcasecmp(e->src, call) == 0 &&
+	    engine_own_call(e->msg.addressee)) ||
+	    (strcasecmp(e->msg.addressee, call) == 0 &&
+	    engine_own_call(e->src));
+}
+
+/* Send the last messages with a station, the oldest first, and later ones. */
+static void
+control_msg_chat(struct ctl_conn *c, const struct ctl_filter *flt)
+{
+	const struct msg_entry *e, *last[CTL_CHAT_LAST];
+	struct ctl_msg cm;
+	int i, n = 0;
+
+	for (i = 0; n < CTL_CHAT_LAST && (e = msg_get(i)) != NULL; i++)
+		if (msg_with(e, flt->call))
+			last[n++] = e;
+	while (n > 0) {
+		msg_to_ctl(last[--n], MSG_KEPT, &cm);
+		imsg_compose_event(&c->iev, IMSG_CTL_MSG, 0, 0, -1, &cm,
+		    sizeof(cm));
+	}
+	strlcpy(c->chat, flt->call, sizeof(c->chat));
+}
+
+/* Something happened to a message: tell every client that chats about it. */
+void
+control_msg(const struct msg_entry *e, enum msg_event event)
+{
+	struct ctl_conn *c;
+	struct ctl_msg cm;
+
+	TAILQ_FOREACH(c, &conns, entry) {
+		if (c->chat[0] == '\0' || !msg_with(e, c->chat) ||
+		    imsgbuf_queuelen(&c->iev.ibuf) > CONTROL_MONITOR_QUEUE)
+			continue;
+		msg_to_ctl(e, event, &cm);
 		imsg_compose_event(&c->iev, IMSG_CTL_MSG, 0, 0, -1, &cm,
 		    sizeof(cm));
 	}

@@ -37,6 +37,7 @@
 #include "nettime.h"
 #include "shared.h"
 
+struct msg_entry;
 struct passwd;
 
 #define APRSD_CONF		"/etc/aprsd.conf"
@@ -288,6 +289,7 @@ int			 engine_ack(const struct route *, const char *,
 /* control.c */
 void	 control_init(int, int);
 void	 control_frame(const char *, int, const char *, size_t, time_t);
+void	 control_msg(const struct msg_entry *, enum msg_event);
 
 /* aprsis.c */
 __dead void	 aprsis_main(int, int, struct passwd *);

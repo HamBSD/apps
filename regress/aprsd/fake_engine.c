@@ -150,6 +150,11 @@ outbox_answered(const char *from, const char *msgno)
 }
 
 void
+control_msg(const struct msg_entry *e, enum msg_event event)
+{
+}
+
+void
 gps_init(const char *name)
 {
 }

@@ -17,7 +17,8 @@
 /*
  * What the engine sends when it hears something. It is linked with all the
  * code that it calls, except for the log and what talks to the other
- * processes. engine.c and outbox.c are included, to get at the ports and timers.
+ * processes. engine.c and outbox.c are included, to get at their ports and
+ * timers.
  */
 
 #include "engine.c"
@@ -33,6 +34,7 @@ static char		 shown[8192];	/* and shown to aprsctl monitor */
 static struct imsgev	 to_port, to_aprsis;
 static struct engine_port *vhf, *lora;
 static int		 fix;
+static int		 last_event;	/* enum msg_event */
 
 time_t
 getmonotime(void)
@@ -115,6 +117,13 @@ control_frame(const char *port, int sent, const char *line, size_t len,
 
 	snprintf(shown + used, sizeof(shown) - used, "%s: %s %.*s\n", port,
 	    sent ? "tx" : "rx", (int)len, line);
+}
+
+/* Note what aprsctl msg chat is told. */
+void
+control_msg(const struct msg_entry *e, enum msg_event event)
+{
+	last_event = event;
 }
 
 static struct engine_port *
@@ -428,10 +437,12 @@ test_outbox(void)
 	    "lora: N0CALL-10>APBSDD::G4OUT    :hi{99999\n");
 	CHECK_STR(msg_get(0)->src, "N0CALL-10");
 	CHECK(msg_ours(msg_get(0)) && !msg_get(0)->acked);
+	CHECK(last_event == MSG_NEW);
 	is("G4OUT>APRS,TCPIP*,qAC,T2::N0CALL-10:ack99999");
 	SENT("");
 	CHECK(TAILQ_EMPTY(&outbox) && noutbox == 0);
 	CHECK(msg_get(0)->acked);
+	CHECK(last_event == MSG_ANSWERED);
 
 	/* One heard here is sent there, and the numbers wrap. */
 	rf(vhf, "G4NEW", NULL, S(">here"));
@@ -463,6 +474,7 @@ test_outbox(void)
 	outbox_try(-1, 0, o);
 	SENT("");
 	CHECK(noutbox == 0 && !msg_get(0)->acked);
+	CHECK(last_event == MSG_FAILED);
 	CHECK(strstr(fake_logged, "not acked after 5 tries") != NULL);
 
 	/* A port may be asked for, and then every try is there. */

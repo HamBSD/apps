@@ -161,6 +161,7 @@ struct station		*station_find(int, const char *);
 const struct msg_entry	*msg_get(int);
 const struct route	*msg_route(const char *);
 void			 msg_sent(const struct aprs_message *, int, time_t);
+void			 msg_failed(const struct aprs_message *);
 int			 msg_ours(const struct msg_entry *);
 int			 msg_unanswered(const char *,
 			    const struct aprs_message *);

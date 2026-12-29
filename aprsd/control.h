@@ -29,8 +29,10 @@
  * The control protocol between aprsctl(8) and aprsd(8): imsg over a Unix
  * socket. Each request is answered by zero or more replies and then
  * IMSG_CTL_END, except IMSG_CTL_MONITOR, which streams frames until the
- * connection closes. aprsctl and aprsd are built from the same tree, so
- * the structures are sent as they are.
+ * connection closes. After IMSG_CTL_MSG_CHAT has been answered, an
+ * IMSG_CTL_MSG follows whenever something happens to a message with that
+ * station. aprsctl and aprsd are built from the same tree, so the structures
+ * are sent as they are.
  */
 
 #define APRSD_SOCKET		"/var/run/aprsd.sock"
@@ -52,8 +54,11 @@ enum ctl_imsg_type {
 	IMSG_CTL_BEACON_KILL,		/* aprsctl -> aprsd: ctl_beacon_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
-	IMSG_CTL_MSG_REPLY		/* aprsctl -> aprsd: ctl_reply */
+	IMSG_CTL_MSG_REPLY,		/* aprsctl -> aprsd: ctl_reply */
+	IMSG_CTL_MSG_CHAT		/* aprsctl -> aprsd: ctl_filter */
 };
+
+#define CTL_CHAT_LAST		3	/* messages shown from before a chat */
 
 /* The names of every port, with commas. */
 #define CTL_PORTS_MAX		(APRSD_MAX_PORTS * (APRSD_PORT_NAME_MAX + 1))
@@ -93,7 +98,8 @@ struct ctl_beacon {
 
 struct ctl_filter {
 	char		 port[APRSD_PORT_NAME_MAX];	/* "" for every port */
-	char		 call[STATION_NAME_MAX];	/* for station show */
+	char		 call[STATION_NAME_MAX];	/* for station show
+							   and msg chat */
 	int		 all;			/* msg list -a */
 };
 
@@ -127,6 +133,8 @@ struct ctl_station {
 };
 
 struct ctl_msg {
+	int		 event;			/* enum msg_event */
+	int		 own;			/* sent by this station */
 	time_t		 time;
 	char		 port[APRSD_PORT_NAME_MAX];
 	char		 src[STATION_NAME_MAX];

@@ -151,6 +151,7 @@ outbox_try(int fd, short event, void *arg)
 	if (o->tries >= OUTBOX_TRIES) {
 		log_info("message %s to %s not acked after %d tries",
 		    o->msg.msgno, o->msg.addressee, o->tries);
+		msg_failed(&o->msg);
 		outbox_drop(o);
 		return;
 	}

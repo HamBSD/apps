@@ -20,12 +20,17 @@
 
 #include <ctype.h>
 #include <err.h>
+#include <errno.h>
 #include <imsg.h>
+#include <limits.h>
 #include <locale.h>
+#include <poll.h>
+#include <signal.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <termios.h>
 #include <time.h>
 #include <unistd.h>
 #include <wchar.h>
@@ -45,17 +50,32 @@ static struct ctl_beacon_req	 breq;
 static struct ctl_reply		 reply;
 static int			 list_type = -1;	/* or -1 for all */
 
+/* For msg chat. */
+static struct termios		 tty_line;	/* as it was: a line at a time */
+static struct termios		 tty_key;	/* a key at a time, no echo */
+static volatile sig_atomic_t	 chat_quit;
+static volatile sig_atomic_t	 chat_cont;
+
 static __dead void	 usage(void);
 static void		 parse_args(int, char *[], struct ctl_filter *);
 static int		 show(struct imsg *, time_t, int *);
 static void		 show_station(const struct ctl_station *, time_t);
 static void		 show_station_long(const struct ctl_station *, time_t);
 static void		 show_msg(const struct ctl_msg *, time_t);
+static void		 chat(struct imsgbuf *, const char *);
+static void		 chat_signal(int);
+static void		 chat_tty(const struct termios *);
+static void		 chat_restore(void);
+static int		 chat_read(struct imsgbuf *);
+static void		 chat_write(struct imsgbuf *, const char *);
+static void		 chat_show(const struct ctl_msg *);
 static void		 add_flag(char *, size_t, int, const char *);
 static void		 show_port(const struct ctl_port *);
 static void		 show_frame(struct imsg *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
 static void		 parse_beacon(int, char *[]);
+static void		 parse_callsign(const char *, char *, size_t);
+static int		 parse_to(int, char *[]);
 static void		 parse_reply(int, char *[]);
 static int		 join_args(char *, size_t, int, char *[]);
 static void		 show_text(const char *);
@@ -73,6 +93,7 @@ usage(void)
 	    "\tstation show name\n"
 	    "\tmsg list [-a] [port]\n"
 	    "\tmsg reply [-p port] callsign text ...\n"
+	    "\tmsg chat [-p port] callsign\n"
 	    "\tport list\n"
 	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
@@ -108,7 +129,8 @@ main(int argc, char *argv[])
 	argv += optind;
 	parse_args(argc, argv, &flt);
 
-	if (pledge("stdio unix", NULL) == -1)
+	if (pledge(request == IMSG_CTL_MSG_CHAT ? "stdio unix tty" :
+	    "stdio unix", NULL) == -1)
 		err(1, "pledge");
 
 	memset(&sun, 0, sizeof(sun));
@@ -121,7 +143,8 @@ main(int argc, char *argv[])
 	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1)
 		err(1, "connect: %s", sockname);
 
-	if (pledge("stdio", NULL) == -1)
+	if (pledge(request == IMSG_CTL_MSG_CHAT ? "stdio tty" : "stdio",
+	    NULL) == -1)
 		err(1, "pledge");
 
 	if (imsgbuf_init(&ibuf, fd) == -1)
@@ -136,6 +159,10 @@ main(int argc, char *argv[])
 		n = imsg_compose(&ibuf, request, 0, 0, -1, &flt, sizeof(flt));
 	if (n == -1 || imsgbuf_flush(&ibuf) == -1)
 		err(1, "send request");
+	if (request == IMSG_CTL_MSG_CHAT) {
+		chat(&ibuf, flt.call);
+		return 0;
+	}
 
 	while (!done) {
 		if ((n = imsgbuf_read(&ibuf)) == -1)
@@ -194,6 +221,14 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 			return;
 		if (i != argc - 1)
 			usage();
+	} else if (strcmp(argv[0], "msg") == 0 && argc >= 3 &&
+	    strcmp(argv[1], "chat") == 0) {
+		if (parse_to(argc, argv) != argc)
+			usage();
+		request = IMSG_CTL_MSG_CHAT;
+		strlcpy(flt->call, reply.to, sizeof(flt->call));
+		strlcpy(flt->port, reply.port, sizeof(flt->port));
+		return;
 	} else if (strcmp(argv[0], "msg") == 0 && argc >= 4 &&
 	    strcmp(argv[1], "reply") == 0) {
 		parse_reply(argc, argv);
@@ -286,30 +321,51 @@ join_args(char *buf, size_t size, int argc, char *argv[])
 	return 0;
 }
 
-/* Parse the arguments of msg reply. */
+/* Take the callsign to send messages to, in either case. */
 static void
-parse_reply(int argc, char *argv[])
+parse_callsign(const char *arg, char *call, size_t size)
 {
 	char *p;
+
+	if (strlcpy(call, arg, size) >= size)
+		errx(1, "invalid callsign: %s", arg);
+	for (p = call; *p != '\0'; p++)
+		*p = toupper((unsigned char)*p);
+	if (!aprs_addressee_valid(call))
+		errx(1, "invalid callsign: %s", arg);
+}
+
+/*
+ * Parse where msg reply or msg chat sends to. Returns the index of the next
+ * argument.
+ */
+static int
+parse_to(int argc, char *argv[])
+{
 	int i = 2;
 
-	request = IMSG_CTL_MSG_REPLY;
 	memset(&reply, 0, sizeof(reply));
 	if (strcmp(argv[i], "-p") == 0) {
-		if (argc < 6)
+		if (argc < 5)
 			usage();
 		if (argv[3][0] == '\0' || strlcpy(reply.port, argv[3],
 		    sizeof(reply.port)) >= sizeof(reply.port))
 			errx(1, "invalid port: %s", argv[3]);
 		i += 2;
 	}
-	if (strlcpy(reply.to, argv[i], sizeof(reply.to)) >= sizeof(reply.to))
-		errx(1, "invalid callsign: %s", argv[i]);
-	for (p = reply.to; *p != '\0'; p++)
-		*p = toupper((unsigned char)*p);
-	if (!aprs_addressee_valid(reply.to))
-		errx(1, "invalid callsign: %s", argv[i]);
-	i++;
+	parse_callsign(argv[i], reply.to, sizeof(reply.to));
+	return i + 1;
+}
+
+/* Parse the arguments of msg reply. */
+static void
+parse_reply(int argc, char *argv[])
+{
+	int i;
+
+	request = IMSG_CTL_MSG_REPLY;
+	if ((i = parse_to(argc, argv)) == argc)
+		usage();
 	if (join_args(reply.text, sizeof(reply.text), argc - i, argv + i) ==
 	    -1 || !aprs_msg_text_valid(reply.text))
 		errx(1, "a message is 1 to %d printable characters, without "
@@ -501,6 +557,176 @@ show_msg(const struct ctl_msg *cm, time_t now)
 	    cm->port, cm->src, cm->addressee,
 	    cm->msgno[0] != '\0' ? cm->msgno : "-", ack);
 	show_text(cm->text);
+	printf("\n");
+}
+
+/*
+ * Show the last messages with a station and then new ones as they come, until
+ * q is pressed. Enter starts a line with a message to send. What comes while
+ * it is being typed is shown after it.
+ */
+static void
+chat(struct imsgbuf *ibuf, const char *call)
+{
+	struct sigaction sa;
+	struct pollfd pfd[2];
+	char key;
+
+	if (tcgetattr(STDIN_FILENO, &tty_line) == -1)
+		err(1, "msg chat needs a terminal");
+	tty_key = tty_line;
+	tty_key.c_lflag &= ~(ICANON | ECHO);
+	tty_key.c_cc[VMIN] = 1;
+	tty_key.c_cc[VTIME] = 0;
+
+	/* With no SA_RESTART, so that poll and read return. */
+	memset(&sa, 0, sizeof(sa));
+	sigemptyset(&sa.sa_mask);
+	sa.sa_handler = chat_signal;
+	if (sigaction(SIGINT, &sa, NULL) == -1 ||
+	    sigaction(SIGTERM, &sa, NULL) == -1 ||
+	    sigaction(SIGHUP, &sa, NULL) == -1 ||
+	    sigaction(SIGCONT, &sa, NULL) == -1)
+		err(1, "sigaction");
+	if (atexit(chat_restore) == -1)
+		err(1, "atexit");
+	chat_tty(&tty_key);
+
+	printf("Messages with %s: Enter to write one, q to quit\n", call);
+	pfd[0].fd = STDIN_FILENO;
+	pfd[1].fd = ibuf->fd;
+	pfd[0].events = pfd[1].events = POLLIN;
+	while (!chat_quit) {
+		fflush(stdout);
+		if (chat_cont) {
+			chat_cont = 0;
+			chat_tty(&tty_key);
+		}
+		if (poll(pfd, 2, -1) == -1) {
+			if (errno == EINTR)
+				continue;
+			err(1, "poll");
+		}
+		if (pfd[1].revents != 0 && chat_read(ibuf) == -1)
+			errx(1, "aprsd closed the connection");
+		if (pfd[0].revents == 0)
+			continue;
+		if (read(STDIN_FILENO, &key, 1) != 1) {
+			if (errno == EINTR)
+				continue;
+			break;
+		}
+		if (key == 'q')
+			break;
+		if (key == '\n' || key == '\r')
+			chat_write(ibuf, call);
+	}
+}
+
+static void
+chat_signal(int sig)
+{
+	if (sig == SIGCONT)
+		chat_cont = 1;
+	else
+		chat_quit = 1;
+}
+
+static void
+chat_tty(const struct termios *t)
+{
+	if (tcsetattr(STDIN_FILENO, TCSADRAIN, t) == -1)
+		err(1, "tcsetattr");
+}
+
+static void
+chat_restore(void)
+{
+	tcsetattr(STDIN_FILENO, TCSADRAIN, &tty_line);
+}
+
+/* Show what aprsd has sent. Returns -1 if it has closed the connection. */
+static int
+chat_read(struct imsgbuf *ibuf)
+{
+	struct imsg imsg;
+	struct ctl_msg cm;
+	int header = 0, n;
+
+	if ((n = imsgbuf_read(ibuf)) == -1)
+		err(1, "read");
+	if (n == 0)
+		return -1;
+	for (;;) {
+		if ((n = imsgbuf_get(ibuf, &imsg)) == -1)
+			err(1, "imsgbuf_get");
+		if (n == 0)
+			return 0;
+		if (imsg_get_type(&imsg) == IMSG_CTL_MSG) {
+			if (imsg_get_data(&imsg, &cm, sizeof(cm)) == -1)
+				errx(1, "bad reply");
+			cm.src[sizeof(cm.src) - 1] = '\0';
+			cm.addressee[sizeof(cm.addressee) - 1] = '\0';
+			cm.text[sizeof(cm.text) - 1] = '\0';
+			chat_show(&cm);
+		} else		/* the end of a reply, or an error */
+			show(&imsg, time(NULL), &header);
+		imsg_free(&imsg);
+	}
+}
+
+/* Let a message be typed, and send it. An empty one is not sent. */
+static void
+chat_write(struct imsgbuf *ibuf, const char *call)
+{
+	char line[MAX_INPUT + 1];
+	ssize_t n;
+
+	chat_tty(&tty_line);
+	printf("%s> ", call);
+	fflush(stdout);
+	/* The terminal is as it should be after SIGCONT, so read again. */
+	while ((n = read(STDIN_FILENO, line, sizeof(line) - 1)) == -1 &&
+	    errno == EINTR && !chat_quit)
+		;
+	chat_tty(&tty_key);
+	if (chat_quit || n <= 0) {
+		printf("\n");
+		return;
+	}
+	line[n] = '\0';
+	line[strcspn(line, "\n")] = '\0';
+	if (line[0] == '\0')
+		return;
+	if (!aprs_msg_text_valid(line)) {
+		warnx("not sent: a message is 1 to %d printable characters, "
+		    "without {, | or ~", APRS_MSG_TEXT_MAX);
+		return;
+	}
+	strlcpy(reply.text, line, sizeof(reply.text));
+	if (imsg_compose(ibuf, IMSG_CTL_MSG_REPLY, 0, 0, -1, &reply,
+	    sizeof(reply)) == -1 || imsgbuf_flush(ibuf) == -1)
+		err(1, "send request");
+}
+
+static void
+chat_show(const struct ctl_msg *cm)
+{
+	const char *answer;
+	char tbuf[16];
+	time_t t;
+
+	answer = cm->rejected ? "rejected" : cm->acked ? "acked" : "not acked";
+	t = (cm->event == MSG_KEPT || cm->event == MSG_NEW) ? cm->time :
+	    time(NULL);
+	strftime(tbuf, sizeof(tbuf), "%H:%M:%S", localtime(&t));
+	if (cm->event == MSG_ANSWERED || cm->event == MSG_FAILED)
+		printf("%s %s by %s: ", tbuf, answer, cm->addressee);
+	else
+		printf("%s %s: ", tbuf, cm->src);
+	show_text(cm->text);
+	if (cm->event == MSG_KEPT && cm->own)
+		printf(" (%s)", answer);
 	printf("\n");
 }
 

@@ -39,6 +39,14 @@ enum station_kind {
 	STATION_ITEM
 };
 
+/* Why aprsctl is told about a message. */
+enum msg_event {
+	MSG_KEPT,			/* it was asked for */
+	MSG_NEW,			/* it was just heard or sent */
+	MSG_ANSWERED,			/* ours was acked or rejected */
+	MSG_FAILED			/* ours will not be repeated */
+};
+
 #define BEACON_MAX		64	/* beacons, objects and items at once */
 
 enum beacon_type {

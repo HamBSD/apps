@@ -125,6 +125,24 @@ Until it is acknowledged or rejected, it is sent up to 5 times in 7.5 minutes,
 with a longer wait after each.
 .Cm msg list
 shows whether it was acknowledged.
+.It Cm msg chat Oo Fl p Ar port Oc Ar callsign
+Exchange messages with one station on a terminal.
+The last messages to and from
+.Ar callsign ,
+at most 3, are shown first, and then new ones as they arrive.
+.Pp
+Press Enter to write a message, and Enter again to send it, as
+.Cm msg reply
+does.
+Messages that arrive in between are shown once it is sent.
+Enter on an empty line sends nothing.
+Press
+.Ic q
+to quit, when not writing a message.
+.Pp
+It is shown when the other station acknowledges or rejects a message, and when
+.Xr aprsd 8
+stops repeating one that was not answered.
 .It Cm port list
 List the ports, and
 .Cm aprsis
