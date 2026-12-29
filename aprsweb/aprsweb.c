@@ -62,6 +62,7 @@ static int		 on_rf(const struct ctl_station *);
 static int		 is_shown(const struct ctl_station *);
 static int		 is_ours(const struct ctl_station *);
 static const struct ctl_beacon *own_position(void);
+static const char	*own_status(void);
 static const char	*kind_name(int);
 static const char	*beacon_name(int);
 static void		 all_link(const char *);
@@ -388,7 +389,7 @@ page_json(void)
 {
 	const struct ctl_beacon *cb;
 	const struct ctl_station *cs;
-	const char *name, *sep = "";
+	const char *name, *sep = "", *status;
 	size_t i;
 
 	connect_aprsd();
@@ -406,6 +407,8 @@ page_json(void)
 		    cs->symtable, cs->symcode, cs->comment);
 		printf(",\"rf\":%s,\"port\":", on_rf(cs) ? "true" : "false");
 		text_json(cs->port);
+		printf(",\"status\":");
+		text_json(cs->status);
 		printf(",\"id\":\"");
 		text_url(cs->call);
 		printf("\",\"range\":");
@@ -424,11 +427,16 @@ page_json(void)
 			continue;
 		printf("%s{", sep);
 		name = cb->name;
+		status = "";
 		/* APRS-IS is always listed last, with mycall as callsign. */
 		if (cb->type == BEACON_POSITION && nports > 0)
 			name = ports[nports - 1].callsign;
+		if (cb->type == BEACON_POSITION)
+			status = own_status();
 		json_place(beacon_name(cb->type), name, cb->lat, cb->lon,
 		    cb->symtable, cb->symcode, cb->text);
+		printf(",\"status\":");
+		text_json(status);
 		printf(",\"gps\":%s}\n", cb->sensor[0] == '\0' ? "null" :
 		    cb->fix ? "true" : "false");
 		sep = ",";
@@ -685,6 +693,17 @@ own_position(void)
 		if (beacons[i].type == BEACON_POSITION && beacons[i].has_pos)
 			return &beacons[i];
 	return NULL;
+}
+
+static const char *
+own_status(void)
+{
+	size_t i;
+
+	for (i = 0; i < nbeacons; i++)
+		if (beacons[i].type == BEACON_STATUS)
+			return beacons[i].text;
+	return "";
 }
 
 static const char *

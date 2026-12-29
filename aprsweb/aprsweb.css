@@ -53,6 +53,14 @@ td.n {
 	stroke: #fff;
 }
 
+.comment {
+	color: #1b5e20;
+}
+
+.status {
+	color: #6a1b9a;
+}
+
 .leaflet-tooltip {
 	font-size: 11px;
 	padding: 0 4px;

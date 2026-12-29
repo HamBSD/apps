@@ -83,8 +83,10 @@
 		var el = document.createElement('div');
 
 		function line(text) {
-			el.appendChild(document.createElement('div'))
-			    .textContent = text;
+			var row = document.createElement('div');
+
+			row.textContent = text;
+			return el.appendChild(row);
 		}
 
 		if (type === 'own')
@@ -98,7 +100,9 @@
 		}
 		line('Symbol ' + place.symbol);
 		if (place.text)
-			line(place.text);
+			line('C: ' + place.text).className = 'comment';
+		if (place.status)
+			line('S: ' + place.status).className = 'status';
 		if (type === 'own') {
 			line('Sent by this station');
 			if (place.gps !== null)
