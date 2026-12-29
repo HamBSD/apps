@@ -65,6 +65,9 @@ enum object_kind {
 	OBJECT_MOBILE
 };
 
+/* The longest to give an object to another station for, and the default. */
+#define OBJECT_GIVE_HOURS	9
+
 /* In a request: leave the kind as it was, or temporary for a new object. */
 #define OBJECT_KIND_ANY	(-1)
 

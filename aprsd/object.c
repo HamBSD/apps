@@ -39,11 +39,17 @@
 
 static struct beacon	*object_ours(const char *);
 static void		 object_keep(struct beacon_conf *);
+static void		 object_not_given(struct beacon_conf *);
+static void		 object_set_given(struct beacon_conf *,
+			    const struct object_req *);
+static int		 object_over(const struct beacon *);
 static void		 object_default(struct beacon_conf *, const char *);
 static void		 object_set(struct beacon_conf *,
 			    const struct object_req *);
 static int		 object_name_free(const struct beacon_conf *, int,
 			    char *, size_t);
+static int		 object_can_give(const struct beacon_conf *, char *,
+			    size_t);
 static int		 object_theirs(const char *, int, struct beacon_other *);
 
 /* Find one of our objects, replaced or not, unless it is being killed. */
@@ -61,9 +67,30 @@ static void
 object_keep(struct beacon_conf *bc)
 {
 	bc->from[0] = '\0';
+	if (bc->managed)
+		bc->expires = 0;
 	bc->managed = 0;
 	bc->every = 0;
+}
+
+/* Send an object ourselves, if it was given to another station. */
+static void
+object_not_given(struct beacon_conf *bc)
+{
+	bc->give[0] = '\0';
 	bc->expires = 0;
+}
+
+/* Give an object to a station for some hours, or for the most there can be. */
+static void
+object_set_given(struct beacon_conf *bc, const struct object_req *req)
+{
+	int hours = req->hours;
+
+	if (hours < 1 || hours > OBJECT_GIVE_HOURS)
+		hours = OBJECT_GIVE_HOURS;
+	strlcpy(bc->give, req->to, sizeof(bc->give));
+	bc->expires = getmonotime() + hours * 3600;
 }
 
 /*
@@ -90,6 +117,57 @@ object_default(struct beacon_conf *bc, const char *name)
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if (ep->conf.reports)
 			bc->ports |= 1U << ep->conf.id;
+}
+
+/*
+ * Can an object be given to the station that is named in it? That has to hear
+ * the request on RF, and be first in the path. Returns 1, or 0 with the reason
+ * in err.
+ */
+static int
+object_can_give(const struct beacon_conf *bc, char *err, size_t errlen)
+{
+	struct ax25_addr a;
+	struct engine_port *ep;
+	int n = 0;
+
+	if (!ax25_aton(bc->give, &a) || engine_own_call(bc->give)) {
+		snprintf(err, errlen, "invalid callsign to give to");
+		return 0;
+	}
+	if (bc->kind == OBJECT_PERMANENT) {
+		snprintf(err, errlen, "a permanent object cannot be given to "
+		    "another station");
+		return 0;
+	}
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		if (!(bc->ports & (1U << ep->conf.id)) || ep->conf.rxonly)
+			continue;
+		n++;
+		if ((bc->has_path ? bc->npath : ep->conf.npath) ==
+		    AX25_MAX_DIGIS) {
+			snprintf(err, errlen, "the path on port %s has no "
+			    "room for %s", ep->conf.name, bc->give);
+			return 0;
+		}
+	}
+	if (n == 0) {
+		snprintf(err, errlen, "an object that is not sent on a port "
+		    "cannot be given to another station");
+		return 0;
+	}
+	return 1;
+}
+
+/*
+ * Is the time over that an object was given for? The other station does not
+ * send it any more, and nor do we until the operator says so.
+ */
+static int
+object_over(const struct beacon *b)
+{
+	return beacon_adopted(b) && b->conf.give[0] != '\0' &&
+	    getmonotime() >= b->conf.expires;
 }
 
 /* Set the kind, ports and path, where they are given. */
@@ -150,7 +228,8 @@ object_name_free(const struct beacon_conf *bc, int force, char *err,
 		    bc->name, owner);
 		return 0;
 	}
-	if (!force && (owner = object_other(bc->name, 0)) != NULL) {
+	if (!force && (b == NULL || !beacon_adopted(b)) &&
+	    (owner = object_other(bc->name, 0)) != NULL) {
 		snprintf(err, errlen, "%s is sent by %s: use -f to take the "
 		    "name over", bc->name, owner);
 		return 0;
@@ -162,10 +241,25 @@ object_name_free(const struct beacon_conf *bc, int force, char *err,
 int
 object_add(const struct object_req *req, char *err, size_t errlen)
 {
+	struct beacon *b;
 	struct beacon_conf bc;
+	struct beacon_other o;
+	char why[128];
+	int adopted = 0;
 
+	if ((b = object_ours(req->name)) != NULL && beacon_adopted(b)) {
+		adopted = 1;
+		o = b->other;
+	}
 	object_default(&bc, req->name);
 	object_set(&bc, req);
+	if (req->to[0] != '\0') {
+		object_set_given(&bc, req);
+		if (!object_can_give(&bc, err, errlen))
+			return -1;
+	} else if (bc.expires <= getmonotime() ||
+	    !object_can_give(&bc, why, sizeof(why)))
+		object_not_given(&bc);
 	bc.lat = req->lat;
 	bc.lon = req->lon;
 	bc.symtable = req->symtable;
@@ -173,7 +267,11 @@ object_add(const struct object_req *req, char *err, size_t errlen)
 	strlcpy(bc.text, req->text, sizeof(bc.text));
 	if (!object_name_free(&bc, req->force, err, errlen))
 		return -1;
-	return beacon_add(&bc, 1, err, errlen);
+	if (beacon_add(&bc, 1, err, errlen) == -1)
+		return -1;
+	if (adopted)
+		beacon_after(b, &o);
+	return 0;
 }
 
 /*
@@ -183,9 +281,11 @@ object_add(const struct object_req *req, char *err, size_t errlen)
 int
 object_move(const struct object_req *req, char *err, size_t errlen)
 {
-	const struct beacon *b;
+	struct beacon *b;
 	struct beacon_conf bc;
+	struct beacon_other o;
 	const char *owner;
+	int replaced;
 
 	if ((b = object_ours(req->name)) == NULL) {
 		snprintf(err, errlen, "no such object");
@@ -201,15 +301,29 @@ object_move(const struct object_req *req, char *err, size_t errlen)
 		    req->name, owner);
 		return -1;
 	}
+	if (object_over(b)) {
+		snprintf(err, errlen, "the time that %s was given to %s for "
+		    "is over: restore it or give it again first", req->name,
+		    b->conf.give);
+		return -1;
+	}
+	o = b->other;
+	replaced = b->replaced;
 	object_default(&bc, req->name);
-	if (b->replaced) {
-		beacon_copy(&bc, &b->other);
+	if (replaced) {
+		beacon_copy(&bc, &o);
 		object_keep(&bc);
 		bc.set = 0;
 	}
+	if (bc.expires <= getmonotime())
+		object_not_given(&bc);
 	bc.lat = req->lat;
 	bc.lon = req->lon;
-	return beacon_add(&bc, 1, err, errlen);
+	if (beacon_add(&bc, 1, err, errlen) == -1)
+		return -1;
+	if (replaced)
+		beacon_after(b, &o);
+	return 0;
 }
 
 /*
@@ -323,6 +437,7 @@ object_adopt(const struct object_req *req, char *err, size_t errlen)
 	}
 	object_default(&bc, req->name);
 	object_set(&bc, req);
+	object_not_given(&bc);
 	beacon_copy(&bc, &o);
 	return beacon_add(&bc, 1, err, errlen);
 }
@@ -353,7 +468,40 @@ object_restore(const char *name, char *err, size_t errlen)
 	}
 	bc = b->conf;
 	object_keep(&bc);
+	object_not_given(&bc);
 	return beacon_add(&bc, 1, err, errlen);
+}
+
+/*
+ * Ask another station's object manager to adopt an object of ours for some
+ * hours, or to send it for longer if it has. Until we hear that it has, we
+ * still send it, and beacon.c makes that the request. Returns 0, or -1 with the
+ * reason in err.
+ */
+int
+object_give(const struct object_req *req, char *err, size_t errlen)
+{
+	const struct beacon *b;
+	struct beacon_conf bc;
+
+	if ((b = object_ours(req->name)) == NULL) {
+		snprintf(err, errlen, "no such object");
+		return -1;
+	}
+	if (b->replaced && !beacon_adopted(b)) {
+		snprintf(err, errlen, "%s was %s by %s: restore or adopt it "
+		    "first", req->name, b->other.alive ? "replaced" : "killed",
+		    b->other.owner);
+		return -1;
+	}
+	bc = b->conf;
+	object_keep(&bc);
+	object_set_given(&bc, req);
+	if (!object_can_give(&bc, err, errlen) ||
+	    beacon_add(&bc, 0, err, errlen) == -1)
+		return -1;
+	log_info("object %s given to %s", bc.name, bc.give);
+	return 0;
 }
 
 /*

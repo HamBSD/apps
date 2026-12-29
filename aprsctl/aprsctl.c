@@ -113,13 +113,14 @@ usage(void)
 	    "\tbeacon list\n"
 	    "\tposition set lat lon [altitude metres]\n"
 	    "\tobject list\n"
-	    "\tobject add [-f] [-p port] [-v path] [kind] name lat lon symbol\n"
-	    "\t    [comment ...]\n"
+	    "\tobject add [-f] [-g callsign [-e hours]] [-p port] [-v path]\n"
+	    "\t    [kind] name lat lon symbol [comment ...]\n"
 	    "\tobject move name lat lon\n"
 	    "\tobject kill [-f] name\n"
 	    "\tobject rm name\n"
 	    "\tobject adopt [kind] name\n"
 	    "\tobject restore name\n"
+	    "\tobject give [-e hours] callsign name\n"
 	    "\tobject msg callsign name\n", __progname);
 	exit(1);
 }
@@ -306,13 +307,23 @@ parse_kind(const char *arg)
 static int
 parse_object_opts(int argc, char *argv[], const char *opts)
 {
+	const char *errstr;
 	int ch, none = 0;
 
 	optreset = optind = 1;
 	while ((ch = getopt(argc - 1, argv + 1, opts)) != -1) {
 		switch (ch) {
+		case 'e':
+			oreq.hours = strtonum(optarg, 1, OBJECT_GIVE_HOURS,
+			    &errstr);
+			if (errstr != NULL)
+				errx(1, "hours is %s: %s", errstr, optarg);
+			break;
 		case 'f':
 			oreq.force = 1;
+			break;
+		case 'g':
+			parse_callsign(optarg, oreq.to, sizeof(oreq.to));
 			break;
 		case 'p':
 			oreq.has_ports = 1;
@@ -356,6 +367,7 @@ parse_object(int argc, char *argv[])
 	} cmds[] = {
 		{ "add",	IMSG_CTL_OBJECT_ADD,		4, 0 },
 		{ "adopt",	IMSG_CTL_OBJECT_ADOPT,		1, 1 },
+		{ "give",	IMSG_CTL_OBJECT_GIVE,		2, 2 },
 		{ "kill",	IMSG_CTL_OBJECT_KILL,		1, 1 },
 		{ "move",	IMSG_CTL_OBJECT_MOVE,		3, 3 },
 		{ "msg",	IMSG_CTL_OBJECT_MSG,		2, 2 },
@@ -385,7 +397,9 @@ parse_object(int argc, char *argv[])
 
 	i = 2;
 	if (request == IMSG_CTL_OBJECT_ADD)
-		i = parse_object_opts(argc, argv, "fp:v:");
+		i = parse_object_opts(argc, argv, "e:fg:p:v:");
+	else if (request == IMSG_CTL_OBJECT_GIVE)
+		i = parse_object_opts(argc, argv, "e:");
 	else if (request == IMSG_CTL_OBJECT_KILL)
 		i = parse_object_opts(argc, argv, "f");
 	if (i < argc && (request == IMSG_CTL_OBJECT_ADD ||
@@ -396,8 +410,11 @@ parse_object(int argc, char *argv[])
 	argv += i;
 	if (argc < min || (max != 0 && argc > max))
 		usage();
+	if (request == IMSG_CTL_OBJECT_ADD && oreq.hours != 0 &&
+	    oreq.to[0] == '\0')
+		errx(1, "-e needs -g");
 
-	if (request == IMSG_CTL_OBJECT_MSG) {
+	if (request == IMSG_CTL_OBJECT_GIVE || request == IMSG_CTL_OBJECT_MSG) {
 		parse_callsign(argv[0], oreq.to, sizeof(oreq.to));
 		argv++;
 	}
@@ -598,6 +615,7 @@ show(struct imsg *imsg, time_t now, int *header)
 		cb.ports[sizeof(cb.ports) - 1] = '\0';
 		cb.path[sizeof(cb.path) - 1] = '\0';
 		cb.other[sizeof(cb.other) - 1] = '\0';
+		cb.give[sizeof(cb.give) - 1] = '\0';
 		cb.from[sizeof(cb.from) - 1] = '\0';
 		if (objects_only && cb.type != BEACON_OBJECT)
 			return 0;
@@ -1046,7 +1064,8 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	note[0] = '\0';
 	if (cb->replaced) {
 		snprintf(buf, sizeof(buf), "%s by %s",
-		    cb->other_killed ? "killed" : "replaced", cb->other);
+		    cb->other_killed ? "killed" : cb->adopted ? "adopted" :
+		    "replaced", cb->other);
 		add_note(note, sizeof(note), buf);
 	} else if (cb->killed)
 		add_note(note, sizeof(note), "killed");
@@ -1054,7 +1073,13 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		snprintf(buf, sizeof(buf), "adopted from %s", cb->from);
 		add_note(note, sizeof(note), buf);
 	}
-	if (cb->expires != 0 && !cb->killed) {
+	if (cb->give[0] != '\0') {
+		snprintf(buf, sizeof(buf), "%s asked to adopt it", cb->give);
+		add_note(note, sizeof(note), buf);
+	}
+	if (cb->replaced && cb->expires != 0 && cb->expires <= now)
+		add_note(note, sizeof(note), "its time is over");
+	else if (cb->expires != 0 && !cb->killed) {
 		snprintf(buf, sizeof(buf), "for %s more", fmt_age(now,
 		    cb->expires > now ? cb->expires : now));
 		add_note(note, sizeof(note), buf);

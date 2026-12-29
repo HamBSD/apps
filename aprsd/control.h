@@ -56,6 +56,7 @@ enum ctl_imsg_type {
 	IMSG_CTL_OBJECT_RM,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_ADOPT,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_RESTORE,	/* aprsctl -> aprsd: ctl_object_req */
+	IMSG_CTL_OBJECT_GIVE,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_OBJECT_MSG,		/* aprsctl -> aprsd: ctl_object_req */
 	IMSG_CTL_BEACON,		/* aprsd -> aprsctl: ctl_beacon */
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
@@ -73,6 +74,7 @@ enum ctl_imsg_type {
 struct ctl_object_req {
 	char		 name[APRS_NAME_MAX + 1];
 	char		 to[STATION_NAME_MAX];
+	int		 hours;
 	int		 kind;			/* enum object_kind, or
 						   OBJECT_KIND_ANY */
 	int		 force;
@@ -119,6 +121,8 @@ struct ctl_beacon {
 	int		 replaced;		/* by another station */
 	int		 other_killed;		/* which killed it */
 	char		 other[STATION_NAME_MAX];
+	int		 adopted;		/* it sends the same */
+	char		 give[STATION_NAME_MAX]; /* whom we ask to, or "" */
 	char		 from[STATION_NAME_MAX]; /* if adopted, or "" */
 	time_t		 expires;		/* 0 if never */
 };

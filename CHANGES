@@ -12,6 +12,8 @@
   "object-manager" block; without one, any station that hears this one can ask
   for that unless there is "object-manager disable"
 - aprsctl: add "object move"
+- aprsctl: add "object give" and "object add -g", which ask the object manager
+  of another station to adopt an object
 - aprsctl: add "object msg", which shows an object to one station in a message
 - aprsd: list objects and items that are sent in messages, whoever they are to
 - aprsd: keep permanent objects of the same name from different stations

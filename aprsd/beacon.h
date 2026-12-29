@@ -83,12 +83,16 @@ struct beacon_conf {
 	int			 npath;
 	struct ax25_addr	 path[AX25_MAX_DIGIS];
 
+	/* Whom an object of ours was given to, or "": see object_give(). */
+	char			 give[STATION_NAME_MAX];
+
 	/* An object that was adopted. */
 	char			 from[STATION_NAME_MAX]; /* whose, or "" */
 	int			 managed;	/* by the object manager */
 	int			 every;		/* seconds between repeats, if
 						   the net time is shorter */
-	time_t			 expires;	/* from getmonotime(), or 0 */
+	time_t			 expires;	/* from getmonotime(), or 0;
+						   also of one given away */
 };
 TAILQ_HEAD(beacon_conf_head, beacon_conf);
 
@@ -142,6 +146,12 @@ struct beacon {
 	int			 again;		/* times that it was adopted
 						   with no change since */
 
+	/*
+	 * If we changed an object that another station was sending, who that
+	 * was: see beacon_not_yet(). It sent what is in before.
+	 */
+	char			 other_was[STATION_NAME_MAX];
+
 	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
 	time_t			 last;
 
@@ -183,6 +193,10 @@ void			 beacon_copy(struct beacon_conf *,
 			    const struct beacon_other *);
 int			 beacon_same(const struct beacon_conf *,
 			    const struct beacon_other *);
+int			 beacon_adopted(const struct beacon *);
+void			 beacon_after(struct beacon *,
+			    const struct beacon_other *);
+int			 beacon_asks(const struct beacon *);
 void			 beacon_taken(const char *, const struct aprs_packet *);
 struct beacon		*beacon_first(void);
 struct beacon		*beacon_next(struct beacon *);

@@ -29,12 +29,14 @@
 /*
  * An object to add, or to replace the one of the same name with. Adopting one
  * uses only the name, kind, ports and path, moving one the name and position,
- * killing one the name and force, and sending one in a message the name and to.
+ * killing one the name and force, giving one the name, to and hours, and sending
+ * one in a message the name and to.
  */
 struct object_req {
 	char			 name[APRS_NAME_MAX + 1];
 	char			 to[STATION_NAME_MAX]; /* the station to give
 						   or show it to, or "" */
+	int			 hours;		/* to give it for */
 	int			 kind;		/* enum object_kind, or
 						   OBJECT_KIND_ANY */
 	int			 force;		/* whatever another station
@@ -65,6 +67,7 @@ int			 object_rm(const char *, char *, size_t);
 int			 object_adopt(const struct object_req *, char *,
 			    size_t);
 int			 object_restore(const char *, char *, size_t);
+int			 object_give(const struct object_req *, char *, size_t);
 int			 object_msg(const struct object_req *, char *, size_t);
 
 #endif /* OBJECT_H */

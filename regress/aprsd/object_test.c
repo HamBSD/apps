@@ -370,6 +370,157 @@ test_adopt(void)
 	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
 }
 
+static struct object_req
+mkgive(const char *name, const char *to)
+{
+	struct object_req req;
+
+	req = mkreq(name, 0, "");
+	strlcpy(req.to, to, sizeof(req.to));
+	return req;
+}
+
+/* Send CONVOY when it is due, and check how. */
+#define CHECK_SENT(dst, via) do {					\
+	fake_dst[0] = '\0';						\
+	fake_now = b->next;						\
+	beacon_run();							\
+	CHECK_STR(fake_dst, dst);					\
+	CHECK_STR(fake_via, via);					\
+} while (0)
+
+#define CONVOY(pos)	";CONVOY   *291200z" pos "/00000.00Erours"
+
+/* Ask another station to adopt an object. */
+static void
+test_give(void)
+{
+	struct object_req req;
+	struct beacon *b;
+	int i;
+
+	/* Nothing else is to be sent in this test. */
+	while ((b = beacon_first()) != NULL)
+		beacon_forget(b);
+	fake_aprsis = 0;
+	req = mkgive("CONVOY", "G4AAA-2");
+	CHECK(object_give(&req, err, sizeof(err)) == -1);
+	req = mkreq("CONVOY", 57150000, "ours");
+	req.has_path = 1;
+	CHECK(beacon_path_parse("WIDE1-1,RFONLY", req.path, &req.npath) == 0);
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "CONVOY");
+	CHECK_SENT(APRSD_TOCALL, "WIDE1-1,RFONLY");
+
+	/* The request goes with the repeats, and then we go on as before. */
+	req = mkgive("CONVOY", "G4AAA-2");
+	CHECK(object_give(&req, err, sizeof(err)) == 0);
+	for (i = 0; i < 6; i++) {
+		CHECK(beacon_asks(b));
+		CHECK_SENT("AP0C91", "G4AAA-2,WIDE1-1,RFONLY");
+	}
+	CHECK_SENT(APRSD_TOCALL, "WIDE1-1,RFONLY");
+	CHECK(strstr(fake_logged, "not adopted by G4AAA-2") != NULL);
+	CHECK(!beacon_asks(b));
+
+	/* Once it is adopted, we stop. */
+	CHECK(object_give(&req, err, sizeof(err)) == 0);
+	CHECK_SENT("AP0C91", "G4AAA-2,WIDE1-1,RFONLY");
+	hear("G4AAA-2", CONVOY("5709.00N"));
+	CHECK(b->replaced && beacon_adopted(b) && b->next == 0);
+
+	/* Moving it needs no more, and an old copy does not undo that. */
+	req = mkreq("CONVOY", 57166667, "");
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	CHECK_SENT("AP0C91", "G4AAA-2,WIDE1-1,RFONLY");
+	CHECK(strstr(fake_last, "5710.00N") != NULL);
+	hear("G4AAA-2", CONVOY("5709.00N"));
+	CHECK(!b->replaced);
+	hear("G4AAA-2", CONVOY("5710.00N"));
+	CHECK(beacon_adopted(b));
+
+	/* A move asks for the time that is left. */
+	fake_now += 5 * 3600;
+	hear("G4AAA-2", CONVOY("5710.00N"));
+	req = mkreq("CONVOY", 57150000, "");
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	CHECK_SENT("AP0C41", "G4AAA-2,WIDE1-1,RFONLY");
+	hear("G4AAA-2", CONVOY("5709.00N"));
+	CHECK(beacon_adopted(b));
+
+	/* Once it is over, nobody sends it until it is given again. */
+	fake_now += 4 * 3600;
+	CHECK(b->replaced && b->next == 0);
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "is over") != NULL);
+	req = mkgive("CONVOY", "G4AAA-2");
+	req.hours = 2;
+	CHECK(object_give(&req, err, sizeof(err)) == 0);
+	CHECK_SENT("AP0C21", "G4AAA-2,WIDE1-1,RFONLY");
+	hear("G4AAA-2", CONVOY("5709.00N"));
+	CHECK(beacon_adopted(b));
+
+	/* It is ours again if we restore it. */
+	CHECK(object_restore("CONVOY", err, sizeof(err)) == 0);
+	CHECK_SENT(APRSD_TOCALL, "WIDE1-1,RFONLY");
+
+	/* One that they changed is theirs. */
+	req = mkgive("CONVOY", "G4AAA-2");
+	CHECK(object_give(&req, err, sizeof(err)) == 0);
+	hear("G4AAA-2", CONVOY("5709.00N"));
+	hear("G4AAA-2", CONVOY("5711.00N"));
+	CHECK(b->replaced && !beacon_adopted(b));
+	CHECK(object_give(&req, err, sizeof(err)) == -1);
+	/* So a move starts from theirs, until they change it again. */
+	hear("G4BBB", THEIRS("CONVOY   ", "*", "291200z"));
+	req = mkreq("CONVOY", 57183333, "");
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	CHECK_STR(b->conf.text, "theirs");
+	hear("G4BBB", THEIRS("CONVOY   ", "*", "291200z"));
+	CHECK(!b->replaced);
+	hear("G4BBB", CONVOY("5712.00N"));
+	CHECK(b->replaced);
+
+	/* A new object can be given. Whoever adopts one may miss a move. */
+	req = mkreq("VAN", 57150000, "ours");
+	strlcpy(req.to, "G4AAA-2", sizeof(req.to));
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "VAN");
+	CHECK_SENT("AP0C91", "G4AAA-2");
+	hear("G4BBB", ";VAN      *291200z5709.00N/00000.00Erours");
+	CHECK(beacon_adopted(b));
+	req = mkreq("VAN", 57166667, "");
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	CHECK_SENT("AP0C91", "G4AAA-2");
+	hear("G4BBB", ";VAN      *291200z5709.00N/00000.00Erours");
+	CHECK(!b->replaced);
+
+	/* It has to be one that the other can hear, and may adopt. */
+	req = mkgive("VAN", "N0CALL-10");
+	CHECK(object_give(&req, err, sizeof(err)) == -1);
+	req = mkgive("VAN", "TOOLONG");
+	CHECK(object_give(&req, err, sizeof(err)) == -1);
+	req = mkreq("VAN", 57150000, "ours");
+	strlcpy(req.to, "G4AAA-2", sizeof(req.to));
+	req.kind = OBJECT_PERMANENT;
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	req.kind = OBJECT_KIND_ANY;
+	req.has_ports = 1;
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "not sent on a port") != NULL);
+	req.ports = 1;
+	req.has_path = 1;
+	CHECK(beacon_path_parse("A1A,A2A,A3A,A4A,A5A,A6A,A7A,A8A", req.path,
+	    &req.npath) == 0);
+	CHECK(object_add(&req, err, sizeof(err)) == -1);
+	CHECK(strstr(err, "no room") != NULL);
+	/* That is no reason to refuse a change to an object given before. */
+	req.to[0] = '\0';
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(!beacon_asks(b));
+	fake_aprsis = 1;
+}
+
 /* An object of ours, or of others, goes in a message as an item. */
 static void
 test_msg(void)
@@ -436,6 +587,7 @@ main(void)
 	test_kill();
 	test_adopt();
 	test_msg();
+	test_give();
 
 	TEST_DONE();
 }

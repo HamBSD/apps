@@ -329,6 +329,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_OBJECT_RM:
 	case IMSG_CTL_OBJECT_ADOPT:
 	case IMSG_CTL_OBJECT_RESTORE:
+	case IMSG_CTL_OBJECT_GIVE:
 	case IMSG_CTL_OBJECT_MSG:
 		if (control_object_change(c, imsg) == -1)
 			return;		/* error already sent */
@@ -698,9 +699,13 @@ control_beacon_list(struct ctl_conn *c)
 		cb.killed = b->killed;
 		cb.replaced = b->replaced;
 		cb.other_killed = b->replaced && !b->other.alive;
+		cb.adopted = beacon_adopted(b);
 		strlcpy(cb.other, b->other.owner, sizeof(cb.other));
+		if (beacon_asks(b))
+			strlcpy(cb.give, b->conf.give, sizeof(cb.give));
 		strlcpy(cb.from, b->conf.from, sizeof(cb.from));
-		cb.expires = wall_time(b->conf.expires);
+		if (b->conf.managed || cb.adopted || cb.give[0] != '\0')
+			cb.expires = wall_time(b->conf.expires);
 		imsg_compose_event(&c->iev, IMSG_CTL_BEACON, 0, 0, -1, &cb,
 		    sizeof(cb));
 	}
@@ -732,6 +737,7 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 	memset(&obj, 0, sizeof(obj));
 	strlcpy(obj.name, req.name, sizeof(obj.name));
 	strlcpy(obj.to, req.to, sizeof(obj.to));
+	obj.hours = req.hours;
 	obj.kind = req.kind;
 	obj.force = req.force;
 	obj.lat = req.lat;
@@ -770,6 +776,9 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 		break;
 	case IMSG_CTL_OBJECT_RESTORE:
 		r = object_restore(obj.name, err, sizeof(err));
+		break;
+	case IMSG_CTL_OBJECT_GIVE:
+		r = object_give(&obj, err, sizeof(err));
 		break;
 	case IMSG_CTL_OBJECT_MSG:
 		r = object_msg(&obj, err, sizeof(err));
