@@ -1,6 +1,21 @@
-* hambsd-apps 0.3; unreleased
+* hambsd-apps 0.3; 2026-12-30
+- aprsd, aprsctl: removes sending items: change existing "item" in aprsd.conf to
+  "object"; items from others are still shown and passed on
+- libham 0.1: add AX25_PID_IP and AX25_PID_ARP
 - ipaxd, ipaxctl: new daemon that carries IPv4 over AX.25 in datagram mode, with
-  a tap(4) interface for each radio channel
+  a tap(4) interface for each radio channel; it is experimental, and has not
+  been tried on the air yet
+- aprsweb: new CGI program that shows the stations heard, ports and beacons on
+  web pages, with a map; aprsweb-download-symbols gets the APRS symbols for it
+- aprsd: add a restricted control socket for aprsweb, with "restricted" after a
+  second "socket"
+- aprsd: acknowledge messages to this station
+- aprsctl: send messages with "msg reply", and exchange them with one station
+  with "msg chat"
+- aprsctl: change the station's position with "position set"
+- aprsd: reset a kiss-serial port when nothing has been heard on it for 1.2 times
+  its net-time, in case its TNC has lost power or left KISS mode
+- aprsd: add "no-upload", to only receive from APRS-IS without a passcode
 - aprsd: a "listen" port answers clients that use the ACKMODE extension to KISS
 - aprsd, aprsctl: objects are permanent, temporary or mobile, which decides the
   time that they are sent with; a permanent one is not taken over by other
@@ -21,8 +36,12 @@
 - aprsd: list objects and items that are sent in messages, whoever they are to
 - aprsd: keep permanent objects of the same name from different stations
 - aprsd: a filter rule can list several stations after "source"
-- aprsd, aprsctl: do not send items any more: change "item" in aprsd.conf to
-  "object"; items from others are still shown and passed on
+- aprsd: go on gating messages to a local station after an IGate has repeated
+  one of its packets on RF
+- aprsd: do not digipeat an IGate's copy of a packet that was just sent
+- aprsd: ignore the echoes of a TNC that has left KISS mode, which were uploaded
+  to APRS-IS as if they had been heard
+- aprsd: ignore items with a NUL in the name
 
 * hambsd-apps 0.2; 2026-12-28
 - aprsd: set the station's position and altitude from a GPS receiver, with
