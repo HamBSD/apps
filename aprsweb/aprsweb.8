@@ -60,11 +60,12 @@ in the
 .Xr chroot 2
 environment of
 .Xr httpd 8 .
-It is disabled by default.
-To enable it:
+To set it up:
 .Bl -enum
 .It
-Allow it to be executed:
+If it was installed with
+.Dq make install ,
+allow it to be executed:
 .Pp
 .Dl # chmod 0555 /var/www/cgi-bin/aprsweb
 .It
