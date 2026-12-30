@@ -1,0 +1,389 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 30 2026 $
+.Dt IPAXD.CONF 5
+.Os
+.Sh NAME
+.Nm ipaxd.conf
+.Nd IP over AX.25 daemon configuration file
+.Sh DESCRIPTION
+.Xr ipaxd 8
+reads its configuration from
+.Nm .
+The file sets the station's callsign and has a block for each port, which
+represents one radio channel and its network interface.
+.Pp
+Blank lines and text from a
+.Sq #
+to the end of a line are ignored.
+A line ending in a backslash continues on the next line.
+Text must be quoted if it is a number or a keyword, or contains anything other
+than letters, digits and the characters
+.Sq - ,
+.Sq \&. ,
+.Sq \&: ,
+.Sq /
+and
+.Sq _ .
+.Pp
+An option may be given once in a block, except for
+.Ic arp
+and
+.Ic route .
+.Ss Macros
+A macro is defined as
+.Ar name No = Ar value
+and is expanded where
+.No $ Ns Ar name
+appears outside quotes.
+It must be defined before it is used.
+Macro names may contain only letters, digits and underscores.
+.Bd -literal -offset indent
+call = "N0CALL-10"
+mycall $call
+.Ed
+.Ss Station
+.Bl -tag -width Ds
+.It Ic mycall Ar callsign
+The station's callsign, with an optional SSID from 0 to 15.
+It is required.
+.Pp
+If
+.Xr aprsd 8
+or another program uses the same radio channel, use another SSID here.
+.El
+.Ss Ports
+At least one port is required, and at most 16 may be defined.
+.Bl -tag -width Ds
+.It Ic port Ar name Brq ...
+A port, with a unique
+.Ar name
+shorter than 16 characters, other than
+.Ql self .
+.El
+.Pp
+Every port needs these:
+.Bl -tag -width Ds
+.It Ic protocol kiss-tcp
+KISS over TCP.
+Either
+.Ic connect
+or
+.Ic listen
+is required.
+.It Ic protocol kiss-serial
+KISS over a serial port.
+A
+.Ic device
+is required.
+.It Ic interface Ar name
+The network interface of this port, from
+.Pa tap0
+to
+.Pa tap255 .
+It must not be used by another port or program.
+Only
+.Pa /dev/tap0
+to
+.Pa /dev/tap3
+exist by default.
+For more, make the others in
+.Pa /dev
+with
+.Xr MAKEDEV 8 ,
+as in
+.Ql sh MAKEDEV tap4 .
+.Pp
+The interface is created if it does not exist.
+One that exists is used as it is, including its routing domain.
+.It Ic address Ar address Ns / Ns Ar prefixlen
+The IPv4 address of this station on the port, and the length of the network
+prefix, from 8 to 30.
+All stations with that prefix are taken to be in reach on this port, so the
+networks of two ports may not overlap.
+It must come before any
+.Ic arp
+or
+.Ic route .
+.El
+.Pp
+These options are only for
+.Ic protocol kiss-tcp :
+.Bl -tag -width Ds
+.It Ic connect Oo Ar address Oc Ar port
+Connect to a TNC, or to a software modem such as Dire Wolf, that serves
+KISS over TCP on
+.Ar address
+and TCP
+.Ar port .
+The
+.Ar address
+is a numeric IPv4 or IPv6 address, not a host name, and defaults to
+127.0.0.1.
+.Pp
+If the connection cannot be made or is lost, the port is down and
+.Xr ipaxd 8
+tries again after 5 seconds, waiting longer after each failed attempt,
+up to a minute.
+Packets that would have been sent in that time are dropped.
+.Pp
+Settings such as TXDELAY must be made in the TNC or modem.
+KISS has no authentication or encryption, so the connection should not
+cross an untrusted network.
+.It Ic listen Oo Ar address Oc Ar port
+Simulate a radio channel for other programs, which connect to
+.Ar address ,
+as above, and TCP
+.Ar port
+as they would to a TNC.
+A frame sent by a client is heard on the port, and by the other clients
+connected to it.
+Two copies of
+.Xr ipaxd 8
+can be tried out like this without a radio.
+.El
+.Pp
+These options are only for
+.Ic protocol kiss-serial :
+.Bl -tag -width Ds
+.It Xo
+.Ic device Ar path | location
+.Op Ic speed Ar number
+.Op Ic parity Cm none | even | odd
+.Op Ic stop-bits Cm 1 | 2
+.Op Ic flow-control Cm none | rts-cts
+.Xc
+Use the TNC on a serial port, such as
+.Pa /dev/cua00
+or, for a USB adapter,
+.Pa /dev/cuaU0 .
+A device can be used by one port only, and not by another program at the same
+time.
+.Pp
+The number of a USB adapter may change when it is plugged in or the machine is
+restarted.
+Instead, the
+.Ar location
+of the USB port that it is plugged into can be given, such as
+.Dq usb0.0.00005.0 .
+The locations are listed by
+.Ql sysctl hw.ucomnames .
+The adapter is looked for when
+.Xr ipaxd 8
+starts.
+If it is not found, or once it has been unplugged, the port is down until
+.Xr ipaxd 8
+is restarted.
+.Pp
+The defaults are what most TNCs use for KISS: 9600 baud, with no parity, 1
+stop bit and no flow control.
+There are always 8 data bits.
+The speed is that of the serial port, not of the radio channel, which is set
+with
+.Ic bitrate .
+.Pp
+If the device at
+.Ar path
+is missing or is unplugged, the port is down and
+.Xr ipaxd 8
+tries again as for
+.Ic connect .
+.Pp
+A TNC that has lost power or left KISS mode looks the same as a quiet channel.
+Use
+.Ql ipaxctl port reset
+once it is back.
+.It Ic init Ar path
+A script that puts the TNC on a
+.Ic device
+into KISS mode, as described in the
+.Dq Chat scripts
+section of
+.Xr aprsd.conf 5 .
+It is run each time that the device is opened, and the port is down until it
+has finished.
+It is not needed for a TNC that is always in KISS mode.
+Scripts for some TNCs are in
+.Pa /usr/local/share/ham .
+.El
+.Pp
+These options are for either protocol:
+.Bl -tag -width Ds
+.It Ic ackmode disable
+Do not probe the TNC for ACKMODE support.
+Some TNCs may crash if they do not correctly ignore commands they do not
+support.
+.Pp
+Some TNCs and modems have an extension to KISS, called ACKMODE, to send back a
+notification to the host once a packet has been transmitted.
+It is tried with the first frames each time that the port is opened, and used if
+there is an answer.
+Without one after 3 frames, a timer based on
+.Ic bitrate
+is used instead.
+Each of those 3 is held up for 5 seconds or more, and is sent again without
+ACKMODE.
+Use this option if the TNC does not support ACKMODE, to avoid this delay, or if
+it stops working or transmits garbage when the port is opened.
+.It Xo
+.Ic arp Ar address callsign
+.Op Ic via Ar path | Cm none
+.Xc
+Use
+.Ar callsign
+for the IP
+.Ar address
+without asking for it with ARP.
+The address must be in the network of the port.
+.Pp
+With
+.Ic via ,
+everything that is sent to that callsign takes that path instead of the one in
+.Ic transmit via ,
+and with
+.Cm none
+it is sent direct.
+.It Ic bitrate Ar number
+The speed of the radio channel in bits per second.
+The default is 1200.
+It decides how long to wait after each frame if ACKMODE is not used.
+A value that is too high makes the TNC queue frames, which delays ARP and
+digipeated frames and may overflow its memory; one that is too low wastes time.
+.It Ic broadcast
+Send and use IPv4 broadcasts and multicasts, in frames to
+.Dq QST .
+By default they are dropped, because on a slow channel few are worth their time.
+ARP requests are always broadcast, regardless of this option.
+.It Ic callsign Ar callsign
+The callsign and SSID of this port, by default
+.Ic mycall .
+.It Ic digipeat Op Ic from Ar port
+.It Ic digipeat from Brq Ar port ...
+Repeat frames of other stations that have the callsign and SSID of this port in
+the part of their path that is still to be used.
+There are no aliases such as WIDE1-1, and only frames that carry IPv4 or ARP are
+repeated.
+They are sent before the packets of this station.
+.Pp
+Where several ports are configured, a frame heard on one port is repeated on
+another if its path has the callsign and SSID of that port.
+Give each port its own
+.Ic callsign
+for this: if ports share one, a frame is repeated on the port that heard it.
+If the path has more than one of the ports, the last is used.
+.Pp
+With
+.Ic from ,
+this port only repeats frames that were heard on the ports named, which can
+include itself by name or using the alias
+.Ic self .
+Without it, frames heard on any port are repeated.
+For example, to repeat on uhf0 what is heard on vhf0 or on uhf0 itself:
+.Bd -literal -offset indent
+port uhf0 {
+	...
+	digipeat from { vhf0 self }
+}
+.Ed
+.Pp
+A frame is repeated as soon as it is heard, without waiting for the digipeaters
+that come before this one, which are then removed from the path.
+Copies of it that those digipeaters send within 15 seconds are not repeated.
+.It Ic kiss-port Ar number
+The channel to use of a TNC with several, each of which has its own KISS
+port number from 0 to 15.
+Frames from the others are ignored.
+The default is 0.
+It may not be used with
+.Ic listen .
+.It Ic mtu Ar number
+The size of the largest packet that is sent, from 68 to 512 bytes.
+The default is 256, which all AX.25 stations should be able to receive.
+Smaller packets are more likely to arrive on a poor channel.
+It should be the same at all stations on the channel.
+.It Ic route Ar network Ns / Ns Ar prefixlen Ar gateway
+.It Ic route default Ar gateway
+Add a route to another network through the station at
+.Ar gateway ,
+which must be in the network of the port.
+If there is a route to that network already it is kept, and a warning is
+logged.
+.It Ic transmit via Ar path
+Send every frame, including ARP, through these digipeaters, which are up to 8
+callsigns separated by commas.
+A path with a comma must be quoted.
+The default is to send direct only.
+.Pp
+This is only the path of what this station sends.
+The other station does not use it for its replies, so it also has to be
+configured with a path, back to this station.
+.Pp
+A frame for this station is used as soon as it is heard, whether or not the
+digipeaters in its path have repeated it, and later copies are dropped.
+.El
+.Sh FILES
+.Bl -tag -width "/usr/local/share/ham" -compact
+.It Pa /etc/ipaxd.conf
+Default configuration file.
+.It Pa /usr/local/share/ham
+Chat scripts for TNCs.
+.El
+.Sh EXAMPLES
+A 1200 bit/s channel, with Dire Wolf on the same machine:
+.Bd -literal -offset indent
+mycall N0CALL-5
+
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+
+	interface tap0
+	address 10.44.0.1/24
+}
+.Ed
+.Pp
+A TM-D700 at 9600 bit/s.
+One station is only in reach through a digipeater, and is the way to another
+network:
+.Bd -literal -offset indent
+mycall N0CALL-5
+
+port uhf0 {
+	protocol kiss-serial
+	device /dev/cuaU0 speed 9600
+	init /usr/local/share/ham/tm-d700.chat
+	bitrate 9600
+
+	interface tap1
+	address 10.44.2.1/24
+
+	arp 10.44.2.9 N0CALL-9 via N0CALL-3
+	route 10.45.0.0/16 10.44.2.9
+}
+.Ed
+.Pp
+Rules for
+.Xr pf.conf 5 ,
+which decide what may be transmitted, are in
+.Xr ipaxd 8 .
+.Sh SEE ALSO
+.Xr tap 4 ,
+.Xr aprsd.conf 5 ,
+.Xr hostname.if 5 ,
+.Xr pf.conf 5 ,
+.Xr ipaxctl 8 ,
+.Xr ipaxd 8 ,
+.Xr MAKEDEV 8

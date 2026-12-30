@@ -1,4 +1,7 @@
 * hambsd-apps 0.3; unreleased
+- ipaxd, ipaxctl: new daemon that carries IPv4 over AX.25 in datagram mode, with
+  a tap(4) interface for each radio channel
+- aprsd: a "listen" port answers clients that use the ACKMODE extension to KISS
 - aprsd, aprsctl: objects are permanent, temporary or mobile, which decides the
   time that they are sent with; a permanent one is not taken over by other
   stations

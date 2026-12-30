@@ -1,39 +1,45 @@
-aprsd
-=====
+hambsd-apps
+===========
 
-An APRS station, digipeater and IGate for OpenBSD.
+Amateur packet radio for OpenBSD:
 
-aprsd(8), aprsd.conf(5) and aprsctl(8) describe how to use the application, and
-can be read before they are installed, as in "man -l aprsd/aprsd.8".
+ - aprsd, an APRS station, digipeater and IGate. See aprsd(8), aprsd.conf(5) and
+   aprsctl(8).
+
+ - ipaxd, which carries IPv4 over AX.25. See ipaxd(8), ipaxd.conf(5) and
+   ipaxctl(8).
+
+The manual pages can be read before they are installed, as in
+"man -l aprsd/aprsd.8".
 
 Layout
 ------
 
-	aprsd/		the daemon
+	aprsd/		the APRS daemon
 	aprsctl/	the program that controls it
 	aprsweb/	a CGI program that shows what it hears, and Leaflet
 			1.9.4 for its map, in leaflet/
-	common/		the APRS formats, logging and other helpers, compiled
-			into the programs that need them
+	ipaxd/		the IP over AX.25 daemon
+	ipaxctl/	the program that controls it
+	common/		the KISS connections, APRS formats, logging and other
+			helpers, compiled into the programs that need them
 	lib/libham/	shared library for the KISS, AX.25, TNC2, APRS-IS
 			and LoRa APRS formats
-	etc/		example aprsd.conf, and the rc.d(8) script
+	etc/		example configurations, and the rc.d(8) scripts
 	chat/		scripts that put TNCs into KISS mode
 	regress/	tests, in a directory for each of the above that has
 			them
 
 libham knows about formats only, and nothing of APRS, which is in common/.
 
-The daemon
-----------
+aprsd
+-----
 
 aprsd is several processes that pass each other imsgs, as with other priv-sep
 daemons in OpenBSD (e.g. OpenBGPD):
 
 	parent		aprsd.c, parse.y
-			ucom.c		finds serial ports by USB location
-	port		port.c		KISS connections
-			chat.c		scripts that put a TNC into KISS mode
+	port		see below
 	engine		engine.c	all state and all decisions
 	aprsis		aprsis.c	the connection to APRS-IS
 
@@ -60,6 +66,39 @@ The rest is part of the engine:
 aprsd.h defines the imsgs between the processes, and control.h those of the
 control socket.
 
+ipaxd
+-----
+
+	parent		ipaxd.c, parse.y
+			net.c		sets up the interfaces, ARP and routes
+	port		see below
+	engine		engine.c	what is sent, digipeated and received
+			ether.c		Ethernet frames to AX.25 and back
+			pace.c		when the TNC can take the next frame
+			control.c	the control socket
+
+	 KISS <--> port <--> engine <--> tap(4)
+	                       ^
+	                       |
+	                    ipaxctl
+
+The kernel does all of the networking, including ARP. ipaxd takes a packet from
+the kernel only when the TNC can take it, so that the rest wait where pf(4) can
+manage them.
+
+The port process
+----------------
+
+Both daemons use this, which is in common/:
+
+	port.c		KISS connections
+	chat.c		scripts that put a TNC into KISS mode
+	tnc.c		opens serial ports, in the parent
+	ucom.c		finds serial ports by USB location
+	proc.c		starts processes, and passes imsgs between them
+
+Test changes to these with both.
+
 parse.y, log.c and control.c are based on those of the OpenBSD daemons.
 Keep the parts that come from there close to the originals so that fixes
 upstream can be easily incorporated.
@@ -80,17 +119,24 @@ The tests of aprsd link the files that they test, with fake_engine.c and
 fake_log.c in place of the engine and the log. engine_test runs the real
 engine, with a fake clock and no other processes.
 
-There are currently no tests for aprsctl, the pages of aprsweb or the code that
-uses sockets (port.c, aprsis.c and control.c), so be sure to test changes to
-those by hand.
+There are currently no tests for aprsctl, the pages of aprsweb, or the code that
+uses sockets or interfaces (port.c, aprsis.c, net.c and both control.c), so be
+sure to test changes to those by hand. Two copies of aprsd or of ipaxd can be
+connected without a radio, with "listen" in one and "connect" in the other. For
+ipaxd, put the interface of the second in another rdomain(4) first, or the
+kernel sends nothing between them:
+
+	# ifconfig tap1 create rdomain 1
 
 Running it
 ----------
 
-aprsd needs a user and group. Create them with:
+Each daemon needs a user and group. Create them with:
 
 	# groupadd _aprsd
 	# useradd -g _aprsd -d /var/empty -s /sbin/nologin -c aprsd _aprsd
+	# groupadd _ipaxd
+	# useradd -g _ipaxd -d /var/empty -s /sbin/nologin -c ipaxd _ipaxd
 
 To run it from the tree, set LD_LIBRARY_PATH. The env has to come after
 doas(1), which does not pass LD_LIBRARY_PATH on:
@@ -99,13 +145,15 @@ doas(1), which does not pass LD_LIBRARY_PATH on:
 	    aprsd/obj/aprsd -dv -f etc/aprsd.conf -s /tmp/aprsd.sock
 	$ doas aprsctl/obj/aprsctl -s /tmp/aprsd.sock port list
 
-To install it, stop aprsd if it is running, and then:
+ipaxd and ipaxctl are run in the same way. To install them all, stop the daemons
+if they are running, and then:
 
 	# make install
-	# install -m 555 etc/rc.d/aprsd /etc/rc.d/aprsd
+	# install -m 555 etc/rc.d/aprsd etc/rc.d/ipaxd /etc/rc.d/
 
-make install does not install a configuration. etc/aprsd.conf is one to
-start from. The scripts in chat/ are installed in /usr/local/share/ham.
+make install does not install a configuration. etc/aprsd.conf and etc/ipaxd.conf
+are ones to start from. The scripts in chat/ are installed in
+/usr/local/share/ham.
 
 Making changes
 --------------
@@ -119,6 +167,7 @@ Code follows style(9). Check manual pages with "mandoc -Tlint".
  - A command of aprsctl has a request in control.h, which control.c answers
    and aprsctl.c sends, and is described in aprsctl.8. The structs are sent
    as they are, so install aprsd, aprsctl and aprsweb from the same tree.
+   The same goes for ipaxd and ipaxctl.
 
  - A script for another TNC goes in chat/, named after the TNC, and in FILES
    in the Makefile there. Say in a comment which TNC it is for and the speed
@@ -176,7 +225,7 @@ because files were added or removed on purpose, update the list:
 Copyright and licence
 ---------------------
 
-aprsd is free software under the ISC licence, which is in LICENSE.
+hambsd-apps is free software under the ISC licence, which is in LICENSE.
 
 	Copyright (c) 2019-2026 Iain R. Learmonth
 

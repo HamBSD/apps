@@ -1,0 +1,320 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 30 2026 $
+.Dt IPAXD 8
+.Os
+.Sh NAME
+.Nm ipaxd
+.Nd IP over AX.25 daemon
+.Sh SYNOPSIS
+.Nm ipaxd
+.Op Fl dnv
+.Op Fl f Ar file
+.Op Fl s Ar socket
+.Sh DESCRIPTION
+.Nm
+carries IPv4 over the AX.25 amateur radio protocol.
+Each radio channel appears as an Ethernet interface, using
+.Xr tap 4 .
+Packets sent to it are transmitted in AX.25 UI frames through a TNC, and those
+heard are received on it.
+KISS TNCs can be used on a serial port or via TCP.
+.Pp
+Everything that works with an Ethernet interface also works here, including
+.Xr route 8 ,
+.Xr arp 8 ,
+.Xr pf 4
+and
+.Xr tcpdump 8 .
+Remember that the interface is much slower: a packet of 256 bytes takes about
+two seconds to transmit at 1200 bit/s.
+See
+.Sx Slow links .
+.Pp
+The other station may run
+.Nm
+too, or another implementation of IP over AX.25 in datagram mode, such as JNOS
+(see
+.Sx CAVEATS )
+or
+.Dq kissattach
+on Linux (although this has been removed from the latest releases of the Linux
+kernel).
+.Pp
+The ports are set up in
+.Xr ipaxd.conf 5 .
+.Nm
+must be restarted to read a changed configuration.
+.Xr ipaxctl 8
+can be used to query its state and to make changes.
+.Pp
+.Nm
+must be started as root.
+The processes that handle packets run as the
+.Dq _ipaxd
+user.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl d
+Do not daemonize, and log to standard error.
+.It Fl f Ar file
+Use
+.Ar file
+as the configuration file instead of the default
+.Pa /etc/ipaxd.conf .
+.It Fl n
+Check the configuration file for validity and exit.
+.It Fl s Ar socket
+Use
+.Ar socket
+as the control socket instead of the default
+.Pa /var/run/ipaxd.sock .
+.It Fl v
+Produce more verbose output, including what a chat script sends to a TNC and
+receives from it.
+.El
+.Ss Before transmitting
+Packets are sent with no operator present, under the callsign in
+.Xr ipaxd.conf 5 .
+Check that your local laws allow this.
+Encryption and traffic for others are often prohibited, or require additional
+authorisation, when using the amateur spectrum allocations.
+.Pp
+The kernel sends whatever is routed to the interface, which can include
+.Xr ssh 1 ,
+HTTPS, and packets from other networks if
+.Va net.inet.ip.forwarding
+is set in
+.Xr sysctl.conf 5 .
+.Nm
+does not look at what is in a packet.
+Use
+.Xr pf.conf 5
+to block everything on the interface other than what is allowed, as in
+.Sx EXAMPLES .
+.Pp
+With
+.Ic digipeat
+in
+.Xr ipaxd.conf 5 ,
+frames of other stations are also transmitted, with no operator present.
+.Xr pf 4
+does not see these.
+.Pp
+Nothing on the air verifies that a packet is really from the callsign or the
+address that it claims to be from, and anyone can listen to transmitted packets.
+.Ss Callsigns and addresses
+A callsign and its SSID map to the virtual Ethernet address of a station.
+Where other programs show an Ethernet address,
+.Ql ipaxctl arp list
+and
+.Ql ipaxctl monitor
+show the callsign.
+There is no need to convert one by hand:
+.Xr arp 8
+accepts the IP address, for example to remove the entry for a station that has
+changed its callsign:
+.Pp
+.Dl # arp -d 10.44.0.2
+.Pp
+When a packet is sent to an IP address that does not have a known callsign, the
+callsign will be looked up with ARP, as on Ethernet.
+It is kept for 20 minutes after it was last confirmed.
+A request is sent at most once every 3 seconds for each address, however
+often the kernel asks.
+.Ic arp
+lines in
+.Xr ipaxd.conf 5
+save this time on the air for stations that do not change, and can prevent ARP
+spoofing.
+.Pp
+The address of a callsign is 02 followed by the six characters of the callsign,
+padded with spaces, as their ASCII codes less 32 in 6 bits each, and the SSID in
+4 bits.
+N0CALL-7 is 02:b9:08:e1:b2:c7.
+.Ss Interfaces
+The status of the interface, as shown by
+.Xr ifconfig 8 ,
+is
+.Qq active
+while
+.Nm
+is running and
+.Qq no carrier
+while it is not.
+It does not depend on the TNC: see
+.Ic port list
+in
+.Xr ipaxctl 8
+for that.
+Packets sent while the connection to a TNC is lost are dropped.
+KISS does not provide a means of knowing when a TNC on a serial port has been
+powered off or disconnected, so its port is still shown as up.
+.Pp
+.Nm
+removes an interface that it created when it stops, with its routes and ARP
+entries.
+It will not remove an interface that it did not create, for example one that was
+created with
+.Pa /etc/hostname.tap0 ,
+and preserves its address and routes.
+You can remove a manually created interface's configuration with
+.Xr ifconfig 8
+and
+.Xr route 8 .
+.Pp
+.Xr pf 4
+can only have a queue on an interface that exists when its rules are loaded,
+which is before
+.Nm
+starts.
+To create
+.Pa tap0
+earlier, put the line
+.Ql up
+in
+.Pa /etc/hostname.tap0 ,
+as described in
+.Xr hostname.if 5 .
+Do not start
+.Nm
+from there: it should be started later in the boot by
+.Xr rc.d 8 .
+.Ss Slow links
+The kernel is tuned for faster networks.
+By default, on an interface it may queue 256 packets, which would take 9 minutes
+to send at 1200 bit/s, and TCP starts by sending 10 segments at once.
+Until these have gone nothing else can be sent.
+This tuning will help:
+.Bl -bullet
+.It
+Queue less, with a
+.Ic queue
+in
+.Xr pf.conf 5
+that is a little slower than the channel.
+The packets then wait in
+.Xr pf 4 ,
+which drops some when there are too many, and TCP slows down.
+The interface has to exist when the rules are loaded: see
+.Sx Interfaces .
+.It
+Limit the size of TCP segments to that of a packet with
+.Ic scrub
+and
+.Cm max-mss
+in
+.Xr pf.conf 5 .
+Forwarded packets that are too large are otherwise fragmented, and all of the
+fragments are sent again if one is lost.
+Set
+.Cm max-mss
+to the
+.Ic mtu
+of the port less 40, which is the size of the IPv4 and TCP headers.
+.It
+If this machine is not intended to be making high speed transfers on other
+interfaces, set
+.Va net.inet.tcp.rfc3390
+to 0 in
+.Xr sysctl.conf 5 .
+This makes the initial window of TCP one segment instead of 10.
+Congestion control then increases the window as segments are acknowledged, so
+that a new connection does not fill the queue at once.
+This is for all interfaces, and slows down the start of connections on fast
+ones.
+.El
+.Sh FILES
+.Bl -tag -width "/var/run/ipaxd.sock" -compact
+.It Pa /dev/tap*
+Devices of the interfaces.
+.It Pa /etc/ipaxd.conf
+Default configuration file.
+.It Pa /var/run/ipaxd.sock
+Default control socket, for
+.Xr ipaxctl 8 .
+.El
+.Sh EXAMPLES
+Start
+.Nm
+now, and at each boot:
+.Bd -literal -offset indent
+# rcctl enable ipaxd
+# rcctl start ipaxd
+.Ed
+.Pp
+These rules for
+.Xr pf.conf 5
+allow only
+.Xr ping 8 ,
+and connections to and from TCP ports 23 and 80, on a 1200 bit/s port with the
+default
+.Ic mtu :
+.Bd -literal -offset indent
+queue radio on tap0 bandwidth 1K max 1K qlimit 8 default
+
+match on tap0 scrub (max-mss 216)
+block on tap0
+pass on tap0 inet proto icmp
+pass on tap0 inet proto tcp to port { 23 80 }
+.Ed
+.Pp
+Check that the interface sends nothing unexpected before connecting a radio:
+.Pp
+.Dl # tcpdump -n -e -i tap0
+.Sh SEE ALSO
+.Xr pf 4 ,
+.Xr tap 4 ,
+.Xr hostname.if 5 ,
+.Xr ipaxd.conf 5 ,
+.Xr pf.conf 5 ,
+.Xr arp 8 ,
+.Xr ifconfig 8 ,
+.Xr ipaxctl 8 ,
+.Xr rcctl 8 ,
+.Xr route 8 ,
+.Xr tcpdump 8
+.Sh STANDARDS
+.Rs
+.%A D. Plummer
+.%D November 1982
+.%R RFC 826
+.%T An Ethernet Address Resolution Protocol
+.Re
+.Pp
+.Rs
+.%A W. Beech
+.%A D. Nielsen
+.%A J. Taylor
+.%D July 1998
+.%T AX.25 Link Access Protocol for Amateur Packet Radio, Version 2.2
+.Re
+.Sh CAVEATS
+Only datagram mode is implemented: a lost packet is not repeated by AX.25, but
+by TCP or whatever else sent it.
+.Pp
+JNOS can also carry IP in AX.25 connections, which
+.Nm
+does not support.
+To use the two together, set the interface in JNOS to datagram mode, for example
+in its
+.Pa autoexec.nos :
+.Pp
+.Dl mode ax0 datagram
+.Pp
+A serial port cannot be shared with
+.Xr aprsd 8 .

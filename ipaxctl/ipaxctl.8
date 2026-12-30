@@ -1,0 +1,122 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 30 2026 $
+.Dt IPAXCTL 8
+.Os
+.Sh NAME
+.Nm ipaxctl
+.Nd control the IP over AX.25 daemon
+.Sh SYNOPSIS
+.Nm
+.Op Fl s Ar socket
+.Ar command
+.Op Ar argument ...
+.Sh DESCRIPTION
+The
+.Nm
+program queries and controls a running
+.Xr ipaxd 8
+over its control socket.
+Root and members of the
+.Dq _ipaxd
+group may use it, but only root may reset ports.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl s Ar socket
+Use
+.Ar socket
+instead of the default
+.Pa /var/run/ipaxd.sock .
+.El
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm arp list Op Ar port
+List the kernel's ARP table for the interface of each port, or of
+.Ar port ,
+with callsigns.
+Use
+.Xr arp 8
+to change it.
+.It Cm monitor Op Ar port
+Show the frames that are sent and heard, on all ports or on
+.Ar port ,
+until interrupted.
+All frames are shown, including those that are not for this station or do not
+carry IP.
+.Xr tcpdump 8
+on the interface decodes more of the packets, but only those that the kernel
+sends and receives.
+.It Cm port list
+List the ports, with whether each is up and the number of frames heard and sent,
+and of packets that were dropped.
+.It Cm port reset Ar port
+Close a
+.Ic kiss-serial
+port and open it again, which runs its
+.Ic init
+script.
+Use this when a TNC has been turned off and on again, because
+.Xr ipaxd 8
+cannot tell that from a quiet channel.
+.It Cm port show Ar port
+Show a port in full, including why frames and packets were not used.
+.El
+.Pp
+The reasons in
+.Cm port show
+that may need attention are:
+.Bl -tag -width Ds
+.It broadcast, which is off
+The kernel sent a broadcast, and the port does not have
+.Ic broadcast
+in
+.Xr ipaxd.conf 5 .
+.It no callsign for next hop
+A packet was sent to an Ethernet address that does not hold a callsign, for
+example one set with
+.Xr arp 8 .
+.It ARP request repeated too soon
+The kernel asked for the same address again within 3 seconds.
+If there are many, stations are being sent to that are not on the air.
+.It from our own callsign
+Another station uses this callsign, or a digipeater repeated a frame of this
+station.
+.It already heard
+A digipeater sent a copy of a frame that this station had already used.
+This is normal if both can be heard.
+.It invalid IPv4 , invalid ARP
+The packet in a frame was damaged, or its sender is faulty.
+.It refused by kernel
+The packet could not be written to the interface, which may be down.
+.El
+.Sh FILES
+.Bl -tag -width "/var/run/ipaxd.sock" -compact
+.It Pa /var/run/ipaxd.sock
+Default control socket.
+.El
+.Sh EXAMPLES
+See whether another station answers, in two terminals:
+.Bd -literal -offset indent
+# ipaxctl monitor vhf0
+# ping 10.44.0.2
+.Ed
+.Sh SEE ALSO
+.Xr ipaxd.conf 5 ,
+.Xr arp 8 ,
+.Xr ipaxd 8 ,
+.Xr tcpdump 8
