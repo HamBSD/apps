@@ -20,7 +20,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
-#include "fake.h"
+#include "fake_log.h"
 #include "log.h"
 
 char	 fake_logged[1024];

@@ -1,4 +1,5 @@
 .PATH:		${.CURDIR}/../../aprsd ${.CURDIR}/../../common
+.PATH:		${.CURDIR}/../common
 
 PROGS =		beacon_test chat_test digi_test engine_test filter_test \
 		gate_test gate_vectors_test gps_test manager_test nettime_test \

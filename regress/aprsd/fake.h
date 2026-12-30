@@ -1,6 +1,6 @@
 /*
  * Stand-ins for the parts of the engine that a test does not link: the
- * ports, the clock and the log. A test sets up and looks at these.
+ * ports and the clock. A test sets up and looks at these.
  */
 
 #ifndef FAKE_H
@@ -9,6 +9,7 @@
 #include <time.h>
 
 #include "aprsd.h"
+#include "fake_log.h"
 
 /* fake_engine.c */
 extern struct engine_port	 fake_ports[APRSD_MAX_PORTS];
@@ -31,8 +32,5 @@ extern char			 fake_to[STATION_NAME_MAX];
 extern char			 fake_msg[APRS_MSG_TEXT_MAX + 1];
 
 struct engine_port	*fake_port(const char *, const char *);
-
-/* fake_log.c */
-extern char			 fake_logged[1024];	/* the last line */
 
 #endif /* FAKE_H */
