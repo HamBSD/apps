@@ -41,6 +41,8 @@
 #define AX25_LAST_MASK		0x01	/* address extension bit */
 
 #define AX25_CTRL_UI		0x03
+#define AX25_PID_IP		0xcc
+#define AX25_PID_ARP		0xcd
 #define AX25_PID_NOL3		0xf0
 
 struct ax25_addr {
