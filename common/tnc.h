@@ -85,6 +85,7 @@ struct tnc_conf {
 struct kissport_conf {
 	char			 name[TNC_NAME_MAX];
 	int			 id;
+	struct ax25_addr	 mycall;	/* if sent from too, or 0 */
 	struct ax25_addr	 callsign;
 	int			 rxonly;
 	int			 quiet;	/* seconds until a tty is reset, or 0 */

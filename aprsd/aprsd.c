@@ -310,6 +310,7 @@ send_config(struct aprsd_conf *conf)
 		memset(&kc, 0, sizeof(kc));
 		strlcpy(kc.name, pc->name, sizeof(kc.name));
 		kc.id = pc->id;
+		kc.mycall = conf->mycall;
 		kc.callsign = pc->callsign;
 		kc.rxonly = pc->rxonly;
 		kc.quiet = PORT_QUIET(pc->net_time);

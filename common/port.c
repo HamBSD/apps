@@ -913,14 +913,21 @@ client_close(struct client *c)
 }
 
 /*
- * A TNC that has left KISS mode may echo what it is sent. Unlike a packet of
- * ours that is heard, an echo has not been repeated by a digipeater.
+ * A TNC that has left KISS mode may echo what it is sent. The last station to
+ * send that was this one, as the source or a digipeater. It is another for a
+ * packet that is heard, even if it was ours.
  */
 static int
 port_echo(const struct port *p, const struct ax25_frame *f)
 {
-	return ax25_addr_eq(&f->src, &p->conf.callsign) &&
-	    (f->ndigis == 0 || !ax25_digi_used(&f->digis[0]));
+	const struct ax25_addr *a = &f->src;
+	int i;
+
+	for (i = 0; i < f->ndigis; i++)
+		if (ax25_digi_used(&f->digis[i]))
+			a = &f->digis[i];
+	return ax25_addr_eq(a, &p->conf.callsign) ||
+	    ax25_addr_eq(a, &p->conf.mycall);
 }
 
 /* A complete KISS frame from a client or a TNC. */
@@ -961,9 +968,13 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 		return;
 	}
 	valid = ax25_parse(data, len, &f) == 0;
-	/* Any channel shows that the TNC works. */
-	if (p->conf.tnc.type == PORT_KISS_SERIAL && valid &&
-	    !port_echo(p, &f)) {
+	if (p->conf.tnc.type == PORT_KISS_SERIAL && valid) {
+		if (port_echo(p, &f)) {
+			log_info("port %s: ignoring an echo of what we sent; "
+			    "is the TNC in KISS mode?", p->conf.name);
+			return;
+		}
+		/* Any channel shows that the TNC works. */
 		p->nquiet = 0;
 		port_quiet_wait(p);
 	}
