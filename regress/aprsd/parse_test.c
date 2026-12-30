@@ -311,6 +311,37 @@ test_options(void)
 	free_config(conf);
 }
 
+/* What a backslash does in quoted text. */
+static void
+test_backslash(void)
+{
+	static const struct {
+		const char	*in, *out;
+	} v[] = {
+		{ "a\\\"b", "a\"b" },
+		{ "a\\ b", "a b" },
+		{ "a\\?b", "a\\?b" },
+		{ "a\\\\b", "a\\b" },
+		{ "a\\\\", "a\\" },
+		{ "a\\\\ b", "a\\ b" },
+		{ "a\\\\\\\"b", "a\\\"b" },
+	};
+	struct aprsd_conf *conf;
+	char text[256];
+	size_t i;
+
+	for (i = 0; i < sizeof(v) / sizeof(v[0]); i++) {
+		snprintf(text, sizeof(text),
+		    BASE("beacon {\n" POS "comment \"%s\"\n}"), v[i].in);
+		conf = good(text);
+		CHECK_STR(TAILQ_FIRST(&conf->beacons)->text, v[i].out);
+		free_config(conf);
+	}
+
+	/* The quote after a backslash does not end the text. */
+	CHECK(parse(BASE("beacon {\n" POS "comment \"a\\\"\n}")) == NULL);
+}
+
 #define TTY(s)	"port hf {\nprotocol kiss-serial\n" s "\n}\n"
 
 static void
@@ -705,6 +736,7 @@ main(int argc, char *argv[])
 
 	test_defaults();
 	test_options();
+	test_backslash();
 	test_serial();
 	test_sources();
 	test_manager();

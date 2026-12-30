@@ -703,8 +703,8 @@ top:
 			} else if (c == '\\') {
 				if ((next = lgetc(quotec)) == EOF)
 					return 0;
-				if (next == quotec || next == ' ' ||
-				    next == '\t')
+				if (next == quotec || next == '\\' ||
+				    next == ' ' || next == '\t')
 					c = next;
 				else if (next == '\n') {
 					file->lineno++;
