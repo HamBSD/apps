@@ -87,9 +87,9 @@ gate_check_thirdparty(const char *line, size_t len)
  *
  * igate is this station's address, for the q construct: qAR when bidir is
  * set (messages can be passed back to RF through this station) and qAO
- * otherwise. Our own packets get one as well if a digipeater repeats them:
- * without it, the server would take the line as sent by us directly and put
- * TCPIP* in place of the path.
+ * otherwise. Our own packets get one as well if a digipeater repeats them,
+ * so that the server keeps their path. aprsc still puts TCPIP* in place of
+ * the path of those from the callsign that we are logged in as.
  *
  * On GATE_OK the line, without CR/LF, is written to out and NUL terminated,
  * and its length stored in *lenp. The line may contain NUL bytes from the
