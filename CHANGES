@@ -13,6 +13,9 @@
   emoji
 - aprsd: add a random time to the wait before a message is sent again, as two
   stations that sent at the same time did so on every try, and lost them all
+- aprsd: show a message for this station as a new one if it has the same number
+  and text as an old one, from 30 minutes after that was last heard, or from a
+  minute if it has no number
 - aprsctl: "msg list" shows how many times a message was sent and when it will
   be sent again, and "no" only once aprsd has given up on it
 - aprsd: "name", "addressee" and "under" are keywords, so quote them if they are

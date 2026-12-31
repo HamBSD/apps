@@ -94,6 +94,8 @@ static struct msg_entry *msg_find(const char *, const char *, const char *,
 		    const char *);
 static void	 msg_heard(const char *, const struct aprs_message *,
 		    const struct route *);
+static int	 msg_is_copy(const struct msg_entry *,
+		    const struct aprs_message *, time_t);
 static struct msg_entry *msg_store(const char *, const struct aprs_message *,
 		    int, time_t);
 static void	 msg_answer(struct msg_entry *, int);
@@ -543,6 +545,20 @@ msg_find(const char *src, const char *addressee, const char *msgno,
 }
 
 /*
+ * Is a message just heard a copy of e, which has the same number and text? One
+ * without a number is not sent again for want of an ack, so only echoes of it
+ * are. For other stations it always is, or what some of them send all day,
+ * such as bulletins, would leave no room for the rest.
+ */
+static int
+msg_is_copy(const struct msg_entry *e, const struct aprs_message *m,
+    time_t now)
+{
+	return !engine_own_call(m->addressee) || now - e->time <=
+	    (m->msgno[0] != '\0' ? MSG_COPY_WINDOW : ECHO_WINDOW);
+}
+
+/*
  * A message heard: store it, unless it is a copy (a retry, or another
  * digipeater's copy) of one already stored. Acks and rejects mark the
  * message they answer, and so does an ack inside a reply. That may differ
@@ -569,7 +585,8 @@ msg_heard(const char *src, const struct aprs_message *m,
 	    (e = msg_find(m->addressee, src, m->ackno, NULL)) != NULL)
 		msg_answer(e, 0);
 
-	if ((e = msg_find(src, m->addressee, m->msgno, m->text)) != NULL) {
+	if ((e = msg_find(src, m->addressee, m->msgno, m->text)) != NULL &&
+	    msg_is_copy(e, m, r->time)) {
 		e->time = r->time;
 		e->count++;
 		if (r->port == PORT_APRSIS)

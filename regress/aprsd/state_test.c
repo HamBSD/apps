@@ -338,6 +338,49 @@ test_taken(void)
 #undef BODY
 }
 
+/* How many messages were stored when one was heard? */
+static int
+stored(const char *info, time_t now)
+{
+	struct ax25_frame f;
+	int i, n;
+
+	for (n = 0; msg_get(n) != NULL; n++)
+		;
+	mkframe(&f, "G4CPY", "APRS", NULL, info, strlen(info));
+	state_heard(VHF, &f, now);
+	for (i = n; msg_get(i) != NULL; i++)
+		;
+	return i - n;
+}
+
+/* The same message is a copy for some time after the last one. */
+static void
+test_copy(void)
+{
+	time_t now = T0 + 10000;
+
+	CHECK(stored(":N0CALL-10:test{1", now) == 1);
+	CHECK(stored(":N0CALL-10:test{1", now + 1800) == 0);
+	CHECK(stored(":N0CALL-10:test{1", now + 3600) == 0);
+	CHECK(msg_get(0)->count == 3);
+	CHECK(stored(":N0CALL-10:test{1", now + 5401) == 1);
+	CHECK(msg_get(0)->count == 1);
+	CHECK(stored(":N0CALL-10:test{1", now + 5402) == 0);
+	CHECK(msg_get(0)->count == 2 && msg_get(1)->count == 3);
+
+	/* With no number it is not sent again, so there are only echoes. */
+	CHECK(stored(":N0CALL-10:hi", now) == 1);
+	CHECK(stored(":N0CALL-10:hi", now + 60) == 0);
+	CHECK(stored(":N0CALL-10:hi", now + 121) == 1);
+
+	/* Those for others are always copies. */
+	CHECK(stored(":BLN1     :net tonight", now) == 1);
+	CHECK(stored(":BLN1     :net tonight", now + 7200) == 0);
+	CHECK(stored(":G4GGG    :test{1", now) == 1);
+	CHECK(stored(":G4GGG    :test{1", now + 7200) == 0);
+}
+
 int
 main(void)
 {
@@ -350,6 +393,7 @@ main(void)
 	test_permanent();
 	test_msg_object();
 	test_taken();
+	test_copy();
 
 	TEST_DONE();
 }

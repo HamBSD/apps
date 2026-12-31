@@ -58,6 +58,14 @@ struct route {
 #define ECHO_WINDOW	60
 
 /*
+ * A message for us that was last heard longer ago than this, in seconds, is a
+ * new one if it is sent again: its sender may have started its numbers again.
+ * Of the common clients APRSdroid waits longest between tries, 16 minutes, or
+ * 24 if one of them is missed.
+ */
+#define MSG_COPY_WINDOW	1800
+
+/*
  * A station, or another station's object or item, keyed by kind and name.
  * Permanent objects do not replace each other, nor a temporary one, so there
  * is one for each owner. Times are from getmonotime(), and are 0 if it never
