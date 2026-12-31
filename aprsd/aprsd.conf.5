@@ -284,7 +284,7 @@ It may not have a
 .Ic transmit via ,
 .Ic digipeat
 or
-.Ic gate from aprsis .
+.Ic gate from .
 .It Ic batch Ar number
 Send at most this many packets in each
 .Ic gap ,
@@ -356,6 +356,16 @@ An
 block with a passcode is required.
 See
 .Sx Gating messages .
+.It Xo
+.Ic gate from clients
+.Op Ar match ...
+.Op Ic via Ar path | Ic via none
+.Xc
+Send what programs such as Xastir send on this port: see
+.Sx Packets from clients .
+One line may be from both, as
+.Ic gate from { aprsis , clients } ,
+if it is only for messages.
 .It Ic digipeat Op Ar match ...
 Digipeat packets that have the port's own
 .Ic callsign
@@ -664,7 +674,8 @@ gate from aprsis via "WIDE1-1"
 .Pp
 The path here is that which the message had on APRS-IS.
 This station's own messages and acknowledgements are sent with the path of the
-port's first line.
+port's first line that is from
+.Ic aprsis .
 .Pp
 A station is local to a port if, within three times the port's
 .Ic net-time ,
@@ -691,9 +702,9 @@ as a third-party packet,
 .Dq }SENDER>DEST,TCPIP,MYCALL*:message .
 The sender's last position from APRS-IS is sent after it, at most every 30
 minutes on each port, so that stations on RF can see where the sender is.
-At most 10 packets a minute are gated to each port, counting the
-acknowledgements of messages to this station, and none that was sent there in
-the last 30 seconds.
+At most 10 packets a minute are gated to each port, counting those from clients
+and the acknowledgements of messages to this station, and none that was sent
+there in the last 30 seconds.
 .Pp
 When a message for a station that has been heard on RF is not sent, the
 reason is logged.
@@ -767,6 +778,9 @@ The default is 10 minutes.
 .Xc
 Upload what is heard on these ports.
 A passcode is required.
+They may include
+.Ic clients ,
+for what programs such as Xastir send.
 There may be up to 32 of these lines, and what they match is described in
 .Sx Matching packets .
 The first that matches a packet decides its delay, and a packet that matches
@@ -790,15 +804,9 @@ A
 block makes
 .Xr aprsd 8
 an APRS-IS server for programs such as Xastir, so that they show what this
-station hears and what it gets from APRS-IS, over one connection.
-They can only listen for now: a packet that a client sends is ignored, and this
-is logged.
-.Pp
-That includes the acknowledgements that a program sends for the messages it
-shows, so the sender keeps trying.
-Turn transmitting off in the program, which in Xastir is
-.Dq Allow Transmitting
-in the settings of the interface, of the type
+station hears and what it gets from APRS-IS, and can send on the radio and to
+APRS-IS, over one connection.
+In Xastir this is an interface of the type
 .Dq Internet Server .
 .Bd -literal -offset indent
 clients {
@@ -867,10 +875,13 @@ and
 for those that this station sends itself, such as its beacons and messages.
 There may be up to 32 of these lines, and what they match is described in
 .Sx Matching packets .
-A packet that matches any of them is sent, and without one clients see nothing.
+A packet that matches any of them is sent, and without one clients see only each
+other.
 .El
 .Pp
-All clients see the same.
+All clients see the same, apart from their own packets.
+They share a channel: what one sends, all the others receive, and no line is
+needed for that.
 A server-side filter that a program asks for is ignored.
 .Pp
 Packets are sent as they came, with the path that they were heard with.
@@ -889,6 +900,81 @@ At most 32 may be connected.
 .Pp
 Turn off any IGate that the program has, and its own connection to APRS-IS, or
 packets take two routes.
+.Ss Packets from clients
+What a client sends goes to the other clients, and to this station if it is a
+message for it.
+It goes no further without
+.Ic gate from clients
+in a port, to send it there, or in the
+.Ic aprsis
+block, to upload it:
+.Bd -literal -offset indent
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+	transmit via "WIDE1-1"
+	gate from aprsis
+	gate from clients
+}
+
+port lora0 {
+	protocol kiss-tcp
+	connect 192.0.2.2 8001
+	callsign N0CALL-11
+	gate from clients type { message, position }
+}
+
+aprsis {
+	passcode 12345
+	gate from { vhf0, clients }
+}
+.Ed
+.Pp
+On a port with such a line everything from clients is sent, unless the line says
+which packets it is for, as in
+.Sx Matching packets ,
+or a
+.Ic filter
+blocks them.
+The first line of the port that matches a packet decides the path that it is
+sent with.
+As it goes out from
+.Ic mycall ,
+in a third-party packet like a message from APRS-IS, the operator of this
+station is responsible for it.
+.Pp
+A message, acknowledgement or rejection goes where the addressee is:
+.Bl -bullet
+.It
+If that is local to any of the ports with a line for it, it goes there as a
+message from APRS-IS would, which
+.Sx Gating messages
+describes.
+.It
+If not, it goes out on all the ports with a line for it.
+.It
+If the addressee is another client that is connected, or this station, it does
+not go out on any port.
+.El
+.Pp
+An object or item that has not changed is sent on a port at most once in the
+port's
+.Ic net-time ,
+as some programs repeat them often.
+One with a new time or position, or that is killed, is sent at once.
+If it has the name of an object of this station, it replaces that, as one from
+any other station would.
+.Pp
+Everything is uploaded, except for messages to this station, general queries and
+packets with NOGATE, RFONLY or TCPXX in their path.
+APRS-IS then sends messages for the client here, so
+.Ic gate from aprsis
+in the
+.Ic clients
+block is needed to receive them.
+.Pp
+A client can only send packets from the callsign that it logged in with.
+Others are ignored, as are third-party packets, and the first is logged.
 .Ss Filters
 Rules in a
 .Ic filter
@@ -919,6 +1005,7 @@ A packet is blocked if it matches any one rule.
 The packet came from one of these ports.
 They may include
 .Ic aprsis ,
+.Ic clients ,
 and
 .Ic engine ,
 which is

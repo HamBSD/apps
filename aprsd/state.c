@@ -63,7 +63,7 @@ static int			 expire = STATION_EXPIRE;
 
 /* How a packet was heard, whichever way it came. */
 struct heard {
-	int		 port;		/* port id, or PORT_APRSIS */
+	int		 port;		/* id, PORT_APRSIS or PORT_CLIENTS */
 	const char	*src;
 	const char	*dst;		/* as sent, for Mic-E */
 	const char	*path;		/* as text */
@@ -79,6 +79,8 @@ struct heard {
 static struct station *station_lookup(int, const char *, const char *);
 static struct station *station_get(int, const char *, const char *, time_t);
 static void	 station_remove(struct station *);
+static void	 heard_line(int, enum route_kind, const struct aprsis_packet *,
+		    time_t);
 static void	 heard(struct heard *);
 static void	 heard_how(struct station *, const struct heard *);
 static void	 heard_pos(struct station *, const struct heard *,
@@ -258,6 +260,20 @@ state_heard(int port, const struct ax25_frame *f, time_t now)
 void
 state_heard_is(const struct aprsis_packet *p, time_t now)
 {
+	heard_line(PORT_APRSIS, ROUTE_IS, p, now);
+}
+
+/* Record a packet from a client. */
+void
+state_heard_client(const struct aprsis_packet *p, time_t now)
+{
+	heard_line(PORT_CLIENTS, ROUTE_CLIENT, p, now);
+}
+
+static void
+heard_line(int port, enum route_kind kind, const struct aprsis_packet *p,
+    time_t now)
+{
 	struct heard h;
 	char path[STATION_PATH_MAX];
 	size_t len = 0, n;
@@ -275,17 +291,18 @@ state_heard_is(const struct aprsis_packet *p, time_t now)
 			    i > 0 ? "," : "", p->path[i]);
 			len += n;
 		}
-		if (is_internet(p->path[i]))
+		/* A client is here, and may be on RF once it has gone. */
+		if (kind == ROUTE_IS && is_internet(p->path[i]))
 			h.internet = 1;
 	}
-	h.port = PORT_APRSIS;
+	h.port = port;
 	h.src = p->src;
 	h.dst = p->dst;
 	h.path = path;
 	h.info = p->info;
 	h.len = p->infolen;
 	h.now = now;
-	h.route.kind = ROUTE_IS;
+	h.route.kind = kind;
 	heard(&h);
 }
 
@@ -300,11 +317,11 @@ heard(struct heard *h)
 	h->route.time = h->now;
 	heard_how(st, h);
 	heard_route(st, &h->route);
-	if (h->port != PORT_APRSIS) {
+	if (h->port >= 0) {
 		st->rf_last = h->now;
 		st->rf_port = h->port;
 		st->rf_hops = h->hops;
-		if (h->port >= 0 && h->port < APRSD_MAX_PORTS)
+		if (h->port < APRSD_MAX_PORTS)
 			st->rf_heard[h->port][h->hops] = h->now;
 	}
 	if (h->internet)
@@ -589,14 +606,14 @@ msg_heard(const char *src, const struct aprs_message *m,
 	    msg_is_copy(e, m, r->time)) {
 		e->time = r->time;
 		e->count++;
-		if (r->port == PORT_APRSIS)
+		if (r->port < 0)
 			e->is_count++;
 		msg_ack(e, m, r);
 		return;
 	}
 
 	e = msg_store(src, m, r->port, r->time);
-	e->is_count = r->port == PORT_APRSIS;
+	e->is_count = r->port < 0;
 	control_msg(e, MSG_NEW);
 	msg_ack(e, m, r);
 }
@@ -690,7 +707,7 @@ msg_ack(struct msg_entry *e, const struct aprs_message *m,
 	again = e->via.kind != ROUTE_NONE;
 	age = r->time - e->via.time;
 	if (again && (age < SENT_WINDOW ||
-	    (age <= ECHO_WINDOW && (r->kind != ROUTE_RF ||
+	    (age <= ECHO_WINDOW && (r->kind > ROUTE_RF ||
 	    is_worse(r, &e->via)))))
 		return;
 	if (engine_ack(r, e->src, m, again) == -1)
@@ -742,8 +759,8 @@ msg_ours(const struct msg_entry *e)
 }
 
 /*
- * Is a message, the latest copy of which has been noted, one that APRS-IS
- * has sent before and that nobody has been heard to answer? Its sender is
+ * Is a message, the latest copy of which has been noted, one that APRS-IS or a
+ * client has sent before and that nobody has been heard to answer? Its sender is
  * then trying again. A message with no number is never answered. Copies
  * heard on RF do not count: they are another station's, or our own.
  */

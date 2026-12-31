@@ -35,6 +35,7 @@ static struct imsgev	 to_port, to_aprsis, to_clients;
 static struct engine_port *vhf, *lora;
 static int		 fix;
 static int		 last_event;	/* enum msg_event */
+static size_t		 last_len;	/* of what was sent on a port */
 
 time_t
 getmonotime(void)
@@ -71,12 +72,18 @@ imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
 		CHECK(iev == &to_port);
 		CHECK(ax25_parse(data, len, &f) == 0 &&
 		    tnc2_format(&f, line, sizeof(line)) != -1);
+		last_len = f.infolen;
 		snprintf(out + used, sizeof(out) - used, "%s: %s\n",
 		    engine_port_find(id)->conf.name, line);
 	} else if (type == IMSG_CLIENTS_LINE) {
 		CHECK(iev == &to_clients);
-		snprintf(out + used, sizeof(out) - used, "clients: %.*s\n",
-		    (int)len, (const char *)data);
+		if (id == 0)
+			snprintf(out + used, sizeof(out) - used,
+			    "clients: %.*s\n", (int)len, (const char *)data);
+		else
+			snprintf(out + used, sizeof(out) - used,
+			    "not %u: %.*s\n", id, (int)len,
+			    (const char *)data);
 	} else {
 		CHECK(iev == &to_aprsis);
 		CHECK(type == IMSG_RF_HEARD || type == IMSG_OWN_TX);
@@ -211,6 +218,13 @@ static void
 is(const char *line)
 {
 	engine_is_rx(line, strlen(line));
+}
+
+/* Get a packet from a client. */
+static void
+client(uint32_t id, const char *line)
+{
+	engine_client_rx(id, line, strlen(line));
 }
 
 /* Check what was sent since the last check. */
@@ -1056,6 +1070,234 @@ test_clients(void)
 	lora->conf.gate_rf_to_is = vhf->conf.gate_rf_to_is = 1;
 }
 
+#define SHARE	",TCPIP*,qAC,N0CALL-10:"
+#define THIRD	">APRS,TCPIP,N0CALL-10*:"
+
+/* What clients send goes to the others, and where gate lines say. */
+static void
+test_clients_send(void)
+{
+	struct gate_rule *v = vhf->gates, *l = lora->gates;
+	struct station *st;
+	char line[APRSIS_MAXLINE + 1];
+	int i;
+
+	now += 10000;
+	state_expire(now);
+	iev_clients = &to_clients;
+	vhf->conf.gate_rf_to_is = lora->conf.gate_rf_to_is = 0;
+	nis_gates = 0;
+
+	/* With no lines for them, only the other clients. */
+	v[0].match.from = l[0].match.from = 1U << MATCH_APRSIS;
+	client(7, "G4CCC-5>APRS,TCPIP*:>hello");
+	SENT("not 7: G4CCC-5>APRS" SHARE ">hello\n");
+	CHECK((st = station_find(STATION_STATION, "G4CCC-5")) != NULL);
+	CHECK(st->port == PORT_CLIENTS && st->rf_last == 0);
+	CHECK_STR(st->status, "hello");
+
+	/* The engine does not depend on what the clients process checked. */
+	client(7, "N0CALL-10>APRS:>me");
+	client(7, "G4CCC-5>APRS:}G4DDD>APRS,TCPIP,G4CCC-5*:>x");
+	client(7, "G4CCC-5>APRS:");
+	SENT("");
+
+	/* Everything, but for what may not go to APRS-IS. */
+	nis_gates = 1;
+	is_gates[0].match.from = 1U << MATCH_CLIENTS;
+	v[0].match.from = l[0].match.from = 1U << MATCH_CLIENTS;
+	l[0].match.types = MATCH_POSITION | MATCH_MESSAGE;
+	client(7, "G4CCC-5>APRS,TCPIP*:>up");
+	SENT("not 7: G4CCC-5>APRS" SHARE ">up\n"
+	    "aprsis: G4CCC-5>APRS,TCPIP*:>up\n"
+	    "vhf: N0CALL-10>" APRSD_TOCALL ",WIDE1-1:}G4CCC-5" THIRD
+	    ">up\n");
+	client(7, "G4CCC-5>APRS,NOGATE:!5709.00N/00206.00W-");
+	SENT("not 7: G4CCC-5>APRS" SHARE "!5709.00N/00206.00W-\n"
+	    "vhf: N0CALL-10>" APRSD_TOCALL ",WIDE1-1:}G4CCC-5" THIRD
+	    "!5709.00N/00206.00W-\n"
+	    "lora: N0CALL-10>" APRSD_TOCALL ":}G4CCC-5" THIRD
+	    "!5709.00N/00206.00W-\n");
+	client(7, "G4CCC-5>APRS:?APRS?");
+	CHECK(strstr(out, "aprsis:") == NULL);
+	out[0] = '\0';
+
+	/* A NUL is as good as any other byte. */
+	engine_client_rx(7, S("G4CCC-5>APRS:>a\0b"));
+	CHECK(last_len == sizeof("}G4CCC-5>APRS,TCPIP,N0CALL-10*:>a_b") - 1);
+	out[0] = '\0';
+
+	/* A copy is not sent again on the air. */
+	client(7, "G4CCC-5>APRS:>up");
+	SENT("not 7: G4CCC-5>APRS" SHARE ">up\n"
+	    "aprsis: G4CCC-5>APRS,TCPIP*:>up\n");
+
+	/* A line that only just fits is too long for the others. */
+	now += 60;
+	memset(line, 'x', sizeof(line));
+	memcpy(line, "G4CCC-5>APRS:>", 14);
+	engine_client_rx(7, line, APRSIS_MAXLINE);
+	SENT("");
+
+	/* The filter knows them. */
+	nfilters = 1;
+	memset(&filters[0], 0, sizeof(filters[0]));
+	filters[0].from = 1U << MATCH_CLIENTS;
+	filters[0].to = 1 << vhf->conf.id | 1U << MATCH_APRSIS;
+	client(7, "G4CCC-5>APRS:>filtered");
+	SENT("not 7: G4CCC-5>APRS" SHARE ">filtered\n");
+	filters[0].to = 0;
+	client(7, "G4CCC-5>APRS:>filtered");
+	SENT("");
+	nfilters = 0;
+
+	/* Only GATE_RATE packets a minute go out on a port. */
+	now += 60;
+	for (i = 0; i < GATE_RATE + 1; i++) {
+		snprintf(line, sizeof(line), "G4CCC-5>APRS:>number %d", i);
+		out[0] = '\0';
+		client(7, line);
+		CHECK((strstr(out, "vhf:") != NULL) == (i < GATE_RATE));
+	}
+	out[0] = '\0';
+	nis_gates = 0;
+}
+
+/* The ports that something goes out on, without what the others get. */
+static const char *
+aired(const char *line)
+{
+	static char ports[32];
+	const char *s;
+
+	client(7, line);
+	ports[0] = '\0';
+	for (s = out; s != NULL && *s != '\0'; s = strchr(s, '\n') + 1)
+		if (strncmp(s, "not 7", 5) != 0)
+			snprintf(ports + strlen(ports), sizeof(ports) -
+			    strlen(ports), "%.*s ", (int)strcspn(s, ":"), s);
+	out[0] = '\0';
+	return ports;
+}
+
+#define AIRED(line, want) do {						\
+	const char *ports = aired(line);				\
+	CHECK_STR(ports, want);						\
+} while (0)
+
+/* An object with no change goes out once in the net time. */
+static void
+test_clients_objects(void)
+{
+#define OBJ(s)	"G4CCC-5>APRS:;THING    " s "/00206.00W-"
+
+	now += 600;
+	AIRED(OBJ("*111111z5709.00N"), "vhf ");
+	now += 60;
+	AIRED(OBJ("*111111z5709.00N"), "");
+	AIRED(OBJ("*111111z5709.50N"), "vhf ");
+	now += 60;
+	AIRED(OBJ("*111111z5709.00N"), "vhf ");
+	AIRED(OBJ("_111111z5709.00N"), "vhf ");
+	now += 60;
+	AIRED(OBJ("_111111z5709.00N"), "");
+	now += vhf->conf.net_time - 60;
+	AIRED(OBJ("_111111z5709.00N"), "vhf ");
+#undef OBJ
+}
+
+/* Messages go where the addressee is, or else everywhere. */
+static void
+test_clients_msg(void)
+{
+	char line[APRSIS_MAXLINE + 1];
+
+	now += 600;
+	vhf->conf.gate_is_to_rf = lora->conf.gate_is_to_rf = 0;
+	AIRED("G4CCC-5>APRS::G4FAR    :hi{1", "vhf lora ");
+	rf(vhf, "G4NEAR", NULL, S(">here"));
+	AIRED("G4CCC-5>APRS::G4NEAR   :hi{2", "vhf ");
+	now++;
+	rf(lora, "G4NEAR", NULL, S(">here"));
+	AIRED("G4CCC-5>APRS::G4NEAR   :ack7", "lora ");
+	/* One that is sent again goes to both. */
+	now += 31;
+	AIRED("G4CCC-5>APRS::G4NEAR   :hi{2", "lora vhf ");
+	now += 31;
+	rf(vhf, "G4NEAR", NULL, S(":G4CCC-5  :ack2"));
+	AIRED("G4CCC-5>APRS::G4NEAR   :hi{2", "vhf ");
+	/* A port that is down is no use. */
+	vhf->up = 0;
+	AIRED("G4CCC-5>APRS::G4NEAR   :hi{3", "lora ");
+	vhf->up = 1;
+	AIRED("G4CCC-5>APRS::BLN1     :news", "vhf lora ");
+
+	/* Another client has it already, even one not heard from yet. */
+	engine_client_in(8, "G4DDD");
+	AIRED("G4CCC-5>APRS::g4ddd    :hi{4", "");
+	/* Once it has gone it may be anywhere. */
+	client(8, "G4DDD>APRS:>hello");
+	out[0] = '\0';
+	engine_client_in(8, NULL);
+	AIRED("G4CCC-5>APRS::G4DDD    :hi{5", "vhf lora ");
+	/* Or be local to a port already. */
+	now += 5;
+	rf(lora, "G4DDD", NULL, S(">out"));
+	AIRED("G4CCC-5>APRS::G4DDD    :hi{6", "lora ");
+	state_expire(now + 10000);
+	now += 60;
+	CHECK(outbox_add("G4DDD", "hello", PORT_ANY, line, sizeof(line)) == 0);
+	CHECK(strstr(out, "vhf:") != NULL && strstr(out, "lora:") != NULL);
+	CHECK(msg_get(0)->port != PORT_CLIENTS);
+	outbox_answered("G4DDD", msg_get(0)->msg.msgno);
+	out[0] = '\0';
+	now += 60;
+	engine_client_in(9, "G4EEE");
+	CHECK(outbox_add("G4EEE", "hello", PORT_ANY, line, sizeof(line)) == 0);
+	CHECK(msg_get(0)->port == PORT_CLIENTS);
+	CHECK(strncmp(out, "clients:", 8) == 0 &&
+	    strchr(out, '\n')[1] == '\0');
+	outbox_answered("G4EEE", msg_get(0)->msg.msgno);
+	engine_client_in(9, NULL);
+	out[0] = '\0';
+	engine_client_in(7, "G4CCC-5");
+
+	/* One for us stops here, and is acked whatever the lines say. */
+	nis_gates = 1;
+	nclient_gates = 0;
+	client(7, "G4CCC-5>APRS::N0CALL-10:hi{5");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:hi{5\n"
+	    "clients: N0CALL-10>" APRSD_TOCALL "::G4CCC-5  :ack5\n");
+	CHECK_STR(fake_logged, "clients: not gated: a message to this "
+	    "station");
+	CHECK(msg_get(0)->port == PORT_CLIENTS && msg_get(0)->acked);
+	/* When it is repeated, the ack may be needed elsewhere too. */
+	now += 31;
+	client(7, "G4CCC-5>APRS::N0CALL-10:hi{5");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:hi{5\n"
+	    "clients: N0CALL-10>" APRSD_TOCALL "::G4CCC-5  :ack5\n"
+	    "aprsis: N0CALL-10>" APRSD_TOCALL ",TCPIP*::G4CCC-5  :ack5\n");
+
+	/* Our own message goes to it, too. */
+	CHECK(outbox_add("G4CCC-5", "hello", PORT_ANY, line, sizeof(line)) ==
+	    0);
+	CHECK(strncmp(out, "clients: N0CALL-10>", 19) == 0);
+	CHECK(strchr(out, '\n')[1] == '\0');
+	CHECK(msg_get(0)->port == PORT_CLIENTS);
+	out[0] = '\0';
+	snprintf(line, sizeof(line), "G4CCC-5>APRS::N0CALL-10:ack%s",
+	    msg_get(0)->msg.msgno);
+	client(7, line);
+	CHECK(msg_get(0)->acked);
+	out[0] = '\0';
+
+	iev_clients = NULL;
+	vhf->conf.gate_is_to_rf = lora->conf.gate_is_to_rf = 1;
+	vhf->conf.gate_rf_to_is = lora->conf.gate_rf_to_is = 1;
+	is_gates[0].match.from = vhf->gates[0].match.from = 0;
+	memset(&lora->gates[0].match, 0, sizeof(lora->gates[0].match));
+}
+
 int
 main(void)
 {
@@ -1092,6 +1334,9 @@ main(void)
 	test_request();
 	test_monitor();
 	test_clients();
+	test_clients_send();
+	test_clients_objects();
+	test_clients_msg();
 
 	TEST_DONE();
 }

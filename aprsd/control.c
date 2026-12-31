@@ -111,6 +111,7 @@ static void	 control_error(struct ctl_conn *, const char *);
 static time_t	 wall_time(time_t);
 static const char *port_name(int);
 static int	 port_known(const char *);
+static int	 port_is_net(const char *);
 
 void
 control_init(int fd, int restricted)
@@ -347,7 +348,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 			return;		/* error already sent */
 		break;
 	case IMSG_CTL_MONITOR:
-		if (strcmp(flt.port, APRSD_PORT_APRSIS) == 0) {
+		if (port_is_net(flt.port)) {
 			control_error(c, "only RF ports can be monitored");
 			return;
 		}
@@ -356,7 +357,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		return;		/* no IMSG_CTL_END: frames follow */
 	case IMSG_CTL_DUMP:
 		if (flt.port[0] == '\0' ||
-		    strcmp(flt.port, APRSD_PORT_APRSIS) == 0) {
+		    port_is_net(flt.port)) {
 			control_error(c, "only RF ports can be dumped");
 			return;
 		}
@@ -975,6 +976,8 @@ control_msg_reply(struct ctl_conn *c, struct imsg *imsg)
 	}
 	if (strcmp(cr.port, APRSD_PORT_APRSIS) == 0)
 		only = PORT_APRSIS;
+	else if (strcmp(cr.port, APRSD_PORT_CLIENTS) == 0)
+		only = PORT_CLIENTS;
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if (strcmp(ep->conf.name, cr.port) == 0)
 			only = ep->conf.id;
@@ -1029,6 +1032,8 @@ port_name(int id)
 
 	if (id == PORT_APRSIS)
 		return APRSD_PORT_APRSIS;
+	if (id == PORT_CLIENTS)
+		return APRSD_PORT_CLIENTS;
 	if ((ep = engine_port_find(id)) == NULL)
 		return "?";
 	return ep->conf.name;
@@ -1039,10 +1044,18 @@ port_known(const char *name)
 {
 	struct engine_port *ep;
 
-	if (strcmp(name, APRSD_PORT_APRSIS) == 0)
+	if (port_is_net(name))
 		return 1;
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		if (strcmp(ep->conf.name, name) == 0)
 			return 1;
 	return 0;
+}
+
+/* Is this the name of something that is not a port, but shown as one? */
+static int
+port_is_net(const char *name)
+{
+	return strcmp(name, APRSD_PORT_APRSIS) == 0 ||
+	    strcmp(name, APRSD_PORT_CLIENTS) == 0;
 }

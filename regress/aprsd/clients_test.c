@@ -29,6 +29,10 @@
 /* Of "s3cret!". */
 #define HASH	"$2b$04$abcdefghijklmnopqrstuuh4cO4ROu.nJXUIr7hh2pSZ4sXan9mjm"
 
+static char	 sent[APRSIS_MAXLINE + 1];	/* to the engine */
+static uint32_t	 sent_id;
+static int	 nin;		/* clients that the engine knows of */
+
 void
 imsgev_init(struct imsgev *iev, int fd, void (*handler)(int, short, void *))
 {
@@ -43,6 +47,22 @@ int
 imsgev_read(struct imsgev *iev, short event, const char *who)
 {
 	return -1;
+}
+
+/* Note what goes to the engine. */
+int
+imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
+    int fd, const void *data, size_t len)
+{
+	if (type == IMSG_CLIENT_IN)
+		nin++;
+	else if (type == IMSG_CLIENT_OUT)
+		nin--;
+	if (type != IMSG_CLIENT_RX)
+		return 1;
+	snprintf(sent, sizeof(sent), "%.*s", (int)len, (const char *)data);
+	sent_id = id;
+	return 1;
 }
 
 void
@@ -94,7 +114,7 @@ test_login(void)
 
 	a = join();
 	CHECK_STR(got(a), BANNER);
-	clients_send("G0XYZ>APRS:>early", 17);
+	clients_send("G0XYZ>APRS:>early", 17, 0);
 	CHECK_STR(got(a), "nothing");
 	/* It can come in pieces, after comments. */
 	CHECK_STR(say(a, "# hello\r\nuser N0CALL-5 pass "), "nothing");
@@ -103,19 +123,14 @@ test_login(void)
 	CHECK_STR(fake_logged, "clients: N0CALL-5 logged in from 192.0.2.1:1 "
 	    "with XASTIR 2.2.2");
 	b = join();
-	clients_send("G0XYZ>APRS:>hello", 17);
+	clients_send("G0XYZ>APRS:>hello", 17, 0);
 	CHECK_STR(got(a), "G0XYZ>APRS:>hello\r\n");
 	CHECK_STR(got(b), BANNER);
 	CHECK(nclients == 2);
 
-	/* What it sends goes nowhere, and is logged once. */
-	fake_logged[0] = '\0';
-	CHECK_STR(say(a, "N0CALL-5>APRS:>one\nN0CALL-5>APRS:>two\n"),
-	    "nothing");
-	CHECK(strstr(fake_logged, "clients can only listen") != NULL);
-	fake_logged[0] = '\0';
 	CHECK_STR(say(a, "user N0CALL-6 pass s3cret!\n"), "nothing");
-	CHECK_STR(fake_logged, "");
+	CHECK(strstr(fake_logged, "sent a line that is not a packet") !=
+	    NULL);
 	CHECK_STR(TAILQ_FIRST(&clients)->call, "N0CALL-5");
 
 	close(a);
@@ -124,6 +139,60 @@ test_login(void)
 	CHECK(nclients == 0);
 	CHECK_STR(fake_logged,
 	    "clients: N0CALL-5 disconnected from 192.0.2.1:1");
+}
+
+/* What a client sends goes to the engine, if it may send it. */
+static void
+test_send(void)
+{
+	uint32_t id;
+	int a, b;
+
+	sent[0] = '\0';
+	a = join();
+	b = join();
+	say(a, "user N0CALL-5 pass s3cret!\r\n");
+	say(b, "user N0CALL-6 pass s3cret!\r\nN0CALL-6>APRS:>first\r\n");
+	got(b);
+	id = TAILQ_FIRST(&clients)->id;
+	CHECK(sent_id != 0 && sent_id != id);
+	CHECK(nin == 2);
+	CHECK_STR(sent, "N0CALL-6>APRS:>first");
+	say(a, "n0call-5>APRS,TCPIP*:>one\r\n# comment\r\n\r\n");
+	CHECK_STR(sent, "n0call-5>APRS,TCPIP*:>one");
+	CHECK(sent_id == id);
+
+	/* The others get it back, but not the sender. */
+	clients_send("x", 1, id);
+	CHECK_STR(got(a), "nothing");
+	CHECK_STR(got(b), "x\r\n");
+
+	/* Of what is refused only the first is logged. */
+	sent[0] = '\0';
+	say(a, "N0CALL-6>APRS:>not mine\n");
+	CHECK_STR(fake_logged, "clients: N0CALL-5 sent a packet that is from "
+	    "another callsign: ignored, as are any more");
+	fake_logged[0] = '\0';
+	say(a, "N0CALL-5>APRS:}N0CALL-6>APRS,TCPIP,N0CALL-5*:>x\n");
+	say(a, "N0CALL>APRS:>x\nN0CALL-5>APRS:\nN0CALL-5\n");
+	CHECK_STR(fake_logged, "");
+	CHECK_STR(sent, "");
+	say(a, "N0CALL-5>APRS:>still\n");
+	CHECK_STR(sent, "N0CALL-5>APRS:>still");
+
+	close(a);
+	close(b);
+	got(a);
+	CHECK(nclients == 0);
+
+	/* A login that is refused sends nothing. */
+	sent[0] = '\0';
+	a = join();
+	say(a, "user N0CALL-5 pass 1\nN0CALL-5>APRS:>x\n");
+	got(a);
+	CHECK_STR(sent, "");
+	close(a);
+	CHECK(nclients == 0);
 }
 
 /* A login that is refused, with the reason that is logged. */
@@ -210,7 +279,7 @@ test_refused(void)
 	say(s, "user N0CALL-5 pass s3cret!\n");
 	memset(line, 'x', APRSIS_MAXLINE);
 	for (i = 0; i < 100000 && nclients > 0; i++) {
-		clients_send(line, APRSIS_MAXLINE);
+		clients_send(line, APRSIS_MAXLINE, 0);
 		event_loop(EVLOOP_NONBLOCK);
 	}
 	CHECK(nclients == 0);
@@ -232,6 +301,8 @@ main(void)
 	CHECK(ax25_aton("N0CALL-11", &conf.own[1]));
 
 	test_login();
+	test_send();
 	test_refused();
+	CHECK(nin == 0);
 	TEST_DONE();
 }

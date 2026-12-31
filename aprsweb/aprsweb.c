@@ -226,7 +226,8 @@ show_station(const struct ctl_station *cs)
 	snprintf(buf, sizeof(buf), "%u", cs->count);
 	row("Packets", buf);
 	row("Path", cs->path[0] != '\0' ? cs->path : "none");
-	if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0)
+	if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 &&
+	    strcmp(cs->port, APRSD_PORT_CLIENTS) != 0)
 		row("Heard", cs->direct ? "direct" : "through a digipeater");
 	if (cs->rf_last != 0) {
 		row("Last port on RF", cs->rf_port);
@@ -678,8 +679,8 @@ fail(const char *status, const char *why)
 }
 
 /*
- * Whether a port heard it, rather than only APRS-IS. For objects and items
- * aprsd keeps only where the last packet came from.
+ * Whether a port heard it, or a client sent it, rather than only APRS-IS. For
+ * objects and items aprsd keeps only where the last packet came from.
  */
 static int
 on_rf(const struct ctl_station *cs)

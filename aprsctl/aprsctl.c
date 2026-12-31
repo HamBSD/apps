@@ -75,6 +75,7 @@ static volatile sig_atomic_t	 chat_cont;
 static __dead void	 usage(void);
 static void		 parse_args(int, char *[], struct ctl_filter *);
 static int		 show(struct imsg *, time_t, int *);
+static int		 is_rf(const char *);
 static void		 show_station(const struct ctl_station *, time_t);
 static void		 show_station_long(const struct ctl_station *, time_t);
 static void		 show_msg(const struct ctl_msg *, time_t);
@@ -678,6 +679,14 @@ show(struct imsg *imsg, time_t now, int *header)
 	}
 }
 
+/* Is this the name of a port, rather than of the Internet or of clients? */
+static int
+is_rf(const char *port)
+{
+	return strcmp(port, APRSD_PORT_APRSIS) != 0 &&
+	    strcmp(port, APRSD_PORT_CLIENTS) != 0;
+}
+
 static void
 show_station(const struct ctl_station *cs, time_t now)
 {
@@ -688,7 +697,7 @@ show_station(const struct ctl_station *cs, time_t now)
 		snprintf(path, sizeof(path), "%sfrom %s%s",
 		    cs->permanent ? "permanent, " : "", cs->owner,
 		    cs->in_msg ? ", in a message" : "");
-	else if (strcmp(cs->port, APRSD_PORT_APRSIS) != 0 && cs->direct)
+	else if (is_rf(cs->port) && cs->direct)
 		strlcpy(path, "direct", sizeof(path));
 	else
 		strlcpy(path, cs->path, sizeof(path));
@@ -702,7 +711,7 @@ show_station_long(const struct ctl_station *cs, time_t now)
 {
 	int rf;
 
-	rf = strcmp(cs->port, APRSD_PORT_APRSIS) != 0;
+	rf = is_rf(cs->port);
 	if (cs->kind == STATION_OBJECT)
 		printf("%s %s, from %s%s\n",
 		    cs->permanent ? "Permanent object" : "Object", cs->call,

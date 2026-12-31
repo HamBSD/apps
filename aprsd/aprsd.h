@@ -216,7 +216,13 @@ enum imsg_type {
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */
 	IMSG_IS_LINE,		/* APRS-IS -> engine: a line, no CR/LF */
 	IMSG_IS_DROPPED,	/* APRS-IS -> engine: a line was not sent */
-	IMSG_CLIENTS_LINE	/* engine -> clients: a line, no CR/LF */
+	IMSG_CLIENTS_LINE,	/* engine -> clients: a line, no CR/LF, id is
+				   the client that sent it, or 0 */
+	IMSG_CLIENT_IN,		/* clients -> engine: the callsign of a client
+				   that has logged in, with a NUL */
+	IMSG_CLIENT_OUT,	/* clients -> engine: it has gone */
+	IMSG_CLIENT_RX		/* clients -> engine: a packet, no CR/LF, id is
+				   the client */
 };
 
 /* parse.y */
@@ -269,6 +275,7 @@ void			 engine_aprsis_counts(unsigned long *,
 const struct ax25_addr	*engine_mycall(void);
 int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
+int			 engine_client(const char *);
 void			 engine_dump(struct engine_port *, int);
 int			 engine_upload(const struct ax25_addr *, const char *,
 			    const char *, size_t);

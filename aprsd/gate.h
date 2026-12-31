@@ -48,11 +48,14 @@ enum gate_result {
 	GATE_DROP_EMPTY,	/* empty information field */
 	GATE_DROP_QUERY,	/* a query to all stations here */
 	GATE_DROP_THIRDPARTY,	/* bad or ungateable third-party packet */
-	GATE_DROP_TOOLONG	/* would not fit in a line */
+	GATE_DROP_TOOLONG,	/* would not fit in a line */
+	GATE_DROP_OURS		/* a message to this station */
 };
 
 int		 gate_from_rf(const struct ax25_frame *,
 		    const struct ax25_addr *, int, char *, size_t, size_t *);
+int		 gate_from_client(const struct aprsis_packet *,
+		    const struct match_packet *);
 const char	*gate_strerror(int);
 const struct gate_rule *gate_find(const struct gate_rule *, int, int,
 		    const struct match_packet *);
@@ -60,6 +63,10 @@ int		 gate_to_rf(const struct aprsis_packet *,
 		    const struct aprs_message *,
 		    const struct match_packet *, time_t, struct engine_port **,
 		    char *, size_t);
+int		 gate_client_msg(const struct aprsis_packet *,
+		    const struct aprs_message *,
+		    const struct match_packet *, time_t,
+		    struct engine_port **);
 int		 gate_within(const struct engine_port *);
 int		 gate_heard_on(const struct station *,
 		    const struct engine_port *, time_t);

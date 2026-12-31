@@ -38,8 +38,8 @@
 
 /*
  * The clients process is a small APRS-IS server for programs such as Xastir.
- * It logs them in, and sends each of them the lines that the engine gives it.
- * What they send is not used yet.
+ * It logs them in, passes the packets that they send to the engine, and sends
+ * each of them the lines that the engine gives it.
  *
  * Checking a passcode takes a while, by design, and nothing else is done here
  * meanwhile. That is why this is not in the engine.
@@ -55,16 +55,18 @@ enum client_state {
 
 struct client {
 	TAILQ_ENTRY(client)	 entry;
+	uint32_t		 id;		/* not 0 */
 	enum client_state	 state;
 	int			 fd;
 	struct bufferevent	*bev;
 	struct event		 ev_login;	/* pending until logged in */
 	char			 addr[UTIL_ADDR_MAX];
 	char			 call[APRSIS_CALL_MAX + 1];
-	int			 sent;		/* a packet, which was logged */
+	int			 refused;	/* a packet, which was logged */
 };
 static TAILQ_HEAD(, client)	 clients = TAILQ_HEAD_INITIALIZER(clients);
 static int			 nclients;
+static uint32_t			 last_id;
 
 static struct clients_conf	 conf;
 static int			 listen_fd = -1;
@@ -79,7 +81,7 @@ static void	 clients_start(void);
 static void	 clients_accept(int, short, void *);
 static void	 clients_accept_resume(int, short, void *);
 static void	 clients_keepalive(int, short, void *);
-static void	 clients_send(const char *, size_t);
+static void	 clients_send(const char *, size_t, uint32_t);
 static struct client *client_new(int, const char *);
 static void	 client_close(struct client *);
 static void	 client_read(struct bufferevent *, void *);
@@ -196,7 +198,7 @@ clients_dispatch_engine(int fd, short event, void *arg)
 				log_warnx("clients: bad line from the engine");
 				break;
 			}
-			clients_send(line, len);
+			clients_send(line, len, imsg_get_id(&imsg));
 			break;
 		default:
 			log_debug("clients: unexpected imsg %u",
@@ -270,18 +272,18 @@ clients_keepalive(int fd, short event, void *arg)
 {
 	struct timeval tv = { CLIENTS_KEEPALIVE, 0 };
 
-	clients_send("# " SERVER_NAME, sizeof("# " SERVER_NAME) - 1);
+	clients_send("# " SERVER_NAME, sizeof("# " SERVER_NAME) - 1, 0);
 	evtimer_add(&ev_keepalive, &tv);
 }
 
-/* Send a line to every client that has logged in. */
+/* Send a line to every client that has logged in, but the one with id from. */
 static void
-clients_send(const char *line, size_t len)
+clients_send(const char *line, size_t len, uint32_t from)
 {
 	struct client *c, *next;
 
 	TAILQ_FOREACH_SAFE(c, &clients, entry, next)
-		if (c->state == CLIENT_IN)
+		if (c->state == CLIENT_IN && c->id != from)
 			client_send(c, line, len);
 }
 
@@ -296,6 +298,9 @@ client_new(int s, const char *addr)
 		log_warn("clients: calloc");
 		return NULL;
 	}
+	if (++last_id == 0)
+		last_id = 1;
+	c->id = last_id;
 	c->fd = s;
 	strlcpy(c->addr, addr, sizeof(c->addr));
 	if ((c->bev = bufferevent_new(s, client_read, client_written,
@@ -317,6 +322,9 @@ client_new(int s, const char *addr)
 static void
 client_close(struct client *c)
 {
+	if (c->state == CLIENT_IN)
+		imsg_compose_event(iev_engine, IMSG_CLIENT_OUT, c->id, 0, -1,
+		    NULL, 0);
 	TAILQ_REMOVE(&clients, c, entry);
 	nclients--;
 	evtimer_del(&c->ev_login);
@@ -396,14 +404,28 @@ client_login_timeout(int fd, short event, void *arg)
 static int
 client_line(struct client *c, const char *line, size_t len)
 {
+	struct aprsis_packet p;
+	const char *why = NULL;
+
 	if (len == 0 || line[0] == '#')
 		return 0;
 	if (c->state == CLIENT_NEW)
 		return client_login(c, line, len);
-	if (!c->sent)
-		log_warnx("clients: %s sent a packet: this is ignored, as "
-		    "clients can only listen", c->call);
-	c->sent = 1;
+
+	if (aprsis_parse(line, len, &p) == -1)
+		why = "a line that is not a packet";
+	else if (strcasecmp(p.src, c->call) != 0)
+		why = "a packet that is from another callsign";
+	else if (p.info[0] == '}')
+		why = "a third-party packet";
+	if (why == NULL)
+		imsg_compose_event(iev_engine, IMSG_CLIENT_RX, c->id, 0, -1,
+		    line, len);
+	else if (!c->refused) {
+		log_warnx("clients: %s sent %s: ignored, as are any more",
+		    c->call, why);
+		c->refused = 1;
+	}
 	return 0;
 }
 
@@ -435,6 +457,8 @@ client_login(struct client *c, const char *line, size_t len)
 		log_info("clients: %s logged in from %s%s%s", c->call,
 		    c->addr, l.vers[0] != '\0' ? " with " : "", l.vers);
 		c->state = CLIENT_IN;
+		imsg_compose_event(iev_engine, IMSG_CLIENT_IN, c->id, 0, -1,
+		    c->call, strlen(c->call) + 1);
 		evtimer_del(&c->ev_login);
 	}
 	explicit_bzero(&l, sizeof(l));

@@ -34,14 +34,17 @@
 #define MSG_MAX			500	/* ring buffer of messages */
 #define PORT_APRSIS		(-1)	/* "port" of what APRS-IS sent */
 #define PORT_ANY		(-2)	/* wherever a station may be */
+#define PORT_CLIENTS		(-3)	/* "port" of what clients sent */
 
 /*
- * How a packet from a station came here. One heard from the station itself
+ * How a packet from a station came here. One from a client is from the station
+ * itself, and needs no radio to answer. One heard from the station itself
  * says more about where it is than a copy sent on RF by an IGate, or than one
  * from APRS-IS, and fewer digipeaters say more than many.
  */
 enum route_kind {
 	ROUTE_NONE = 0,
+	ROUTE_CLIENT,
 	ROUTE_RF,
 	ROUTE_IGATE,		/* it came from the Internet to an IGate */
 	ROUTE_IS
@@ -49,7 +52,7 @@ enum route_kind {
 
 struct route {
 	enum route_kind		 kind;
-	int			 port;	/* port id, or PORT_APRSIS */
+	int			 port;	/* port id, PORT_APRSIS or PORT_CLIENTS */
 	int			 hops;	/* digipeaters, for ROUTE_RF */
 	time_t			 time;
 };
@@ -88,7 +91,7 @@ struct station {
 	/* The station that sent an object or item. */
 	char			 owner[STATION_NAME_MAX];
 
-	/* The port that the last packet was heard on, or PORT_APRSIS. */
+	/* The port that the last packet was heard on, or such as PORT_APRSIS. */
 	int			 port;
 
 	/* When the first and last packets came, and how many there were. */
@@ -151,13 +154,16 @@ struct msg_entry {
 	/* When the last copy was heard. */
 	time_t			 time;
 
-	/* The port that the first copy was heard on, or PORT_APRSIS. */
+	/* The port that the first copy was heard on, or such as PORT_APRSIS. */
 	int			 port;
 
 	char			 src[STATION_NAME_MAX];
 	struct aprs_message	 msg;		/* type is always APRS_MSG */
 
-	/* How many copies were heard, and how many of them from APRS-IS. */
+	/*
+	 * How many copies were heard, and how many of them from APRS-IS or
+	 * clients.
+	 */
 	uint32_t		 count;
 	uint32_t		 is_count;
 
@@ -175,6 +181,8 @@ struct msg_entry {
 void			 state_init(const struct ax25_addr *, int);
 void			 state_heard(int, const struct ax25_frame *, time_t);
 void			 state_heard_is(const struct aprsis_packet *, time_t);
+void			 state_heard_client(const struct aprsis_packet *,
+			    time_t);
 void			 state_expire(time_t);
 struct station		*station_first(void);
 struct station		*station_next(struct station *);

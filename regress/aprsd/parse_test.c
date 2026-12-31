@@ -670,6 +670,7 @@ test_clients(void)
 	struct clients_conf *cc;
 	struct gate_conf *gc;
 	struct sockaddr_in *sin;
+	char buf[AX25_ADDRSTRLEN];
 
 	conf = good("mycall N0CALL-10\nclients {\n"
 	    "gate from { vhf aprsis } type position\n"
@@ -727,7 +728,7 @@ test_clients(void)
 	free_config(conf);
 
 	conf = good(BASE(CLIENTS("")));
-	CHECK(strstr(fake_logged, "clients see nothing") != NULL);
+	CHECK(strstr(fake_logged, "clients see only each other") != NULL);
 	free_config(conf);
 
 	bad(BASE(CLIENTS("") CLIENTS("")), "clients block already defined");
@@ -752,8 +753,47 @@ test_clients(void)
 	bad(BASE(CLIENTS("gate from vhf via none")), "via or delay");
 	bad(BASE(CLIENTS("gate from vhf delay 5s")), "via or delay");
 	bad(BASE(CLIENTS("gate from clients")), "clients is not possible here");
-	bad(BASE("aprsis {\npasscode 1\ngate from clients\n}\n" CLIENTS("")),
-	    "clients is not possible here");
+
+	/* What is from clients may be of any type. */
+	conf = good("mycall N0CALL-10\n" CLIENTS("gate from vhf")
+	    "aprsis {\npasscode 1\ngate from { vhf clients }\n}\n"
+	    PORT("transmit via \"WIDE1-1\"\n"
+	    "gate from clients type { object position } distance under 10km via none\n"
+	    "gate from { aprsis clients } via \"WIDE2-2\"\n")
+	    "filter {\nblock from clients to vhf type item\n}\n");
+	gc = TAILQ_NEXT(TAILQ_FIRST(&conf->gates), entry);
+	CHECK(gc->to == MATCH_APRSIS);
+	CHECK(gc->rule.match.from == (1 | 1U << MATCH_CLIENTS));
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->to == 0 && gc->rule.match.from == 1U << MATCH_CLIENTS);
+	CHECK(gc->rule.npath == 0 && gc->rule.match.under_km == 10);
+	CHECK(TAILQ_FIRST(&conf->ports)->gate_is_to_rf);
+	/* Our own messages go as those from APRS-IS do. */
+	CHECK(TAILQ_FIRST(&conf->ports)->gate_npath == 1);
+	CHECK(ax25_ntop(&TAILQ_FIRST(&conf->ports)->gate_path[0], buf,
+	    sizeof(buf)) != NULL);
+	CHECK_STR(buf, "WIDE2-2");
+	CHECK(conf->filters[0].from == 1U << MATCH_CLIENTS);
+	free_config(conf);
+
+	/* Clients can be of use with no APRS-IS. */
+	conf = good("mycall N0CALL-10\n" CLIENTS("gate from vhf")
+	    PORT("gate from clients"));
+	CHECK(!TAILQ_FIRST(&conf->ports)->gate_is_to_rf);
+	free_config(conf);
+	bad("mycall N0CALL-10\n" PORT("gate from clients"),
+	    "no clients block");
+	bad("mycall N0CALL-10\n" CLIENTS("") PORT("receive-only\n"
+	    "gate from clients"), "no use for gate from");
+	bad("mycall N0CALL-10\n" CLIENTS("") PORT("gate from clients direct"),
+	    "what is from clients is not heard");
+	bad("mycall N0CALL-10\n" CLIENTS("") PORT("gate from clients delay 5s"),
+	    "delay is only for");
+	bad("mycall N0CALL-10\naprsis {\npasscode 1\n}\n" CLIENTS("")
+	    PORT("gate from { clients aprsis } type status"),
+	    "only messages are gated");
+	bad(BASE(CLIENTS("") "aprsis {\npasscode 1\n"
+	    "gate from clients delay 5s\n}\n"), "delay is only for");
 	bad(BASE("aprsis {\n}\n" CLIENTS("gate from aprsis direct")),
 	    "not heard direct");
 	bad(BASE("filter {\nblock to clients type item\n}"),
@@ -848,7 +888,7 @@ test_mistakes(void)
 	bad(FROMIS("via none via none"), "via given twice");
 	bad(FROMIS("\ngate from aprsis via none"), "never used");
 	bad("mycall N0CALL-10\n" PORT("gate from vhf"),
-	    "only \"gate from aprsis\"");
+	    "only from aprsis or clients");
 	bad(BASE("aprsis {\nserver a\nserver b\n}"), "server given twice");
 	bad(BASE("aprsis {\npasscode 1\npasscode 1\n}"),
 	    "passcode given twice");

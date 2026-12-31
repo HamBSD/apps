@@ -27,6 +27,7 @@
 #define APRSD_MAX_PORTS		16
 #define APRSD_PORT_NAME_MAX	16
 #define APRSD_PORT_APRSIS	"aprsis"	/* APRS-IS, named like a port */
+#define APRSD_PORT_CLIENTS	"clients"	/* and what clients send */
 
 #define STATION_MAX		1024	/* oldest are dropped beyond this */
 #define STATION_NAME_MAX	10	/* callsign or object name, and NUL */

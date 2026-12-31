@@ -121,6 +121,12 @@ engine_own_call(const char *call)
 }
 
 int
+engine_client(const char *call)
+{
+	return 0;
+}
+
+int
 engine_tx_open(struct engine_port *ep)
 {
 	return !fake_busy;

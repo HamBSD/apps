@@ -19,8 +19,10 @@
 #include <string.h>
 #include <time.h>
 
+#include <ham/aprsis.h>
 #include <ham/ax25.h>
 
+#include "aprs.h"
 #include "sent.h"
 
 /*
@@ -43,10 +45,25 @@ static struct sent {
 } sent[SENT_MAX];
 static int	 sent_next;		/* the oldest, to be overwritten */
 
+/*
+ * How the objects and items of clients were last sent on each port, so that
+ * one with no change is not sent more often than the port's net time.
+ */
+static struct sent_object {
+	int			 port;
+	time_t			 time;		/* 0 for an unused entry */
+	char			 src[APRSIS_CALL_MAX + 1];
+	char			 name[APRS_NAME_MAX + 1];
+	size_t			 len;
+	char			 info[AX25_MAX_INFO];
+} objects[SENT_OBJECTS];
+
 static size_t	 sent_len(const uint8_t *, size_t);
 static int	 sent_match(const struct ax25_addr *, const struct ax25_addr *,
 		    const uint8_t *, size_t, const struct ax25_frame *);
 static struct sent *sent_find(const struct ax25_frame *, int);
+static struct sent_object *sent_object_find(int, const char *, const char *,
+		    const char *);
 
 /* Some stations and digipeaters add or drop spaces and a CR at the end. */
 static size_t
@@ -129,4 +146,62 @@ sent_within(const struct ax25_frame *f, int port, time_t now, int window)
 	const struct sent *s;
 
 	return (s = sent_find(f, port)) != NULL && now - s->time < window;
+}
+
+/* An object and an item with one name differ in how their packets start. */
+static struct sent_object *
+sent_object_find(int port, const char *src, const char *name,
+    const char *info)
+{
+	struct sent_object *o;
+	int i;
+
+	for (i = 0; i < SENT_OBJECTS; i++) {
+		o = &objects[i];
+		if (o->time != 0 && o->port == port &&
+		    o->info[0] == info[0] && strcmp(o->src, src) == 0 &&
+		    strcmp(o->name, name) == 0)
+			return o;
+	}
+	return NULL;
+}
+
+/* An object or item from src has been sent on a port. */
+void
+sent_object(int port, const char *src, const char *name, const char *info,
+    size_t len, time_t now)
+{
+	struct sent_object *o;
+	int i;
+
+	if (len == 0 || len > sizeof(o->info))
+		return;
+	if ((o = sent_object_find(port, src, name, info)) == NULL) {
+		o = &objects[0];
+		for (i = 1; i < SENT_OBJECTS; i++)
+			if (objects[i].time < o->time)
+				o = &objects[i];
+	}
+	o->port = port;
+	o->time = now;
+	strlcpy(o->src, src, sizeof(o->src));
+	strlcpy(o->name, name, sizeof(o->name));
+	o->len = len;
+	memcpy(o->info, info, len);
+}
+
+/*
+ * Was an object or item last sent on a port just as it is now, less than
+ * window seconds ago?
+ */
+int
+sent_unchanged(int port, const char *src, const char *name, const char *info,
+    size_t len, time_t now, int window)
+{
+	const struct sent_object *o;
+
+	return len > 0 &&
+	    (o = sent_object_find(port, src, name, info)) != NULL &&
+	    now - o->time < window && o->len == len &&
+	    memcmp(o->info, info, len) == 0;
 }

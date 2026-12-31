@@ -51,7 +51,11 @@ List the stations heard on RF and on APRS-IS, and the objects and items
 they sent, most recently heard first.
 Each is shown with its kind, the port it was last heard on or
 .Dq aprsis
-for APRS-IS, how long ago that was, the number of packets heard and the path of
+for APRS-IS or
+.Dq clients
+for programs connected to
+.Xr aprsd 8 ,
+how long ago that was, the number of packets heard and the path of
 the last one.
 .Dq direct
 means that no digipeater had repeated it.
@@ -64,7 +68,9 @@ same name.
 With
 .Ar port ,
 which may be
-.Cm aprsis ,
+.Cm aprsis
+or
+.Cm clients ,
 list only what was last heard there.
 .Pp
 Entries not heard for 2 hours, or for three times the longest
@@ -89,7 +95,9 @@ list every message heard.
 With
 .Ar port ,
 which may be
-.Cm aprsis ,
+.Cm aprsis
+or
+.Cm clients ,
 list only those first heard there.
 The last 500 messages are kept, with up to 67 bytes of text each.
 .Pp
@@ -124,15 +132,19 @@ or
 It may be in UTF-8, where a letter with an accent takes 2 bytes and an emoji 3
 or more, but not every radio can show that.
 .Pp
-It goes first to where the station was last heard, on a port or through
-APRS-IS, and then more widely, as described in
+It goes first to where the station was last heard, on a port, through APRS-IS or
+as a client of
+.Xr aprsd 8 ,
+and then more widely, as described in
 .Xr aprsd 8 .
 With
 .Fl p ,
 it goes out only on
 .Ar port ,
 or only to APRS-IS if that is
-.Cm aprsis .
+.Cm aprsis ,
+or to clients if that is
+.Cm clients .
 If it cannot be sent anywhere, it is refused.
 .Pp
 Until it is acknowledged or rejected, it is sent up to 5 times, with a longer

@@ -1956,19 +1956,20 @@ gate_end(int to)
 {
 	const struct match *r = &pm.rule;
 	struct port_conf *port = curport;
-	int i, only_is;
+	int i, is = 0, port_from = 0;
 
 	if (pm.from.n == 0) {
 		yyerror("gate needs from");
 		return -1;
 	}
 	pl.to = to;
-	only_is = pm.from.n == 1 && strcmp(pm.from.names[0], "aprsis") == 0;
 	for (i = 0; i < pm.from.n; i++)
-		if (strcmp(pm.from.names[i], "aprsis") != 0 &&
-		    strcmp(pm.from.names[i], "engine") != 0)
-			break;
-	if (i == pm.from.n && r->heard != HEARD_NOT) {
+		if (strcmp(pm.from.names[i], "aprsis") == 0)
+			is = 1;
+		else if (strcmp(pm.from.names[i], "engine") != 0 &&
+		    strcmp(pm.from.names[i], "clients") != 0)
+			port_from = 1;
+	if (!port_from && r->heard != HEARD_NOT) {
 		yyerror("what is from %s is not heard direct or digipeated",
 		    pm.from.names[0]);
 		return -1;
@@ -1987,7 +1988,8 @@ gate_end(int to)
 			yyerror("aprsis: a packet is not sent there with via");
 			return -1;
 		}
-		if (pl.gate.delay != 0 && r->heard == HEARD_DIGIPEATED) {
+		if (pl.gate.delay != 0 && (!port_from ||
+		    r->heard == HEARD_DIGIPEATED)) {
 			yyerror("delay is only for what is heard direct");
 			return -1;
 		}
@@ -1995,8 +1997,8 @@ gate_end(int to)
 		    GATE_RULES_MAX);
 	}
 
-	if (!only_is) {
-		yyerror("port %s: only \"gate from aprsis\" is possible",
+	if (port_from) {
+		yyerror("port %s: gate is only from aprsis or clients here",
 		    port->name);
 		return -1;
 	}
@@ -2004,15 +2006,16 @@ gate_end(int to)
 		yyerror("delay is only for gating to aprsis");
 		return -1;
 	}
-	if (match_has(r, FIELD_NAME) || (r->types & ~MATCH_MESSAGE)) {
+	if (is && (match_has(r, FIELD_NAME) || (r->types & ~MATCH_MESSAGE))) {
 		yyerror("only messages are gated from aprsis");
 		return -1;
 	}
-	if (r->over_km != 0 || r->under_km != 0) {
+	if (is && (r->over_km != 0 || r->under_km != 0)) {
 		yyerror("a message has no distance");
 		return -1;
 	}
-	port->gate_is_to_rf = 1;
+	if (is)
+		port->gate_is_to_rf = 1;
 	return line_end(&pgates, port, "gate", &port_ngates, GATE_RULES_MAX);
 }
 
@@ -2069,7 +2072,7 @@ port_end(void)
 		else if (port_set & P_CALLSIGN)
 			what = "callsign";
 		else if (port_ngates > 0)
-			what = "gate from aprsis";
+			what = "gate from";
 		else if (port_ndigi > 0)
 			what = "digipeat";
 		if (what != NULL) {
@@ -2184,11 +2187,11 @@ finish_gates(uint32_t *from)
 	*from = 0;
 	TAILQ_FOREACH(l, &pgates, entry) {
 		pc = l->port;
-		from_flags = PL_APRSIS;
+		from_flags = PL_APRSIS | PL_CLIENTS;
 		if (l->to == MATCH_APRSIS)
-			from_flags = PL_ANY;
+			from_flags = PL_CLIENTS;
 		else if (l->to == MATCH_CLIENTS)
-			from_flags |= PL_ENGINE;
+			from_flags = PL_APRSIS | PL_ENGINE;
 		if (finish_rule(&l->pm, from_flags, NULL) == -1)
 			return -1;
 		if ((b = line_before(&pgates, l)) != NULL) {
@@ -2212,7 +2215,8 @@ finish_gates(uint32_t *from)
 	}
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		TAILQ_FOREACH(gc, &conf->gates, entry)
-			if (gc->to == pc->id) {
+			if (gc->to == pc->id &&
+			    (gc->rule.match.from & (1U << MATCH_APRSIS))) {
 				memcpy(pc->gate_path, gc->rule.path,
 				    sizeof(pc->gate_path));
 				pc->gate_npath = gc->rule.npath;
@@ -2422,7 +2426,8 @@ finish_filters(void)
 	int i;
 
 	for (i = 0; i < npfilters; i++) {
-		if (finish_rule(&pfilters[i], PL_APRSIS | PL_ENGINE, NULL) == -1)
+		if (finish_rule(&pfilters[i],
+		    PL_APRSIS | PL_ENGINE | PL_CLIENTS, NULL) == -1)
 			return -1;
 		conf->filters[conf->nfilters++] = pfilters[i].rule;
 	}
@@ -2666,8 +2671,8 @@ finish_clients(void)
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		cc->own[cc->nown++] = pc->callsign;
 	if (clients_ngates == 0)
-		log_warnx("%s: warning: clients see nothing without gate from",
-		    file_name);
+		log_warnx("%s: warning: clients see only each other without "
+		    "gate from", file_name);
 }
 
 /*

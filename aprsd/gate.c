@@ -34,12 +34,20 @@
  * traffic on the channel then stops a packet is up to the engine.
  */
 
+/* How well a port heard an addressee. */
+struct gate_order {
+	int	 hops;
+	time_t	 when;
+};
+
 static int	 gate_forbidden(const char *, int);
 static int	 gate_check_thirdparty(const char *, size_t);
 static int	 gate_heard(const struct station *, const struct engine_port *,
 		    int, time_t, time_t *);
 static int	 gate_near(const struct station *, const struct engine_port *,
 		    int, time_t);
+static void	 gate_add(struct engine_port **, struct gate_order *, int,
+		    struct engine_port *, int, time_t);
 static int	 gate_port_ok(const struct engine_port *,
 		    const struct gate_rule *, const struct station *,
 		    const struct station *, time_t, char *, size_t);
@@ -171,6 +179,22 @@ gate_from_rf(const struct ax25_frame *f, const struct ax25_addr *igate,
 	return GATE_OK;
 }
 
+/* May a client's packet be passed to APRS-IS? Returns why, or GATE_OK. */
+int
+gate_from_client(const struct aprsis_packet *p, const struct match_packet *mp)
+{
+	int i;
+
+	for (i = 0; i < p->npath; i++)
+		if (gate_forbidden(p->path[i], 0))
+			return GATE_DROP_NOGATE;
+	if (p->info[0] == '?')
+		return GATE_DROP_QUERY;
+	if (engine_own_call(mp->addressee))
+		return GATE_DROP_OURS;
+	return GATE_OK;
+}
+
 const char *
 gate_strerror(int r)
 {
@@ -191,6 +215,8 @@ gate_strerror(int r)
 		return "bad or ungateable third-party packet";
 	case GATE_DROP_TOOLONG:
 		return "too long";
+	case GATE_DROP_OURS:
+		return "a message to this station";
 	}
 	return "unknown";
 }
@@ -347,6 +373,21 @@ gate_port_ok(const struct engine_port *ep, const struct gate_rule *rule,
 	return 1;
 }
 
+/* Put a port in its place among n, of which the best is first. */
+static void
+gate_add(struct engine_port **eps, struct gate_order *o, int n,
+    struct engine_port *ep, int hops, time_t when)
+{
+	for (; n > 0 && (hops < o[n - 1].hops ||
+	    (hops == o[n - 1].hops && when > o[n - 1].when)); n--) {
+		eps[n] = eps[n - 1];
+		o[n] = o[n - 1];
+	}
+	eps[n] = ep;
+	o[n].hops = hops;
+	o[n].when = when;
+}
+
 /*
  * Which ports does a message from APRS-IS go out on? Only those that its
  * addressee is local to, and only if its sender was not heard on RF lately
@@ -373,8 +414,9 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 	struct station *dst, *src;
 	struct engine_port *ep;
 	const struct gate_rule *r;
-	time_t when[APRSD_MAX_PORTS], w;
-	int hops[APRSD_MAX_PORTS], h, i, n = 0;
+	struct gate_order o[APRSD_MAX_PORTS];
+	time_t when;
+	int hops, i, n = 0;
 
 	eps[0] = NULL;
 	/* Messages for this station itself are ours, not for RF. */
@@ -396,16 +438,9 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 		r = gate_find(ep->gates, ep->ngates, MATCH_APRSIS, mp);
 		if (!gate_port_ok(ep, r, dst, src, now, why, whylen))
 			continue;
-		h = gate_heard(dst, ep, net_hops(r->path, r->npath), now, &w);
-		for (i = n++; i > 0 && (h < hops[i - 1] ||
-		    (h == hops[i - 1] && w > when[i - 1])); i--) {
-			eps[i] = eps[i - 1];
-			hops[i] = hops[i - 1];
-			when[i] = when[i - 1];
-		}
-		eps[i] = ep;
-		hops[i] = h;
-		when[i] = w;
+		hops = gate_heard(dst, ep, net_hops(r->path, r->npath), now,
+		    &when);
+		gate_add(eps, o, n++, ep, hops, when);
 	}
 	if (n == 0) {
 		if ((ep = eps[0] = engine_port_find(dst->rf_port)) != NULL)
@@ -414,4 +449,47 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 		return 0;
 	}
 	return msg_unanswered(p->src, m) ? n : 1;
+}
+
+/*
+ * Which ports does a message from a client go out on? If its addressee is
+ * local to any, it is as for one from APRS-IS. Otherwise only we may be able
+ * to reach the addressee, so it goes on every port with a line for it. One for
+ * this station, or for another client, has arrived already.
+ *
+ * Fills eps, which has room for every port, and returns how many there are.
+ */
+int
+gate_client_msg(const struct aprsis_packet *p, const struct aprs_message *m,
+    const struct match_packet *mp, time_t now, struct engine_port **eps)
+{
+	const struct station *dst;
+	struct engine_port *ep;
+	const struct gate_rule *r;
+	struct gate_order o[APRSD_MAX_PORTS];
+	time_t when;
+	int hops, n = 0;
+
+	if (engine_own_call(m->addressee) || engine_client(m->addressee))
+		return 0;
+
+	dst = station_find(STATION_STATION, mp->addressee);
+	for (ep = engine_port_first(); ep != NULL && dst != NULL;
+	    ep = engine_port_next(ep)) {
+		if (!ep->up || (r = gate_find(ep->gates, ep->ngates,
+		    MATCH_CLIENTS, mp)) == NULL)
+			continue;
+		hops = net_hops(r->path, r->npath);
+		if (!gate_near(dst, ep, hops, now))
+			continue;
+		hops = gate_heard(dst, ep, hops, now, &when);
+		gate_add(eps, o, n++, ep, hops, when);
+	}
+	if (n > 0)
+		return msg_unanswered(p->src, m) ? n : 1;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		if (gate_find(ep->gates, ep->ngates, MATCH_CLIENTS, mp) != NULL)
+			eps[n++] = ep;
+	return n;
 }

@@ -82,6 +82,27 @@ main(void)
 	sent_note(&b, 0, now);
 	CHECK(sent_lately(&b, 0, now));
 
+	/* The last of each object on each port, until it changes. */
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(";a"), now, 60));
+	sent_object(0, "G4AAA", "A", S(";a"), now);
+	CHECK(sent_unchanged(0, "G4AAA", "A", S(";a"), now + 59, 60));
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(";a"), now + 60, 60));
+	CHECK(!sent_unchanged(1, "G4AAA", "A", S(";a"), now, 60));
+	CHECK(!sent_unchanged(0, "G4BBB", "A", S(";a"), now, 60));
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(";b"), now, 60));
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(")a"), now, 60));
+	sent_object(0, "G4AAA", "A", S(")a"), now);
+	CHECK(sent_unchanged(0, "G4AAA", "A", S(";a"), now, 60));
+	sent_object(0, "G4AAA", "A", S(";b"), now + 1);
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(";a"), now + 1, 60));
+	for (i = 0; i < SENT_OBJECTS - 1; i++) {
+		snprintf(buf, sizeof(buf), "%d", i);
+		CHECK(sent_unchanged(0, "G4AAA", "A", S(";b"), now + 1, 60));
+		sent_object(0, "G4AAA", buf, S(";c"), now + 2);
+	}
+	sent_object(0, "G4AAA", "more", S(";c"), now + 2);
+	CHECK(!sent_unchanged(0, "G4AAA", "A", S(";b"), now + 2, 60));
+
 	/* When it is full, the oldest is forgotten. */
 	sent_note(&a, 2, now);
 	for (i = 0; i < SENT_MAX - 1; i++) {
