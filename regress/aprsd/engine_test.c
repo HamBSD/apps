@@ -365,6 +365,25 @@ test_gate_msg(void)
 	    ":G4CCC    :hello{1\n");
 	lora->gates[0].npath = 0;
 
+	/* The sender's position goes once to each port in a while. */
+	rf(lora, "G4DDD", NULL, S(">there"));
+	is("M0CCC>APRS,TCPIP*,qAC,T2:!5130.00N/00007.00W-");
+	out[0] = '\0';
+	is("M0CCC>APRS,TCPIP*,qAC,T2::G4BBB    :one");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    ":G4BBB    :one\n"
+	    "vhf: N0CALL-10>APBSDD,WIDE1-1:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    "!5130.00N/00007.00W-\n");
+	is("M0CCC>APRS,TCPIP*,qAC,T2::G4DDD    :two");
+	SENT("lora: N0CALL-10>APBSDD:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    ":G4DDD    :two\n"
+	    "lora: N0CALL-10>APBSDD:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    "!5130.00N/00007.00W-\n");
+	now += SENT_WINDOW;
+	is("M0CCC>APRS,TCPIP*,qAC,T2::G4DDD    :three");
+	SENT("lora: N0CALL-10>APBSDD:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    ":G4DDD    :three\n");
+
 	/* No more go out in a minute than GATE_RATE. */
 	now += 60;
 	for (i = 0; i < GATE_RATE; i++) {

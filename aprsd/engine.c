@@ -678,9 +678,9 @@ engine_is_rx(const char *line, size_t len)
 
 /*
  * Gate a message from APRS-IS to RF, on the ports that gate_to_rf() gives,
- * in a third-party packet. On the first of them it is followed by the
- * sender's position, at most every GATE_POSIT_EVERY seconds, so stations on
- * RF can see where it is.
+ * in a third-party packet. It is followed by the sender's position, at most
+ * every GATE_POSIT_EVERY seconds on each port, so stations on RF can see
+ * where it is.
  *
  * When a message for a station we have heard on RF is not gated, the log
  * says why. Messages for any other station are not logged, as most of them
@@ -695,6 +695,7 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 	struct match_packet mp;
 	struct station *src;
 	const struct gate_rule *r;
+	time_t *last;
 	char why[128];
 	int i, n;
 
@@ -719,13 +720,14 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 		log_info("port %s: gated message from %s to %s",
 		    eps[i]->conf.name, p->src, m.addressee);
 
-		if (src == NULL || src->pos_infolen == 0 ||
-		    (src->posit_gated != 0 &&
-		    now - src->posit_gated < GATE_POSIT_EVERY) ||
+		if (src == NULL || src->pos_infolen == 0)
+			continue;
+		last = &src->posit_gated[eps[i]->conf.id];
+		if ((*last != 0 && now - *last < GATE_POSIT_EVERY) ||
 		    engine_gate_send(eps[i], r, p->src, src->pos_dst,
 		    src->pos_info, src->pos_infolen, now) == -1)
 			continue;
-		src->posit_gated = now;
+		*last = now;
 		log_info("port %s: gated position of %s", eps[i]->conf.name,
 		    p->src);
 	}

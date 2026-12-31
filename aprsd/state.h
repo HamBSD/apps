@@ -120,12 +120,12 @@ struct station {
 	/*
 	 * The last position report from APRS-IS as it was sent, with its
 	 * destination. It is sent on RF after a message from the station is
-	 * gated, and posit_gated is when that was last done.
+	 * gated, and posit_gated is when that was last done on each port.
 	 */
 	char			 pos_dst[STATION_NAME_MAX];
 	char			 pos_info[AX25_MAX_INFO + 1];
 	size_t			 pos_infolen;
-	time_t			 posit_gated;
+	time_t			 posit_gated[APRSD_MAX_PORTS];
 
 	/* The last position, from RF or APRS-IS, if has_pos is set. */
 	int			 has_pos;

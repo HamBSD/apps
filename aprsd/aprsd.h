@@ -121,7 +121,8 @@ TAILQ_HEAD(gate_conf_head, gate_conf);
 #define GATE_WITHIN_NETS	3
 #define GATE_RATE		10	/* packets a minute on each port, with
 					   acks of messages to us */
-#define GATE_POSIT_EVERY	1800	/* seconds between courtesy positions */
+#define GATE_POSIT_EVERY	1800	/* seconds between courtesy positions
+					   of a station on each port */
 
 /*
  * Uploads of packets heard directly on a port may be held, so that a copy
