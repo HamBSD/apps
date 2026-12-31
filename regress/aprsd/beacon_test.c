@@ -20,6 +20,7 @@
 
 #include <event.h>
 #include <imsg.h>
+#include <math.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -1010,6 +1011,74 @@ test_satellite(void)
 	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
 }
 
+/* An object that is sent while its satellite is high enough. */
+static void
+test_elevation(void)
+{
+	struct beacon *b;
+	struct beacon_conf bc;
+	double el;
+	char err[128];
+	int n;
+
+	bc = mkconf(BEACON_OBJECT, "SO-50", 1);
+	bc.kind = OBJECT_MOBILE;
+	bc.every = 60;
+	bc.has_elevation = 1;
+	bc.elevation = 10;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	strlcpy(bc.satellite, "SO-50", sizeof(bc.satellite));
+	bc.elevation = 90;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.elevation = 10;
+	bc.under_km = 5;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc.under_km = 0;
+
+	/* The station is at 51.5 degrees north: this is 9 degrees up. */
+	fake_satellite = SATELLITE_OK;
+	fake_satellite_lat = 43400000;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "SO-50");
+	beacon_satellites();
+	CHECK(beacon_held(b, &el) == HOLD_LOW && fabs(el - 9) < 0.01);
+	CHECK(sends() == 0);
+	fake_satellite_speed = 1000;
+	CHECK(beacon_back(b) == 120);
+	fake_satellite_speed = 0;
+
+	fake_satellite_lat = 43500000;
+	beacon_satellites();
+	CHECK(beacon_held(b, &el) == HOLD_NONE);
+	CHECK(sends() == 1);
+	CHECK(strncmp(fake_last, ";SO-50    *", 11) == 0);
+
+	/* Below it again, it is killed at once. */
+	fake_satellite_lat = 43490000;
+	beacon_satellites();
+	CHECK(beacon_held(b, &el) == HOLD_LOW);
+	for (n = 0; n < 3; n++) {
+		CHECK(sends() == 1);
+		CHECK(strncmp(fake_last, ";SO-50    _", 11) == 0);
+		fake_now += 60;
+	}
+	CHECK(sends() == 0);
+
+	/* Another station has it for the rest of a pass. */
+	fake_satellite_lat = 51500000;
+	beacon_satellites();
+	CHECK(sends() == 1);
+	taken("G4AAA", "SO-50", 1);
+	CHECK(b->replaced);
+	fake_satellite_lat = 0;
+	beacon_satellites();
+	CHECK(!b->replaced && beacon_held(b, &el) == HOLD_LOW);
+
+	fake_satellite = SATELLITE_OLD;
+	CHECK(beacon_held(b, &el) == HOLD_ELEMENTS_OLD);
+	beacon_forget(b);
+}
+
 int
 main(void)
 {
@@ -1039,6 +1108,7 @@ main(void)
 	test_every();
 	test_under();
 	test_satellite();
+	test_elevation();
 	test_room();
 
 	TEST_DONE();

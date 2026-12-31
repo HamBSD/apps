@@ -134,8 +134,10 @@ struct ctl_beacon {
 	int		 hold;			/* enum beacon_hold */
 	int		 km;			/* for HOLD_FAR */
 	int		 limit_km;		/* 0 for any distance */
+	int		 elevation;		/* for HOLD_LOW, as is the next */
+	int		 limit_elevation;	/* degrees */
 	char		 satellite[SATELLITE_NAME_MAX]; /* or "" */
-	time_t		 back;			/* for HOLD_FAR, or 0 */
+	time_t		 back;			/* for HOLD_FAR and HOLD_LOW, or 0 */
 	int		 days;			/* old, for HOLD_ELEMENTS_OLD */
 };
 

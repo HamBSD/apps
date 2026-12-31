@@ -50,6 +50,7 @@ struct port_conf;
 #define BEACON_LEAVE		1.1	/* times the distance, to leave */
 #define BEACON_KILLS		3	/* packets, for an object with every */
 #define BEACON_SATELLITE_TIME	10	/* seconds between looks at them */
+#define BEACON_ELEVATION_MAX	89	/* degrees */
 #define BEACON_BACK_MAX		86400	/* seconds; how far to look ahead */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
@@ -97,6 +98,9 @@ struct beacon_conf {
 	int			 over_km;	/* send an object only while it
 						   is at least this far, or 0 */
 	int			 under_km;	/* or nearer than this, or 0 */
+	int			 has_elevation;	/* send a satellite only while
+						   it is at least this high */
+	int			 elevation;	/* degrees */
 
 	/* Whom an object of ours was given to, or "": see object_give(). */
 	char			 give[STATION_NAME_MAX];
@@ -213,6 +217,7 @@ int			 beacon_set_position(long, long, int, long, char *,
 			    size_t);
 int			 beacon_move(struct beacon *,
 			    const struct beacon_conf *, char *, size_t);
+int			 beacon_limited(const struct beacon_conf *);
 int			 beacon_limit(const struct beacon_conf *);
 enum beacon_hold	 beacon_held(const struct beacon *, double *);
 int			 beacon_back(const struct beacon *);

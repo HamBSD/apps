@@ -721,7 +721,7 @@ control_beacon_list(struct ctl_conn *c)
 	struct engine_port *ep;
 	struct beacon *b;
 	struct aprs_position p;
-	double km;
+	double range;
 	int back;
 
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
@@ -762,8 +762,13 @@ control_beacon_list(struct ctl_conn *c)
 		cb.last = wall_time(b->last);
 		cb.limit_km = beacon_limit(&b->conf);
 		strlcpy(cb.satellite, b->conf.satellite, sizeof(cb.satellite));
-		if ((cb.hold = beacon_held(b, &km)) == HOLD_FAR) {
-			cb.km = whole_km(b, km);
+		cb.limit_elevation = b->conf.elevation;
+		cb.hold = beacon_held(b, &range);
+		if (cb.hold == HOLD_FAR || cb.hold == HOLD_LOW) {
+			if (cb.hold == HOLD_FAR)
+				cb.km = whole_km(b, range);
+			else
+				cb.elevation = floor(range);
 			if ((back = beacon_back(b)) != 0)
 				cb.back = time(NULL) + back;
 		} else if (cb.hold == HOLD_ELEMENTS_OLD)
@@ -881,17 +886,22 @@ control_held(struct ctl_conn *c, const char *name)
 {
 	const struct beacon *b;
 	char msg[128];
-	double km;
+	double range;
 
 	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL)
 		return;
-	switch (beacon_held(b, &km)) {
+	switch (beacon_held(b, &range)) {
 	case HOLD_NONE:
 		return;
 	case HOLD_FAR:
 		snprintf(msg, sizeof(msg), "%s is out of range (%dkm, limit "
-		    "%dkm), so it is not sent", name, whole_km(b, km),
+		    "%dkm), so it is not sent", name, whole_km(b, range),
 		    beacon_limit(&b->conf));
+		break;
+	case HOLD_LOW:
+		snprintf(msg, sizeof(msg), "%s is out of range (elevation "
+		    "%.0f, limit %d), so it is not sent", name, floor(range),
+		    b->conf.elevation);
 		break;
 	case HOLD_ELEMENTS:
 	case HOLD_ELEMENTS_OLD:

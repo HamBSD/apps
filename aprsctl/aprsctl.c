@@ -1166,9 +1166,14 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		snprintf(buf, sizeof(buf), "satellite %s", cb->satellite);
 		add_note(note, sizeof(note), buf);
 	}
-	if (cb->hold == HOLD_FAR) {
-		snprintf(buf, sizeof(buf), "out of range: %dkm, limit %dkm",
-		    cb->km, cb->limit_km);
+	if (cb->hold == HOLD_FAR || cb->hold == HOLD_LOW) {
+		if (cb->hold == HOLD_FAR)
+			snprintf(buf, sizeof(buf), "out of range: %dkm, "
+			    "limit %dkm", cb->km, cb->limit_km);
+		else
+			snprintf(buf, sizeof(buf), "out of range: elevation "
+			    "%d, limit %d", cb->elevation,
+			    cb->limit_elevation);
 		add_note(note, sizeof(note), buf);
 		if (cb->back != 0) {
 			snprintf(buf, sizeof(buf), "back in %s", fmt_age(now,

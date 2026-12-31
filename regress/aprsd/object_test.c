@@ -220,12 +220,14 @@ test_move(void)
 
 	/* What follows a satellite can be nowhere else, until it is set. */
 	strlcpy(b->conf.satellite, "ISS", sizeof(b->conf.satellite));
+	b->conf.has_elevation = 1;
+	b->conf.elevation = 10;
 	CHECK(object_move(&req, err, sizeof(err)) == -1);
 	CHECK_STR(err, "RALLY follows satellite ISS");
 	CHECK(object_give(&req, err, sizeof(err)) == -1);
 	CHECK(object_msg(&req, err, sizeof(err)) == -1);
 	CHECK(object_add(&req, err, sizeof(err)) == 0);
-	CHECK(b->conf.satellite[0] == '\0');
+	CHECK(b->conf.satellite[0] == '\0' && !b->conf.has_elevation);
 
 	req.lat = 91000000;
 	CHECK(object_move(&req, err, sizeof(err)) == -1);

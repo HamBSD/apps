@@ -56,7 +56,7 @@
  * An object may have a time of its own in place of the net time. It is then
  * up to date often enough that a change is not repeated, and a kill is only
  * sent a few times. One may also be sent only while it is near this station,
- * or far from it.
+ * or far from it, or for a satellite, high enough in the sky.
  * When it goes out of range it is killed for others, but not here.
  *
  * An object may follow a satellite. Many stations may then send one of the same
@@ -230,9 +230,9 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 	}
 
 	if (bc->type != BEACON_OBJECT && (bc->every != 0 ||
-	    beacon_limit(bc) != 0)) {
-		snprintf(err, errlen, "only objects have a time or a distance "
-		    "of their own");
+	    beacon_limited(bc))) {
+		snprintf(err, errlen, "only objects have a time, distance or "
+		    "elevation of their own");
 		return -1;
 	}
 	if (memchr(bc->satellite, '\0', sizeof(bc->satellite)) == NULL ||
@@ -257,6 +257,24 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 		snprintf(err, errlen, "distance must be from 1km to %dkm",
 		    MATCH_KM_MAX);
 		return -1;
+	}
+	if (bc->has_elevation) {
+		if (bc->satellite[0] == '\0') {
+			snprintf(err, errlen, "only a satellite has an "
+			    "elevation");
+			return -1;
+		}
+		if (beacon_limit(bc) != 0) {
+			snprintf(err, errlen, "an object can have a distance "
+			    "or an elevation, not both");
+			return -1;
+		}
+		if (bc->elevation < 0 ||
+		    bc->elevation > BEACON_ELEVATION_MAX) {
+			snprintf(err, errlen, "elevation must be from 0 to %d "
+			    "degrees", BEACON_ELEVATION_MAX);
+			return -1;
+		}
 	}
 
 	if (!beacon_sensor_valid(bc)) {
@@ -646,6 +664,25 @@ beacon_km(const struct beacon *b, double *km)
 	return 1;
 }
 
+/* Predict how high a satellite is for this station. Returns 0 if it cannot. */
+static int
+beacon_elevation(const struct beacon *b, double *el)
+{
+	const struct beacon *us;
+	struct aprs_position here;
+
+	return (us = beacon_find(BEACON_POSITION, "")) != NULL &&
+	    beacon_where(us, &here) && satellite_elevation(b->conf.satellite,
+	    time(NULL), here.lat, here.lon, el) == SATELLITE_OK;
+}
+
+/* Is an object only sent while it is in range? */
+int
+beacon_limited(const struct beacon_conf *bc)
+{
+	return beacon_limit(bc) != 0 || bc->has_elevation;
+}
+
 /* The distance at which an object goes in or out of range, or 0 for none. */
 int
 beacon_limit(const struct beacon_conf *bc)
@@ -653,9 +690,12 @@ beacon_limit(const struct beacon_conf *bc)
 	return bc->over_km != 0 ? bc->over_km : bc->under_km;
 }
 
-/* Is an object held back by its distance? Sets km for HOLD_FAR. */
+/*
+ * Is an object held back? Sets how far away it is in km for HOLD_FAR, or how
+ * high in degrees for HOLD_LOW.
+ */
 enum beacon_hold
-beacon_held(const struct beacon *b, double *km)
+beacon_held(const struct beacon *b, double *range)
 {
 	struct aprs_position p;
 
@@ -671,32 +711,40 @@ beacon_held(const struct beacon *b, double *km)
 		case SATELLITE_NONE:
 			return HOLD_ELEMENTS;
 		}
-	if (beacon_limit(&b->conf) == 0)
+	if (!beacon_limited(&b->conf))
 		return HOLD_NONE;
-	if (!beacon_km(b, km))
+	if (b->conf.has_elevation ? !beacon_elevation(b, range) :
+	    !beacon_km(b, range))
 		return HOLD_UNKNOWN;
-	return b->away ? HOLD_FAR : HOLD_NONE;
+	if (!b->away)
+		return HOLD_NONE;
+	return b->conf.has_elevation ? HOLD_LOW : HOLD_FAR;
 }
 
 /*
  * Has an object gone out of range, or come back? One that others have goes a
- * little beyond it first, or it could come and go at the edge. Until our own
- * position is known, nothing changes. Returns 1 if it did.
+ * little beyond it first, or it could come and go at the edge. A satellite does
+ * not stay at an elevation, so that has no such margin. Until our own position
+ * is known, nothing changes. Returns 1 if it did.
  *
  * If another station took over a satellite, it is ours again for the next pass.
  */
 static int
 beacon_range(struct beacon *b)
 {
-	double km, leave;
+	double el, km, leave;
 	int in;
 
-	if (beacon_limit(&b->conf) == 0 || b->killed ||
-	    (b->replaced && b->conf.satellite[0] == '\0') ||
+	if (!beacon_limited(&b->conf) || b->killed ||
+	    (b->replaced && b->conf.satellite[0] == '\0'))
+		return 0;
+	if (b->conf.has_elevation ? !beacon_elevation(b, &el) :
 	    !beacon_km(b, &km))
 		return 0;
 	leave = b->shown && !b->away ? BEACON_LEAVE : 1;
-	if (b->conf.over_km != 0)
+	if (b->conf.has_elevation)
+		in = el >= b->conf.elevation;
+	else if (b->conf.over_km != 0)
 		in = km >= b->conf.over_km / leave;
 	else
 		in = km < b->conf.under_km * leave;
@@ -730,7 +778,7 @@ beacon_ranges(void)
 	int n = 0;
 
 	TAILQ_FOREACH(b, &beacons, entry)
-		if (beacon_limit(&b->conf) != 0) {
+		if (beacon_limited(&b->conf)) {
 			n += beacon_range(b);
 			beacon_earliest(b);
 		}
@@ -771,7 +819,7 @@ beacon_back(const struct beacon *b)
 {
 	const struct beacon *us;
 	struct aprs_position here;
-	double km;
+	double el, km;
 	long lat, lon;
 	time_t now;
 	int t;
@@ -782,6 +830,14 @@ beacon_back(const struct beacon *b)
 		return 0;
 	now = time(NULL);
 	for (t = 30; t <= BEACON_BACK_MAX; t += 30) {
+		if (b->conf.has_elevation) {
+			if (satellite_elevation(b->conf.satellite, now + t,
+			    here.lat, here.lon, &el) != SATELLITE_OK)
+				return 0;
+			if (el >= b->conf.elevation)
+				return t;
+			continue;
+		}
 		if (satellite_where(b->conf.satellite, now + t, &lat, &lon) !=
 		    SATELLITE_OK)
 			return 0;
@@ -1369,8 +1425,8 @@ beacon_taken(const char *src, const struct aprs_packet *pkt)
 		log_info("object %s %s by %s, not sent any more%s", pkt->name,
 		    !pkt->alive ? "killed" : !pkt->permanent &&
 		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src,
-		    b->conf.satellite[0] != '\0' && beacon_limit(&b->conf) !=
-		    0 ? " on this pass" : "");
+		    b->conf.satellite[0] != '\0' && beacon_limited(&b->conf) ?
+		    " on this pass" : "");
 	if (b->killed || (b->conf.managed && !pkt->alive))
 		beacon_forget(b);
 	else {

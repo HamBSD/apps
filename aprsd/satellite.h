@@ -34,6 +34,8 @@ void			 satellite_start(void);
 void			 satellite_load(FILE *);
 void			 satellite_done(void);
 enum satellite_state	 satellite_where(const char *, time_t, long *, long *);
+enum satellite_state	 satellite_elevation(const char *, time_t, long, long,
+			    double *);
 int			 satellite_days(const char *, time_t);
 
 #endif /* SATELLITE_H */

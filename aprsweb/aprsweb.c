@@ -321,7 +321,7 @@ page_beacons(void)
 {
 	static const char *kinds[] = { "temporary", "permanent", "mobile" };
 	const struct ctl_beacon *cb;
-	char buf[32];
+	char buf[64];
 	size_t i;
 
 	connect_aprsd();
@@ -359,9 +359,15 @@ page_beacons(void)
 			cell(buf);
 		} else if (cb->killed)
 			cell("killed");
-		else if (cb->hold == HOLD_FAR) {
-			snprintf(buf, sizeof(buf), "out of range: %d km, "
-			    "limit %d km", cb->km, cb->limit_km);
+		else if (cb->hold == HOLD_FAR || cb->hold == HOLD_LOW) {
+			if (cb->hold == HOLD_FAR)
+				snprintf(buf, sizeof(buf), "out of range: "
+				    "%d km, limit %d km", cb->km,
+				    cb->limit_km);
+			else
+				snprintf(buf, sizeof(buf), "out of range: "
+				    "elevation %d, limit %d",
+				    cb->elevation, cb->limit_elevation);
 			cell(buf);
 			if (cb->back != 0)
 				printf(", back in %s", fmt_span(now, cb->back));

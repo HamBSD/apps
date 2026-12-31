@@ -1176,9 +1176,10 @@ which may be that of a satellite, and takes a
 .Ic comment ,
 .Ic transmit on ,
 .Ic transmit via ,
-.Ic transmit every
+.Ic transmit every ,
+.Ic transmit distance
 and
-.Ic transmit distance .
+.Ic transmit elevation .
 .Pp
 With
 .Ic transmit via Ar path | Ic none ,
@@ -1222,7 +1223,8 @@ See also
 .Sx Satellites .
 It is not sent while the station's own position is not known, as when a GPS
 receiver has no fix.
-Both can be on one line:
+It can be on one line with
+.Ic transmit every :
 .Bd -literal -offset indent
 object mobile "LEADER" {
 	position 57.1303N 2.1039W symbol "/>"
@@ -1230,6 +1232,18 @@ object mobile "LEADER" {
 	transmit distance under 100km every 2m
 }
 .Ed
+.Pp
+.Ic transmit elevation over Ar degrees
+is for an object that follows a satellite, in place of
+.Ic transmit distance .
+It sends the object only while the satellite is predicted to be at least this
+many degrees above the horizon of the station, from 0 to 89.
+Below that it is sent as killed, at once.
+This too needs a
+.Ic position
+in the
+.Ic beacon
+block.
 .Pp
 The kind says what the object stands for:
 .Bl -tag -width Ds
@@ -1400,7 +1414,7 @@ In the block of a temporary or mobile object,
 puts the object at the point on the ground that a satellite is predicted to be
 above, each time that the object is sent.
 With
-.Ic transmit distance under ,
+.Ic transmit elevation ,
 others nearby are told of the satellite while it passes, and its comment can say
 how to work it:
 .Bd -literal -offset indent
@@ -1408,13 +1422,14 @@ object mobile "ISS" {
 	position satellite "ISS" symbol "\eS"
 	comment "APRS 437.825MHz via ARISS"
 	transmit via "RFONLY"
-	transmit distance under 1400km every 1m
+	transmit elevation over 10 every 1m
 }
 .Ed
 .Pp
-A satellite 400km up rises for a station when it is about 2200km away, and is
-10 degrees above the horizon at about 1400km.
-For one 700km up these are 2900km and 1900km.
+The elevation is predicted for this station, with no regard to hills and
+buildings.
+A satellite 400km up is 10 degrees above the horizon when the point below it is
+about 1400km away, and one 700km up when that is 1900km.
 .Pp
 .Ar name
 is that of the satellite in
@@ -1439,6 +1454,8 @@ If one is heard while the satellite is in range, this station leaves the object
 to it for the rest of that pass, and sends it again on the next.
 At other times it is ignored.
 An object with no
+.Ic transmit elevation
+or
 .Ic transmit distance
 stays with the other station, as any object does.
 .Sh FILES

@@ -69,6 +69,7 @@ enum object_kind {
 enum beacon_hold {
 	HOLD_NONE,
 	HOLD_FAR,			/* it is out of range */
+	HOLD_LOW,			/* so is a satellite, by elevation */
 	HOLD_UNKNOWN,			/* or may be: we are not placed */
 	HOLD_ELEMENTS,			/* its satellite has no elements */
 	HOLD_ELEMENTS_OLD

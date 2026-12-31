@@ -257,6 +257,7 @@ static int		 clients_opts;
 #define B_VIA		0x80
 #define B_DISTANCE	0x100
 #define B_EVERY		0x200
+#define B_ELEVATION	0x400
 
 struct pblock {
 	TAILQ_ENTRY(pblock)	 entry;
@@ -297,7 +298,7 @@ typedef struct {
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
 %token	OBJECTMANAGER ADOPT ONCALL DISABLE
 %token	POSITION NMEA SENSOR SATELLITE COMMENT STATUS
-%token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
+%token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN ELEVATION
 %token	MAXERROR
 %token	ERROR
 /* A symbol straight after a position belongs to that option. */
@@ -1125,6 +1126,17 @@ transmitwhen	: distance {
 			else
 				pb->bc.under_km = -$1;
 		}
+		| ELEVATION OVER NUMBER {
+			if ($3 < 0 || $3 > BEACON_ELEVATION_MAX) {
+				yyerror("elevation must be from 0 to %d "
+				    "degrees", BEACON_ELEVATION_MAX);
+				YYERROR;
+			}
+			if (block_opt(B_ELEVATION, "transmit elevation") == -1)
+				YYERROR;
+			pb->bc.has_elevation = 1;
+			pb->bc.elevation = $3;
+		}
 		| EVERY time {
 			if ($2 < BEACON_EVERY_MIN) {
 				yyerror("every must be from %ds to %dh",
@@ -1377,6 +1389,7 @@ lookup(char *s)
 		{ "direct",		DIRECT },
 		{ "disable",		DISABLE },
 		{ "distance",		DISTANCE },
+		{ "elevation",		ELEVATION },
 		{ "every",		EVERY },
 		{ "fast",		FAST },
 		{ "filter",		FILTER },
@@ -2782,10 +2795,10 @@ block_end(void)
 			    "use transmit via in the port");
 			return -1;
 		}
-		if (pb->set & (B_DISTANCE | B_EVERY)) {
+		if (pb->set & (B_DISTANCE | B_ELEVATION | B_EVERY)) {
 			yyerror("only objects take transmit %s",
 			    (pb->set & B_DISTANCE) ? "distance" :
-			    "every");
+			    (pb->set & B_ELEVATION) ? "elevation" : "every");
 			return -1;
 		}
 		if ((pb->set & (B_COMMENT | B_SYMBOL)) && !has_pos) {
@@ -2913,10 +2926,11 @@ finish_beacons(void)
 				    file_name, p->lineno, p->bc.name);
 				return -1;
 			}
-			if ((p->set & B_DISTANCE) && !placed) {
-				log_warnx("%s:%d: transmit distance needs a "
+			if (beacon_limited(&p->bc) && !placed) {
+				log_warnx("%s:%d: transmit %s needs a "
 				    "position in the beacon block", file_name,
-				    p->lineno);
+				    p->lineno, p->bc.has_elevation ?
+				    "elevation" : "distance");
 				return -1;
 			}
 			if (add_beacon(p, BEACON_OBJECT, &n) == -1)

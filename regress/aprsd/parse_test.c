@@ -37,6 +37,7 @@
 /* A port to put other options in, and all that a station needs. */
 #define PORT(s)	"port vhf {\nprotocol kiss-tcp\nconnect 8001\n" s "\n}\n"
 #define BASE(s)	"mycall N0CALL-10\n" PORT("") s "\n"
+#define SAT	"position satellite \"ISS\" symbol \"\\S\"\n"
 #define POS	"position 57.15N 2.1W symbol \"/&\"\n"
 
 static struct aprsd_conf *
@@ -215,6 +216,17 @@ test_options(void)
 	CHECK(bc->symtable == '\\' && bc->symcode == 'S');
 	bc = TAILQ_NEXT(bc, entry);
 	CHECK_STR(bc->satellite, "25544");
+	CHECK(!bc->has_elevation);
+	free_config(conf);
+	conf = good(BASE("beacon {\n" POS "}\nobject mobile \"ISS\" {\n"
+	    "transmit every 1m elevation over 10\n"
+	    "position satellite \"ISS\" symbol \"\\S\"\n}\n"
+	    "object \"A\" {\nposition satellite \"ISS\" symbol \"\\S\"\n"
+	    "transmit elevation over 0\n}"));
+	bc = TAILQ_NEXT(TAILQ_FIRST(&conf->beacons), entry);
+	CHECK(bc->has_elevation && bc->elevation == 10 && bc->every == 60);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->has_elevation && bc->elevation == 0);
 	free_config(conf);
 
 	/* The kind of an object, which its name may look like. */
@@ -1015,6 +1027,18 @@ test_mistakes(void)
 	    "symbol \"/>\"\n}"), "only temporary and mobile objects");
 	bad(BASE("object \"ISS\" {\n" POS "position satellite \"ISS\"\n}"),
 	    "position given twice");
+	bad(BASE("object \"ISS\" {\n" SAT "transmit elevation over 10\n}"),
+	    "transmit elevation needs a position in the beacon block");
+	bad(BASE("object \"ISS\" {\n" SAT "transmit elevation over 90\n}"),
+	    "elevation must be from 0");
+	bad(BASE("object \"ISS\" {\n" SAT "transmit elevation under 10\n}"),
+	    "syntax error");
+	bad(BASE("object \"ISS\" {\n" SAT
+	    "transmit elevation over 10 distance under 9km\n}"), "not both");
+	bad(BASE("object \"NET\" {\n" POS "transmit elevation over 10\n}"),
+	    "only a satellite has an elevation");
+	bad(BASE("beacon {\n" POS "transmit elevation over 10\n}"),
+	    "only objects take transmit elevation");
 	bad(BASE("transmit distance under 100km"), "syntax error");
 	bad(BASE("beacon {\n" POS "transmit distance over 1km\n}"),
 	    "only objects take transmit distance");

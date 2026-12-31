@@ -272,6 +272,7 @@ object_add(const struct object_req *req, char *err, size_t errlen)
 	    !object_can_give(&bc, why, sizeof(why)))
 		object_not_given(&bc);
 	bc.satellite[0] = '\0';
+	bc.has_elevation = bc.elevation = 0;
 	bc.lat = req->lat;
 	bc.lon = req->lon;
 	bc.symtable = req->symtable;

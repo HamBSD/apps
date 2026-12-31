@@ -26,7 +26,8 @@
   be sent only while it is near this station or far from it, with "transmit
   distance"
 - aprsd: an object can follow the predicted position of a satellite, with
-  "position satellite", and be sent while the satellite passes
+  "position satellite", and be sent while the satellite passes, with "transmit
+  elevation"
 - aprsctl: "beacon list" and "object list" say which objects are out of range
 - aprsctl: add "dump", which writes the KISS frames of a port to a file for
   Wireshark
@@ -34,9 +35,9 @@
   they would to an APRS-IS server; they log in with a passcode, and "gate from"
   lines choose what they see from ports, APRS-IS and the station itself, but
   what they send is ignored for now
-- aprsd: "name", "addressee", "satellite", "under", "clients" and "allow" are
-  keywords, so quote them if they are used as text; a port cannot be named
-  "clients"
+- aprsd: "name", "addressee", "satellite", "elevation", "under", "clients" and
+  "allow" are keywords, so quote them if they are used as text; a port cannot be
+  named "clients"
 
 * hambsd-apps 0.3; 2026-12-30
 - aprsd, aprsctl: removes sending items: change existing "item" in aprsd.conf to

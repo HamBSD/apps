@@ -18,6 +18,7 @@
 #include <sys/queue.h>
 
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <ham/ax25.h>
@@ -205,6 +206,19 @@ satellite_where(const char *name, time_t when, long *lat, long *lon)
 		return SATELLITE_NONE;
 	*lat = fake_satellite_lat + (when - time(NULL)) * fake_satellite_speed;
 	*lon = -120000;
+	return fake_satellite;
+}
+
+/* It gets a degree lower with each 0.1 degrees of latitude. */
+enum satellite_state
+satellite_elevation(const char *name, time_t when, long lat, long lon,
+    double *el)
+{
+	long slat, slon;
+
+	if (satellite_where(name, when, &slat, &slon) == SATELLITE_NONE)
+		return SATELLITE_NONE;
+	*el = 90 - labs(slat - lat) / 1e5;
 	return fake_satellite;
 }
 

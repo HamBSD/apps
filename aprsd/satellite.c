@@ -47,6 +47,7 @@ static TAILQ_HEAD(, satellite) satellites = TAILQ_HEAD_INITIALIZER(satellites);
 
 static struct satellite	*satellite_find(const char *);
 static void		 satellite_found(const struct orbit_record *, void *);
+static enum satellite_state satellite_orbit(const char *, time_t, double [3]);
 
 static struct satellite *
 satellite_find(const char *name)
@@ -158,6 +159,21 @@ satellite_days(const char *name, time_t now)
 	return (now - s->epoch) / 86400;
 }
 
+/* Predict where a satellite is in space. Not set for SATELLITE_NONE. */
+static enum satellite_state
+satellite_orbit(const char *name, time_t when, double r[3])
+{
+	const struct satellite *s;
+
+	if ((s = satellite_find(name)) == NULL || !s->known ||
+	    sgp4_position(&s->orbit, (when - s->epoch) / 60, r) == -1)
+		return SATELLITE_NONE;
+	/* The clock may also be wrong. */
+	if (fabs(when - s->epoch) > ELEMENTS_MAX_DAYS * 86400.0)
+		return SATELLITE_OLD;
+	return SATELLITE_OK;
+}
+
 /*
  * Predict the point on the Earth below a satellite, in microdegrees. This is not
  * set for SATELLITE_NONE.
@@ -165,19 +181,37 @@ satellite_days(const char *name, time_t now)
 enum satellite_state
 satellite_where(const char *name, time_t when, long *lat, long *lon)
 {
-	const struct satellite *s;
 	struct orbit_place p;
+	enum satellite_state state;
 	double r[3];
 
-	if ((s = satellite_find(name)) == NULL || !s->known ||
-	    sgp4_position(&s->orbit, (when - s->epoch) / 60, r) == -1)
-		return SATELLITE_NONE;
+	if ((state = satellite_orbit(name, when, r)) == SATELLITE_NONE)
+		return state;
 	orbit_below(r, when, &p);
 	*lat = lround(p.lat * 1000000);
 	*lon = lround(p.lon * 1000000);
+	return state;
+}
 
-	/* The clock may also be wrong. */
-	if (fabs(when - s->epoch) > ELEMENTS_MAX_DAYS * 86400.0)
-		return SATELLITE_OLD;
-	return SATELLITE_OK;
+/*
+ * Predict how high in the sky a satellite is from a place in microdegrees: el is
+ * in degrees above the horizon, and is not set for SATELLITE_NONE.
+ */
+enum satellite_state
+satellite_elevation(const char *name, time_t when, long lat, long lon,
+    double *el)
+{
+	struct orbit_place p;
+	struct orbit_look l;
+	enum satellite_state state;
+	double r[3];
+
+	if ((state = satellite_orbit(name, when, r)) == SATELLITE_NONE)
+		return state;
+	p.lat = lat / 1e6;
+	p.lon = lon / 1e6;
+	p.km = 0;
+	orbit_look(r, when, &p, &l);
+	*el = l.el;
+	return state;
 }

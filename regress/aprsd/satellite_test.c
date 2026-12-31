@@ -185,6 +185,7 @@ test_file(void)
 {
 	const time_t noon = 1798718400;		/* 31 December, 12:00 UTC */
 	const time_t later = 1799173800;	/* 5 January, 18:30 UTC */
+	double el;
 	long lat, lon;
 
 	satellite_use("iss (zarya)");
@@ -215,6 +216,15 @@ test_file(void)
 	CHECK(near("SO-50", later, 35.2046, -141.0915));
 	CHECK(satellite_where("NONE-1", noon, &lat, &lon) == SATELLITE_NONE);
 	CHECK(satellite_days("SO-50", later) == 5);
+	/* These are from the sgp4 package of Python. */
+	CHECK(satellite_elevation("25544", noon, -20000000, 100000000, &el) ==
+	    SATELLITE_OK && fabs(el - 33.341) < 0.02);
+	CHECK(satellite_elevation("25544", noon, 57000000, -2000000, &el) ==
+	    SATELLITE_OK && fabs(el + 57.515) < 0.02);
+	CHECK(satellite_elevation("SO-50", noon, -20000000, -50000000, &el) ==
+	    SATELLITE_OK && fabs(el - 44.837) < 0.02);
+	CHECK(satellite_elevation("NONE-1", noon, 0, 0, &el) ==
+	    SATELLITE_NONE);
 	CHECK(satellite_where("SO-50", noon + ELEMENTS_MAX_DAYS * 86400, &lat,
 	    &lon) == SATELLITE_OLD);
 	CHECK(satellite_where("SO-50", 0, &lat, &lon) != SATELLITE_OK);
