@@ -60,9 +60,9 @@
  * When it goes out of range it is killed for others, but not here.
  *
  * An object may follow a satellite. Many stations may then send one of the same
- * name, each while the satellite passes. So another station takes over such an
- * object only until the satellite is out of our range, and what others send
- * after that is no concern of ours.
+ * name, each while the satellite passes. Ours is not sent while another
+ * station's was heard in the last net time, whether the satellite was in our
+ * range then or not.
  *
  * While a port or APRS-IS is down, what is due there waits until it is
  * back, so a change or a kill is not missed. So does our position while it
@@ -82,12 +82,16 @@ static int			 nbeacons;
 static int			 started;
 static time_t			 start;		/* of sending */
 static struct net		 nets[BEACON_NSLOTS];
+static unsigned int		 delay;		/* see beacon_was_sent() */
 static struct event		 ev_sched;
 static struct event		 ev_satellites;
 
 static void	 beacon_tick(int, short, void *);
 static void	 beacon_satellites_tick(int, short, void *);
 static int	 beacon_own_time(const struct beacon_conf *);
+static int	 beacon_net_longest(const struct beacon_conf *);
+static void	 beacon_warn(const struct beacon *);
+static void	 beacon_regain(struct beacon *);
 static struct net beacon_net(const struct beacon *, int);
 static int	 beacon_load(const struct beacon *,
 		    const struct engine_port *);
@@ -699,7 +703,7 @@ beacon_held(const struct beacon *b, double *range)
 {
 	struct aprs_position p;
 
-	if (b->killed || b->replaced)
+	if (b->killed || (b->replaced && b->conf.satellite[0] == '\0'))
 		return HOLD_NONE;
 	if (b->conf.satellite[0] != '\0')
 		switch (satellite_where(b->conf.satellite, time(NULL), &p.lat,
@@ -726,8 +730,6 @@ beacon_held(const struct beacon *b, double *range)
  * little beyond it first, or it could come and go at the edge. A satellite does
  * not stay at an elevation, so that has no such margin. Until our own position
  * is known, nothing changes. Returns 1 if it did.
- *
- * If another station took over a satellite, it is ours again for the next pass.
  */
 static int
 beacon_range(struct beacon *b)
@@ -748,9 +750,12 @@ beacon_range(struct beacon *b)
 		in = km >= b->conf.over_km / leave;
 	else
 		in = km < b->conf.under_km * leave;
-	if (b->replaced && in)
+	if (b->replaced) {
+		if (b->away && in)
+			beacon_warn(b);
+		b->away = !in;
 		return 0;
-	b->replaced = 0;
+	}
 	if (!b->away && !in) {
 		log_info("object %s is out of range, not sent", b->conf.name);
 		b->away = 1;
@@ -793,6 +798,9 @@ beacon_satellites(void)
 
 	TAILQ_FOREACH(b, &beacons, entry)
 		if (b->conf.satellite[0] != '\0') {
+			if (b->replaced && getmonotime() - b->other.heard >=
+			    beacon_net_longest(&b->conf))
+				beacon_regain(b);
 			beacon_range(b);
 			if (!b->replaced)
 				beacon_earliest(b);
@@ -1395,6 +1403,81 @@ beacon_stays(const struct beacon *b, const struct beacon_other *o)
 	    strcmp(call, o->owner) < 0 && beacon_same(&b->conf, o);
 }
 
+/* The longest net time of the places that a beacon goes to. */
+static int
+beacon_net_longest(const struct beacon_conf *bc)
+{
+	struct engine_port *ep;
+	int t = 0;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
+		if ((bc->ports & (1U << ep->conf.id)) && !ep->conf.rxonly &&
+		    nets[ep->conf.id].time > t)
+			t = nets[ep->conf.id].time;
+	if (engine_aprsis_net_time() > t && beacon_uploads(bc))
+		t = engine_aprsis_net_time();
+	return t;
+}
+
+/* Say why a satellite that is in range is not sent. */
+static void
+beacon_warn(const struct beacon *b)
+{
+	log_warnx("object %s is not sent, as %s is sending it", b->conf.name,
+	    b->other.owner);
+}
+
+/* Another station is no longer sending a satellite. */
+static void
+beacon_regain(struct beacon *b)
+{
+	log_info("object %s is not sent by %s any more", b->conf.name,
+	    b->other.owner);
+	b->replaced = 0;
+	if (!b->away) {
+		beacon_slots(b);
+		beacon_changed(b);
+	}
+}
+
+/* Another station sent an object for a satellite that ours follows. */
+static void
+beacon_shared(struct beacon *b, const struct beacon_other *o)
+{
+	double range;
+
+	if (!o->alive) {
+		if (strcmp(b->other.owner, o->owner) != 0)
+			return;
+		b->other = *o;
+		/* The satellite may still be in our range. */
+		if (b->replaced)
+			beacon_regain(b);
+		return;
+	}
+	/* A late copy, from a digipeater or an IGate, of what was killed? */
+	if (!b->replaced && !b->other.alive &&
+	    strcmp(b->other.owner, o->owner) == 0 &&
+	    o->heard - b->other.heard < ECHO_WINDOW)
+		return;
+	/*
+	 * If both were sent at the same time and each gave way, nobody would
+	 * send it. The random delay before the next one settles it.
+	 */
+	if (!b->replaced && b->shown && !b->away &&
+	    o->heard - b->last < BEACON_SAME_TIME)
+		return;
+	b->other = *o;
+	if (b->replaced)
+		return;
+	if (beacon_held(b, &range) == HOLD_NONE)
+		beacon_warn(b);
+	b->replaced = 1;
+	b->shown = 0;
+	beacon_slots(b);
+	b->next = 0;
+}
+
 /*
  * An object or item was heard from src, alive or killed. If it has the name
  * of one of ours, and src is not a callsign of this station, src has taken
@@ -1402,31 +1485,33 @@ beacon_stays(const struct beacon *b, const struct beacon_other *o)
  * sent killed, even if it was being killed already: that would take src's
  * off the map. A permanent object is not taken over: others keep one from
  * each station. One that the object manager adopted is forgotten if it is
- * killed, as it was not ours to begin with.
+ * killed, as it was not ours to begin with. For a satellite, see
+ * beacon_shared().
  */
 void
 beacon_taken(const char *src, const struct aprs_packet *pkt)
 {
 	struct beacon *b;
 	struct beacon_other o;
-	double km;
 
 	if ((b = beacon_find(BEACON_OBJECT, pkt->name)) == NULL ||
 	    b->conf.kind == OBJECT_PERMANENT || engine_own_call(src))
 		return;
-	if (b->conf.satellite[0] != '\0' && beacon_held(b, &km) != HOLD_NONE)
-		return;
 	beacon_heard(&o, src, pkt, getmonotime());
+	if (b->conf.satellite[0] != '\0' && !b->killed) {
+		beacon_shared(b, &o);
+		if (started)
+			beacon_rearm(0);
+		return;
+	}
 	if (!b->replaced && !b->killed &&
 	    (beacon_late(b, &o) || beacon_stays(b, &o) ||
 	    beacon_not_yet(b, &o)))
 		return;
 	if (!b->replaced)
-		log_info("object %s %s by %s, not sent any more%s", pkt->name,
+		log_info("object %s %s by %s, not sent any more", pkt->name,
 		    !pkt->alive ? "killed" : !pkt->permanent &&
-		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src,
-		    b->conf.satellite[0] != '\0' && beacon_limited(&b->conf) ?
-		    " on this pass" : "");
+		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src);
 	if (b->killed || (b->conf.managed && !pkt->alive))
 		beacon_forget(b);
 	else {
@@ -1621,13 +1706,23 @@ beacon_tocall(const struct beacon *b, int slot, char *buf, size_t len)
 	return buf;
 }
 
-/* A beacon was sent somewhere: work out when it goes there next. */
+/*
+ * A beacon was sent somewhere: work out when it goes there next. If another
+ * station sent at the same time, neither may hear the other, and with the same
+ * intervals that would go on. So up to half as much again is added at random to
+ * an object's own interval, and for a satellite, which others may send too. It
+ * is the same for all that are sent now, so that they stay together.
+ */
 static void
 beacon_was_sent(struct beacon *b, int slot, time_t now)
 {
 	struct net net = beacon_net(b, slot);
+	struct net_slot *s = &b->slots[slot];
 
-	net_sent(&net, &b->slots[slot], now);
+	net_sent(&net, s, now);
+	if (s->active && s->next > now &&
+	    (beacon_own_time(&b->conf) || b->conf.satellite[0] != '\0'))
+		s->next += (s->next - now) * delay / 2000;
 }
 
 /*
@@ -1746,6 +1841,7 @@ beacon_run(void)
 
 	now = getmonotime();
 	tick++;
+	delay = arc4random_uniform(1001);
 	for (;;) {
 		b = NULL;
 		TAILQ_FOREACH(o, &beacons, entry)

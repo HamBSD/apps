@@ -1197,6 +1197,8 @@ sends the object this often, from every 30 seconds to every 24 hours, in place
 of the
 .Ic net-time
 of each port and of APRS-IS.
+Up to half as much again is added at random each time, so that two stations that
+send at the same time do not go on doing so.
 A change of its position then goes out at its next turn, so a program can use
 .Ic object move
 of
@@ -1293,6 +1295,8 @@ remove it.
 One that is in
 .Nm
 is also sent again after a restart, until the other is next heard.
+An object that follows a satellite is shared instead: see
+.Sx Satellites .
 .Pp
 A permanent object cannot be adopted or replaced by another station: this one
 goes on sending it whatever others send.
@@ -1450,14 +1454,18 @@ using
 .Xr ntpd 8 .
 .Pp
 Other stations may send an object of the same name.
-If one is heard while the satellite is in range, this station leaves the object
-to it for the rest of that pass, and sends it again on the next.
-At other times it is ignored.
-An object with no
-.Ic transmit elevation
-or
-.Ic transmit distance
-stays with the other station, as any object does.
+This station leaves the object to one that has sent it in the last
+.Ic net-time ,
+and logs a warning.
+It sends the object once the other station has killed it, or has not been heard
+to send it for that long.
+If the object goes to several ports, or to APRS-IS too, the longest
+.Ic net-time
+of these counts.
+If both send it within 10 seconds of each other, this station goes on, but waits
+a random time before it sends the object again, as with
+.Ic transmit every .
+The one that then sends first keeps it.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf

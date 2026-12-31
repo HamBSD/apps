@@ -31,6 +31,7 @@
 #include "aprsd.h"
 #include "fake.h"
 #include "satellite.h"
+#include "state.h"
 #include "test.h"
 
 /*
@@ -753,6 +754,18 @@ test_every(void)
 	CHECK(run(59) == 0);
 	CHECK(run(1) == 1);
 
+	/* Up to half as much again is added, the same for all sent together. */
+	add_when("CAR2", 60, 0, 0);
+	CHECK(sends() == 1);
+	fake_random = 1000;
+	CHECK(run(60) == 2);
+	CHECK(b->next == fake_now + 90);
+	CHECK(run(89) == 0);
+	fake_random = 0;
+	CHECK(run(1) == 2);
+	CHECK(b->next == fake_now + 60);
+	beacon_forget(beacon_find(BEACON_OBJECT, "CAR2"));
+
 	/* When the port comes back, it does not wait for the net time. */
 	fake_ports[0].up = 0;
 	beacon_link(0);
@@ -949,7 +962,7 @@ test_satellite(void)
 	CHECK(beacon_held(b, &km) == HOLD_ELEMENTS_OLD);
 	CHECK(b->next == 0);
 
-	/* Out of range, and what others say of it then does not matter. */
+	/* Out of range. */
 	fake_satellite = SATELLITE_OK;
 	fake_satellite_lat = 0;
 	beacon_satellites();
@@ -959,8 +972,6 @@ test_satellite(void)
 	/* From 51.5 to 9 degrees away, at 0.06 a second. */
 	CHECK(beacon_back(b) > 690 && beacon_back(b) < 750);
 	fake_satellite_speed = 0;
-	taken("G4AAA", "ISS", 1);
-	CHECK(!b->replaced);
 
 	/* It is where it is when it is sent. */
 	fake_satellite_lat = 45000000;
@@ -973,16 +984,76 @@ test_satellite(void)
 	CHECK(sends() == 1);
 	CHECK(strstr(fake_last, "5000.00N") != NULL);
 
-	/* Another station has it for the rest of this pass only. */
+	/* Another station has it until it is not heard for a net time. */
+	fake_now += BEACON_SAME_TIME;
 	taken("G4AAA", "ISS", 1);
 	CHECK(b->replaced);
+	fake_now += NET_TIME_DEFAULT - 1;
 	beacon_satellites();
+	/* Our position is due by now too. */
+	sends();
+	CHECK(b->replaced && b->last != fake_now);
+	taken("G4AAA", "ISS", 1);
+	fake_now += NET_TIME_DEFAULT - 1;
+	beacon_satellites();
+	sends();
+	CHECK(b->replaced && b->last != fake_now);
+	fake_now++;
+	beacon_satellites();
+	sends();
+	CHECK(!b->replaced && b->last == fake_now);
+
+	/* Its kill ends that, but one from elsewhere does not. */
 	fake_now += 60;
+	taken("G4AAA", "ISS", 0);
+	CHECK(!b->replaced && sends() == 1);
+	/* A late copy of what it sent before the kill does not count. */
+	taken("G4AAA", "ISS", 1);
+	CHECK(!b->replaced);
+	fake_now += ECHO_WINDOW;
+	taken("G4AAA", "ISS", 1);
+	taken("G4BBB", "ISS", 0);
 	CHECK(b->replaced && sends() == 0);
+	taken("G4AAA", "ISS", 0);
+	CHECK(!b->replaced && sends() == 1);
+
+	/* If both send at the same time, a random delay decides who goes on. */
+	fake_now += 60;
+	fake_random = 500;
+	CHECK(sends() == 1 && b->next == fake_now + 75);
+	fake_random = 0;
+	fake_now += BEACON_SAME_TIME - 1;
+	taken("W1AW", "ISS", 1);
+	CHECK(!b->replaced);
+	fake_now += 60;
+	taken("W1AW", "ISS", 1);
+	CHECK(b->replaced);
+
+	/* It keeps it from one pass to the next, and its range is still known. */
 	fake_satellite_lat = 80000000;
 	beacon_satellites();
-	CHECK(!b->replaced && beacon_held(b, &km) == HOLD_FAR);
+	CHECK(b->replaced && beacon_held(b, &km) == HOLD_FAR && sends() == 0);
+	fake_satellite_lat = 50000000;
+	beacon_satellites();
+	CHECK(b->replaced && beacon_held(b, &km) == HOLD_NONE && sends() == 0);
+
+	/* One heard before the pass has it too, but not for ever. */
+	fake_satellite_lat = 80000000;
+	beacon_satellites();
+	taken("W1AW", "ISS", 0);
+	CHECK(!b->replaced && sends() == 0);
+	taken("G4AAA", "ISS", 1);
+	CHECK(b->replaced);
+	fake_satellite_lat = 50000000;
+	beacon_satellites();
 	CHECK(sends() == 0);
+	fake_satellite_lat = 80000000;
+	beacon_satellites();
+	fake_now += NET_TIME_DEFAULT;
+	beacon_satellites();
+	sends();
+	CHECK(!b->replaced && beacon_held(b, &km) == HOLD_FAR);
+	CHECK(b->last != fake_now);
 	fake_satellite_lat = 50000000;
 	beacon_satellites();
 	CHECK(sends() == 1);
@@ -1064,15 +1135,16 @@ test_elevation(void)
 	}
 	CHECK(sends() == 0);
 
-	/* Another station has it for the rest of a pass. */
+	/* If another station sends it when ours ends, ours is not killed. */
 	fake_satellite_lat = 51500000;
 	beacon_satellites();
 	CHECK(sends() == 1);
-	taken("G4AAA", "SO-50", 1);
-	CHECK(b->replaced);
 	fake_satellite_lat = 0;
 	beacon_satellites();
-	CHECK(!b->replaced && beacon_held(b, &el) == HOLD_LOW);
+	CHECK(sends() == 1);
+	taken("G4AAA", "SO-50", 1);
+	fake_now += 60;
+	CHECK(b->replaced && beacon_held(b, &el) == HOLD_LOW && sends() == 0);
 
 	fake_satellite = SATELLITE_OLD;
 	CHECK(beacon_held(b, &el) == HOLD_ELEMENTS_OLD);

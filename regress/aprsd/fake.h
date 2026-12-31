@@ -16,6 +16,7 @@ extern struct engine_port	 fake_ports[APRSD_MAX_PORTS];
 extern int			 fake_nports;
 extern struct ax25_addr		 fake_mycall;
 extern time_t			 fake_now;	/* moved by the test */
+extern uint32_t			 fake_random;	/* or the most there may be */
 extern int			 fake_aprsis;	/* is there an aprsis block? */
 extern int			 fake_aprsis_up;
 extern int			 fake_busy;	/* no port may send now */

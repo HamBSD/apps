@@ -1153,8 +1153,8 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 	note[0] = '\0';
 	if (cb->replaced) {
 		snprintf(buf, sizeof(buf), "%s by %s",
-		    cb->other_killed ? "killed" : cb->adopted ? "adopted" :
-		    "replaced", cb->other);
+		    cb->satellite[0] != '\0' ? "sent" : cb->other_killed ?
+		    "killed" : cb->adopted ? "adopted" : "replaced", cb->other);
 		add_note(note, sizeof(note), buf);
 	} else if (cb->killed)
 		add_note(note, sizeof(note), "killed");

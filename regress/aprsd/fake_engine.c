@@ -32,6 +32,7 @@ struct engine_port	 fake_ports[APRSD_MAX_PORTS];
 int			 fake_nports;
 struct ax25_addr	 fake_mycall;
 time_t			 fake_now = 1000;
+uint32_t		 fake_random;
 int			 fake_aprsis;
 int			 fake_aprsis_up;
 int			 fake_busy;
@@ -66,6 +67,13 @@ fake_port(const char *name, const char *call)
 	ep->conf.queue = PORT_QUEUE_DEFAULT;
 	ep->up = 1;
 	return ep;
+}
+
+/* In place of the one in libc. */
+uint32_t
+arc4random_uniform(uint32_t n)
+{
+	return fake_random < n ? fake_random : n - 1;
 }
 
 time_t

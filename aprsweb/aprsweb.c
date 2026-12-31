@@ -354,6 +354,7 @@ page_beacons(void)
 			cell("never");
 		if (cb->replaced) {
 			snprintf(buf, sizeof(buf), "%s by %s",
+			    cb->satellite[0] != '\0' ? "sent" :
 			    cb->other_killed ? "killed" :
 			    cb->adopted ? "adopted" : "replaced", cb->other);
 			cell(buf);

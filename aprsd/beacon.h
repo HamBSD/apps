@@ -52,6 +52,7 @@ struct port_conf;
 #define BEACON_SATELLITE_TIME	10	/* seconds between looks at them */
 #define BEACON_ELEVATION_MAX	89	/* degrees */
 #define BEACON_BACK_MAX		86400	/* seconds; how far to look ahead */
+#define BEACON_SAME_TIME	10	/* seconds between two stations */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
 /* What to send, as set in aprsd.conf or with aprsctl. */

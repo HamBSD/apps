@@ -24,10 +24,11 @@
   be sent again, and "no" only once aprsd has given up on it
 - aprsd: an object can have an interval of its own, with "transmit every", and
   be sent only while it is near this station or far from it, with "transmit
-  distance"
+  distance"; a random time is added to the interval, so that stations do not go
+  on sending at the same time
 - aprsd: an object can follow the predicted position of a satellite, with
   "position satellite", and be sent while the satellite passes, with "transmit
-  elevation"
+  elevation", unless another station already sends it
 - aprsctl: "beacon list" and "object list" say which objects are out of range
 - aprsctl: add "dump", which writes the KISS frames of a port to a file for
   Wireshark
