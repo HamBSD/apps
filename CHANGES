@@ -18,6 +18,8 @@
   minute if it has no number
 - aprsctl: "msg list" shows how many times a message was sent and when it will
   be sent again, and "no" only once aprsd has given up on it
+- aprsctl: add "dump", which writes the KISS frames of a port to a file for
+  Wireshark
 - aprsd: "name", "addressee" and "under" are keywords, so quote them if they are
   used as text
 

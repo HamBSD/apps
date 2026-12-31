@@ -95,6 +95,7 @@ struct port {
 	struct event		 ev_chat;
 	struct event		 ev_quiet;	/* pending while up */
 	int			 nquiet;	/* resets since a frame */
+	int			 dump;		/* copy frames to the engine */
 	char			 peer[UTIL_ADDR_MAX];
 	TAILQ_HEAD(, client)	 clients;
 	int			 nclients;
@@ -141,6 +142,7 @@ static void	 client_read(struct bufferevent *, void *);
 static void	 client_error(struct bufferevent *, short, void *);
 static void	 client_close(struct client *);
 static void	 client_frame(void *, uint8_t, const uint8_t *, size_t);
+static void	 port_dump(struct port *, uint8_t, const uint8_t *, size_t);
 static int	 port_echo(const struct port *, const struct ax25_frame *);
 static void	 port_send(struct port *, struct client *, uint8_t,
 		    const uint8_t *, size_t);
@@ -279,7 +281,7 @@ port_dispatch_engine(int fd, short event, void *arg)
 	uint8_t frame[KISS_ACKMODE_IDLEN + AX25_MAX_FRAME];
 	size_t len;
 	uint32_t type;
-	int n;
+	int n, on;
 
 	if (imsgev_read(iev, event, "port") == -1) {
 		/* The parent will see this and stop all processes. */
@@ -318,6 +320,14 @@ port_dispatch_engine(int fd, short event, void *arg)
 				break;
 			}
 			port_tty_reset(p);
+			break;
+		case IMSG_DUMP:
+			if ((p = port_find(imsg_get_id(&imsg))) == NULL ||
+			    imsg_get_data(&imsg, &on, sizeof(on)) == -1) {
+				log_warnx("port: bad IMSG_DUMP");
+				break;
+			}
+			p->dump = on != 0;
 			break;
 		case IMSG_ENGINE_READY:
 			engine_ready = 1;
@@ -930,6 +940,20 @@ port_echo(const struct port *p, const struct ax25_frame *f)
 	    ax25_addr_eq(a, &p->conf.mycall);
 }
 
+/* If the port is being dumped, copy a KISS frame to the engine as it is. */
+static void
+port_dump(struct port *p, uint8_t cmd, const uint8_t *data, size_t len)
+{
+	uint8_t buf[KISS_MAX_FRAME];
+
+	if (!p->dump || len > sizeof(buf) - 1)
+		return;
+	buf[0] = cmd;
+	memcpy(&buf[1], data, len);
+	imsg_compose_event(iev_engine, IMSG_DUMP_FRAME, p->conf.id, 0, -1,
+	    buf, len + 1);
+}
+
 /* A complete KISS frame from a client or a TNC. */
 static void
 client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
@@ -941,6 +965,7 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 	ssize_t n;
 	int valid;
 
+	port_dump(p, cmd, data, len);
 	if (KISS_TYPE(cmd) == KISS_CMD_ACKMODE && len >= KISS_ACKMODE_IDLEN) {
 		if (p->conf.tnc.type != PORT_KISS_TCP_LISTEN) {
 			if (len == KISS_ACKMODE_IDLEN &&
@@ -952,8 +977,9 @@ client_frame(void *arg, uint8_t cmd, const uint8_t *data, size_t len)
 		/* There is no wait to send on a simulated channel. */
 		if ((n = kiss_encode(cmd, data, KISS_ACKMODE_IDLEN, buf,
 		    sizeof(buf))) != -1 && EVBUFFER_LENGTH(
-		    EVBUFFER_OUTPUT(c->bev)) <= TNC_CLIENT_BUFMAX)
-			bufferevent_write(c->bev, buf, n);
+		    EVBUFFER_OUTPUT(c->bev)) <= TNC_CLIENT_BUFMAX &&
+		    bufferevent_write(c->bev, buf, n) == 0)
+			port_dump(p, cmd, data, KISS_ACKMODE_IDLEN);
 		data += KISS_ACKMODE_IDLEN;
 		len -= KISS_ACKMODE_IDLEN;
 		cmd = KISS_CMD_DATA;
@@ -1008,15 +1034,16 @@ static void
 port_send(struct port *p, struct client *from, uint8_t type,
     const uint8_t *data, size_t len)
 {
-	uint8_t buf[KISS_MAX_ENCODED];
+	uint8_t buf[KISS_MAX_ENCODED], cmd;
 	struct client *c;
 	ssize_t n;
+	int sent = 0;
 
 	/* The engine may not know yet that the port is down. */
 	if (p->chat != NULL)
 		return;
-	if ((n = kiss_encode(KISS_MKCMD(p->conf.tnc.kiss_port, type),
-	    data, len, buf, sizeof(buf))) == -1) {
+	cmd = KISS_MKCMD(p->conf.tnc.kiss_port, type);
+	if ((n = kiss_encode(cmd, data, len, buf, sizeof(buf))) == -1) {
 		log_warnx("port %s: frame too long to encode", p->conf.name);
 		return;
 	}
@@ -1032,5 +1059,10 @@ port_send(struct port *p, struct client *from, uint8_t type,
 		if (bufferevent_write(c->bev, buf, n) == -1)
 			log_warnx("port %s: client %s: write failed",
 			    p->conf.name, c->addr);
+		else
+			sent = 1;
 	}
+	/* What a client sent was dumped when it came in. */
+	if (sent && from == NULL)
+		port_dump(p, cmd, data, len);
 }

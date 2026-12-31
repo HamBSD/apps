@@ -119,6 +119,11 @@ control_frame(const char *port, int sent, const char *line, size_t len,
 	    sent ? "tx" : "rx", (int)len, line);
 }
 
+void
+control_dump(const char *port, const uint8_t *kiss, size_t len)
+{
+}
+
 /* Note what aprsctl msg chat is told. */
 void
 control_msg(const struct msg_entry *e, enum msg_event event)

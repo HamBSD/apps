@@ -8,8 +8,8 @@ CFLAGS +=	-Wall -I${.CURDIR}/../aprsd -I${.CURDIR}/../common
 CFLAGS +=	-Wstrict-prototypes -Wmissing-prototypes
 CFLAGS +=	-Wmissing-declarations -Wshadow -Wpointer-arith
 CFLAGS +=	-Wsign-compare
-LDADD +=	-lutil
-DPADD +=	${LIBUTIL}
+LDADD +=	-lpcap -lutil
+DPADD +=	${LIBPCAP} ${LIBUTIL}
 
 BINDIR ?=	/usr/local/sbin
 MANDIR ?=	/usr/local/man/man

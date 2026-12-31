@@ -69,6 +69,7 @@ struct ctl_conn {
 	uid_t			 uid;		/* of the peer */
 	int			 monitor;
 	char			 monitor_port[APRSD_PORT_NAME_MAX]; /* or "" */
+	char			 dump[APRSD_PORT_NAME_MAX]; /* port, or "" */
 	char			 chat[STATION_NAME_MAX];	/* with, or "" */
 };
 
@@ -95,6 +96,7 @@ static void	 control_msg_chat(struct ctl_conn *, const struct ctl_filter *);
 static void	 control_port_list(struct ctl_conn *);
 static int	 control_port_reset(struct ctl_conn *,
 		    const struct ctl_filter *);
+static void	 control_dump_ports(void);
 static void	 control_beacon_list(struct ctl_conn *);
 static int	 control_object_change(struct ctl_conn *, struct imsg *);
 static int	 parse_ports(const char *, uint32_t *, char *, size_t);
@@ -199,6 +201,7 @@ control_close(struct ctl_conn *c)
 	imsgbuf_clear(&c->iev.ibuf);
 	close(c->iev.ibuf.fd);
 	free(c);
+	control_dump_ports();
 }
 
 static void
@@ -282,6 +285,7 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 	case IMSG_CTL_MSG_LIST:
 	case IMSG_CTL_MSG_CHAT:
 	case IMSG_CTL_MONITOR:
+	case IMSG_CTL_DUMP:
 	case IMSG_CTL_PORT_RESET:
 		if (imsg_get_data(imsg, &flt, sizeof(flt)) == -1) {
 			control_error(c, "bad request");
@@ -346,6 +350,17 @@ control_request(struct ctl_conn *c, struct imsg *imsg)
 		c->monitor = 1;
 		strlcpy(c->monitor_port, flt.port, sizeof(c->monitor_port));
 		return;		/* no IMSG_CTL_END: frames follow */
+	case IMSG_CTL_DUMP:
+		if (flt.port[0] == '\0' ||
+		    strcmp(flt.port, APRSD_PORT_APRSIS) == 0) {
+			control_error(c, "only RF ports can be dumped");
+			return;
+		}
+		imsg_compose_event(&c->iev, IMSG_CTL_DUMPING, 0, 0, -1, NULL,
+		    0);
+		strlcpy(c->dump, flt.port, sizeof(c->dump));
+		control_dump_ports();
+		return;
 	default:
 		control_error(c, "unknown request");
 		return;
@@ -650,6 +665,45 @@ control_frame(const char *port, int sent, const char *line, size_t len,
 		    sizeof(cf) + len)) == NULL ||
 		    imsg_add(buf, &cf, sizeof(cf)) == -1 ||
 		    imsg_add(buf, line, len) == -1)
+			continue;	/* imsg_add frees buf on failure */
+		imsg_close(&c->iev.ibuf, buf);
+		imsg_event_add(&c->iev);
+	}
+}
+
+/* Tell the engine which ports are being dumped now. */
+static void
+control_dump_ports(void)
+{
+	struct engine_port *ep;
+	struct ctl_conn *c;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		TAILQ_FOREACH(c, &conns, entry)
+			if (strcmp(c->dump, ep->conf.name) == 0)
+				break;
+		engine_dump(ep, c != NULL);
+	}
+}
+
+/* Copy a KISS frame, which may not be valid, to clients that dump its port. */
+void
+control_dump(const char *port, const uint8_t *kiss, size_t len)
+{
+	struct ctl_conn *c;
+	struct ctl_dump cd;
+	struct ibuf *buf;
+
+	memset(&cd, 0, sizeof(cd));
+	gettimeofday(&cd.time, NULL);
+	TAILQ_FOREACH(c, &conns, entry) {
+		if (strcmp(c->dump, port) != 0 ||
+		    imsgbuf_queuelen(&c->iev.ibuf) > CONTROL_MONITOR_QUEUE)
+			continue;
+		if ((buf = imsg_create(&c->iev.ibuf, IMSG_CTL_DUMP_FRAME, 0, 0,
+		    sizeof(cd) + len)) == NULL ||
+		    imsg_add(buf, &cd, sizeof(cd)) == -1 ||
+		    imsg_add(buf, kiss, len) == -1)
 			continue;	/* imsg_add frees buf on failure */
 		imsg_close(&c->iev.ibuf, buf);
 		imsg_event_add(&c->iev);

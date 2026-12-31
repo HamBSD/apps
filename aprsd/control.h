@@ -18,6 +18,7 @@
 #define CONTROL_H
 
 #include <sys/types.h>
+#include <sys/time.h>
 
 #include <stdint.h>
 #include <time.h>
@@ -29,10 +30,11 @@
  * The control protocol between aprsctl(8) and aprsd(8): imsg over a Unix
  * socket. Each request is answered by zero or more replies and then
  * IMSG_CTL_END, except IMSG_CTL_MONITOR, which streams frames until the
- * connection closes. After IMSG_CTL_MSG_CHAT has been answered, an
- * IMSG_CTL_MSG follows whenever something happens to a message with that
- * station. aprsctl and aprsd are built from the same tree, so the structures
- * are sent as they are.
+ * connection closes. IMSG_CTL_DUMP is answered by IMSG_CTL_DUMPING, and then
+ * streams KISS frames in the same way. After IMSG_CTL_MSG_CHAT has been
+ * answered, an IMSG_CTL_MSG follows whenever something happens to a message
+ * with that station. aprsctl and aprsd are built from the same tree, so the
+ * structures are sent as they are.
  */
 
 #define APRSD_SOCKET		"/var/run/aprsd.sock"
@@ -62,7 +64,10 @@ enum ctl_imsg_type {
 	IMSG_CTL_PORT_RESET,		/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_POSITION_SET,		/* aprsctl -> aprsd: ctl_position */
 	IMSG_CTL_MSG_REPLY,		/* aprsctl -> aprsd: ctl_reply */
-	IMSG_CTL_MSG_CHAT		/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_MSG_CHAT,		/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_DUMP,			/* aprsctl -> aprsd: ctl_filter */
+	IMSG_CTL_DUMPING,		/* aprsd -> aprsctl: frames follow */
+	IMSG_CTL_DUMP_FRAME		/* aprsd -> aprsctl: ctl_dump, frame */
 };
 
 #define CTL_CHAT_LAST		3	/* messages shown from before a chat */
@@ -212,6 +217,11 @@ struct ctl_frame {
 	char		 port[APRSD_PORT_NAME_MAX];
 	int		 sent;			/* by aprsd, or else heard */
 	/* followed by the frame in TNC2 form, without a NUL */
+};
+
+struct ctl_dump {
+	struct timeval	 time;
+	/* followed by the KISS frame, from its command byte, not escaped */
 };
 
 #endif /* CONTROL_H */

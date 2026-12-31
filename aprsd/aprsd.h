@@ -207,6 +207,7 @@ struct engine_port {
 	struct gate_rule	*gates;		/* its gate lines */
 	int			 ngates;
 	int			 up;		/* can send and hear */
+	int			 dump;		/* its KISS frames are wanted */
 	TAILQ_HEAD(, engine_txq) txq;		/* waiting to be sent */
 	int			 txqlen;
 	int			 batched;	/* sent since the gap began */
@@ -239,6 +240,7 @@ void			 engine_aprsis_counts(unsigned long *,
 const struct ax25_addr	*engine_mycall(void);
 int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
+void			 engine_dump(struct engine_port *, int);
 int			 engine_upload(const struct ax25_addr *, const char *,
 			    const char *, size_t);
 int			 engine_send_to(const struct ax25_addr *,
@@ -250,6 +252,7 @@ int			 engine_ack(const struct route *, const char *,
 /* control.c */
 void	 control_init(int, int);
 void	 control_frame(const char *, int, const char *, size_t, time_t);
+void	 control_dump(const char *, const uint8_t *, size_t);
 void	 control_msg(const struct msg_entry *, enum msg_event);
 
 /* aprsis.c */

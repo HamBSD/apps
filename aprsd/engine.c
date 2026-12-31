@@ -30,6 +30,7 @@
 
 #include <ham/aprsis.h>
 #include <ham/ax25.h>
+#include <ham/kiss.h>
 #include <ham/tnc2.h>
 
 #include "aprs.h"
@@ -429,7 +430,7 @@ engine_dispatch_port(int fd, short event, void *arg)
 	struct imsgev *iev = arg;
 	struct engine_port *ep;
 	struct imsg imsg;
-	uint8_t frame[AX25_MAX_FRAME];
+	uint8_t frame[AX25_MAX_FRAME], kiss[KISS_MAX_FRAME];
 	size_t len;
 	int n, up;
 
@@ -458,6 +459,17 @@ engine_dispatch_port(int fd, short event, void *arg)
 		case IMSG_FRAME_BAD:
 			if ((ep = engine_port_find(imsg_get_id(&imsg))) != NULL)
 				ep->rx_errors++;
+			break;
+		case IMSG_DUMP_FRAME:
+			len = imsg_get_len(&imsg);
+			if ((ep = engine_port_find(imsg_get_id(&imsg))) ==
+			    NULL || len > sizeof(kiss) ||
+			    imsg_get_data(&imsg, kiss, len) == -1) {
+				log_warnx("engine: bad IMSG_DUMP_FRAME");
+				break;
+			}
+			/* This is only a copy: do nothing else with it. */
+			control_dump(ep->conf.name, kiss, len);
 			break;
 		case IMSG_PORT_STATE:
 			if ((ep = engine_port_find(imsg_get_id(&imsg))) ==
@@ -1395,6 +1407,17 @@ int
 engine_has_aprsis(void)
 {
 	return iev_aprsis != NULL;
+}
+
+/* Say whether the port process should copy every KISS frame of a port here. */
+void
+engine_dump(struct engine_port *ep, int on)
+{
+	if (ep->dump == on)
+		return;
+	ep->dump = on;
+	imsg_compose_event(iev_port, IMSG_DUMP, ep->conf.id, 0, -1, &on,
+	    sizeof(on));
 }
 
 /* The net time of APRS-IS, or 0 if nothing is uploaded there. */

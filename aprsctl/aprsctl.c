@@ -24,6 +24,7 @@
 #include <imsg.h>
 #include <limits.h>
 #include <locale.h>
+#include <pcap.h>
 #include <poll.h>
 #include <signal.h>
 #include <stdint.h>
@@ -41,15 +42,23 @@
 
 /*
  * aprsctl: show what a running aprsd(8) has heard and sends, send messages,
- * change the position and objects it sends, and reset its ports, over its
- * control socket.
+ * change the position and objects it sends, and reset or dump its ports, over
+ * its control socket.
  */
+
+#ifndef DLT_AX25_KISS
+#define DLT_AX25_KISS	202	/* KISS command byte, then the AX.25 frame */
+#endif
 
 static uint32_t			 request;	/* enum ctl_imsg_type */
 static struct ctl_object_req	 oreq;
 static struct ctl_position	 posreq;
 static struct ctl_reply		 reply;
 static int			 objects_only;	/* of the beacons */
+
+/* For dump. */
+static const char		*dumpfile;
+static pcap_dumper_t		*dumper;
 
 /* The names of enum object_kind. */
 static const char *const	 object_kinds[] = {
@@ -79,6 +88,8 @@ static void		 chat_show(const struct ctl_msg *);
 static void		 add_flag(char *, size_t, int, const char *);
 static void		 show_port(const struct ctl_port *);
 static void		 show_frame(struct imsg *);
+static void		 dump_open(void);
+static void		 dump_frame(struct imsg *);
 static void		 add_note(char *, size_t, const char *);
 static void		 show_beacon(const struct ctl_beacon *, time_t);
 static int		 parse_kind(const char *);
@@ -110,6 +121,7 @@ usage(void)
 	    "\tport list\n"
 	    "\tport reset port\n"
 	    "\tmonitor [port]\n"
+	    "\tdump -w file port\n"
 	    "\tbeacon list\n"
 	    "\tposition set lat lon [altitude metres]\n"
 	    "\tobject list\n"
@@ -133,6 +145,7 @@ main(int argc, char *argv[])
 	struct imsgbuf ibuf;
 	struct imsg imsg;
 	const char *sockname = APRSD_SOCKET;
+	const char *before = "stdio unix", *after = "stdio";
 	int ch, done = 0, fd, header = 0, n;
 
 	setlocale(LC_CTYPE, "");
@@ -150,8 +163,14 @@ main(int argc, char *argv[])
 	argv += optind;
 	parse_args(argc, argv, &flt);
 
-	if (pledge(request == IMSG_CTL_MSG_CHAT ? "stdio unix tty" :
-	    "stdio unix", NULL) == -1)
+	if (request == IMSG_CTL_MSG_CHAT) {
+		before = "stdio unix tty";
+		after = "stdio tty";
+	} else if (request == IMSG_CTL_DUMP) {
+		before = "stdio unix wpath cpath";
+		after = "stdio wpath cpath";	/* until the file is open */
+	}
+	if (pledge(before, NULL) == -1)
 		err(1, "pledge");
 
 	memset(&sun, 0, sizeof(sun));
@@ -164,8 +183,7 @@ main(int argc, char *argv[])
 	if (connect(fd, (struct sockaddr *)&sun, sizeof(sun)) == -1)
 		err(1, "connect: %s", sockname);
 
-	if (pledge(request == IMSG_CTL_MSG_CHAT ? "stdio tty" : "stdio",
-	    NULL) == -1)
+	if (pledge(after, NULL) == -1)
 		err(1, "pledge");
 
 	if (imsgbuf_init(&ibuf, fd) == -1)
@@ -280,6 +298,11 @@ parse_args(int argc, char *argv[], struct ctl_filter *flt)
 		if (argc == 1)
 			return;
 		i = 1;
+	} else if (strcmp(argv[0], "dump") == 0 && argc == 4 &&
+	    strcmp(argv[1], "-w") == 0) {
+		request = IMSG_CTL_DUMP;
+		dumpfile = argv[2];
+		i = 3;
 	} else
 		usage();
 
@@ -605,6 +628,16 @@ show(struct imsg *imsg, time_t now, int *header)
 		return 0;
 	case IMSG_CTL_FRAME:
 		show_frame(imsg);
+		return 0;
+	case IMSG_CTL_DUMPING:
+		if (dumpfile == NULL || dumper != NULL)
+			errx(1, "bad reply");
+		dump_open();
+		return 0;
+	case IMSG_CTL_DUMP_FRAME:
+		if (dumper == NULL)
+			errx(1, "bad reply");
+		dump_frame(imsg);
 		return 0;
 	case IMSG_CTL_BEACON:
 		if (imsg_get_data(imsg, &cb, sizeof(cb)) == -1)
@@ -977,6 +1010,45 @@ show_frame(struct imsg *imsg)
 	strftime(tbuf, sizeof(tbuf), "%H:%M:%S", localtime(&cf.time));
 	printf("%s %s: %s %s\n", tbuf, cf.port, cf.sent ? "tx" : "rx", vline);
 	fflush(stdout);
+}
+
+/*
+ * Open the file for a dump. aprsd has accepted the port by now, so a mistake in
+ * its name does not overwrite a file.
+ */
+static void
+dump_open(void)
+{
+	pcap_t *p;
+
+	if ((p = pcap_open_dead(DLT_AX25_KISS, UINT16_MAX)) == NULL)
+		err(1, "pcap_open_dead");
+	if ((dumper = pcap_dump_open(p, dumpfile)) == NULL)
+		errx(1, "%s", pcap_geterr(p));
+	if (pcap_dump_flush(dumper) == -1)
+		err(1, "%s", dumpfile);
+	if (pledge("stdio", NULL) == -1)
+		err(1, "pledge");
+}
+
+static void
+dump_frame(struct imsg *imsg)
+{
+	struct ctl_dump cd;
+	struct ibuf ib;
+	struct pcap_pkthdr h;
+
+	if (imsg_get_ibuf(imsg, &ib) == -1 ||
+	    ibuf_get(&ib, &cd, sizeof(cd)) == -1)
+		errx(1, "bad frame");
+	memset(&h, 0, sizeof(h));
+	h.ts.tv_sec = cd.time.tv_sec;
+	h.ts.tv_usec = cd.time.tv_usec;
+	h.caplen = h.len = ibuf_size(&ib);
+	pcap_dump((u_char *)dumper, &h, ibuf_data(&ib));
+	/* An interrupt ends the dump, so leave nothing in the buffer. */
+	if (pcap_dump_flush(dumper) == -1 || ferror(pcap_dump_file(dumper)))
+		err(1, "%s", dumpfile);
 }
 
 /*

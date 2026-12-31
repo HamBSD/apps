@@ -13,7 +13,7 @@
 .\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
 .\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
 .\"
-.Dd $Mdocdate: December 28 2026 $
+.Dd $Mdocdate: December 31 2026 $
 .Dt APRSCTL 8
 .Os
 .Sh NAME
@@ -214,6 +214,32 @@ A packet that has to wait is shown when it is sent, and one that is dropped is
 not shown.
 Anything but printable ASCII is shown as an octal escape.
 Traffic to and from APRS-IS cannot be monitored.
+.It Cm dump Fl w Ar file port
+Write every KISS frame that goes to or from the TNC or the clients of
+.Ar port
+to
+.Ar file
+until interrupted, to find out what is wrong with a TNC or what a client
+sends.
+Unlike
+.Cm monitor ,
+this includes KISS commands, frames for other channels of the TNC, and those
+that are not valid AX.25.
+Frames that are too long or have a bad KISS escape are left out.
+.Pp
+The file is in the format of
+.Xr pcap_open_offline 3 ,
+with link type 202: each packet is the KISS command byte and what follows it,
+without the framing and escapes.
+It does not say which frames were received and which were sent.
+Wireshark can show it, but
+.Xr tcpdump 8
+cannot.
+If
+.Ar file
+exists it is overwritten, and if it is
+.Sq -
+standard output is used.
 .It Cm beacon list
 List the station's position and status, and its objects by their kind: where
 each is, when it was last sent, how long until it is next sent, and its
@@ -451,6 +477,11 @@ $ aprsctl monitor vhf0
 14:02:31 vhf0: tx G4AAA>APRS,N0CALL-10*:>testing
 .Ed
 .Pp
+Dump the KISS frames of a port, to look at in Wireshark:
+.Bd -literal -offset indent
+$ aprsctl dump -w vhf0.pcap vhf0
+.Ed
+.Pp
 Put a picnic area on the map for an afternoon, then take it off:
 .Bd -literal -offset indent
 # aprsctl object add PARK 57.1303N 2.1039W '\e;' Duthie Park picnic
@@ -484,5 +515,6 @@ Set the position after moving a portable station:
 # aprsctl position set 57.1795N 2.1106W altitude 65m
 .Ed
 .Sh SEE ALSO
+.Xr pcap_open_offline 3 ,
 .Xr aprsd.conf 5 ,
 .Xr aprsd 8

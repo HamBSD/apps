@@ -112,7 +112,10 @@ enum tnc_imsg_type {
 	IMSG_PORT_RESET,	/* engine -> port: id = port */
 	IMSG_FRAME_TX_ACK,	/* engine -> port: the same, after a uint16_t
 				   that the TNC returns once it is sent */
-	IMSG_FRAME_SENT		/* port -> engine: id = port, uint16_t */
+	IMSG_FRAME_SENT,	/* port -> engine: id = port, uint16_t */
+	IMSG_DUMP,		/* engine -> port: id = port, int on */
+	IMSG_DUMP_FRAME		/* port -> engine: id = port, a copy of any KISS
+				   frame, from its command byte, not escaped */
 };
 
 /* port.c */
