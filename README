@@ -6,6 +6,9 @@ Amateur packet radio for OpenBSD:
  - aprsd, an APRS station, digipeater and IGate. See aprsd(8), aprsd.conf(5) and
    aprsctl(8).
 
+ - satpredict, which lists the passes of satellites, and shows their orbits. See
+   satpredict(1).
+
  - ipaxd, which carries IPv4 over AX.25. See ipaxd(8), ipaxd.conf(5) and
    ipaxctl(8).
 
@@ -21,8 +24,9 @@ Layout
 			1.9.4 for its map, in leaflet/
 	ipaxd/		the IP over AX.25 daemon
 	ipaxctl/	the program that controls it
-	common/		the KISS connections, APRS formats, logging and other
-			helpers, compiled into the programs that need them
+	satpredict/	the program for the passes and orbits of satellites
+	common/		the KISS connections, APRS formats, orbits, logging and
+			other helpers, compiled into the programs that need them
 	lib/libham/	shared library for the KISS, AX.25, TNC2, APRS-IS
 			and LoRa APRS formats
 	etc/		example configurations, and the rc.d(8) scripts

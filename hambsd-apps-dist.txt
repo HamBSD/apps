@@ -69,9 +69,13 @@
 /common/chat.h
 /common/log.c
 /common/log.h
+/common/orbit.c
+/common/orbit.h
 /common/port.c
 /common/proc.c
 /common/proc.h
+/common/sgp4.c
+/common/sgp4.h
 /common/tnc.c
 /common/tnc.h
 /common/ucom.c
@@ -84,6 +88,7 @@
 /etc/rc.d
 /etc/rc.d/aprsd
 /etc/rc.d/ipaxd
+/etc/satpredict.conf
 /hambsd-apps-version.mk
 /ipaxctl
 /ipaxctl/Makefile
@@ -178,3 +183,12 @@
 /regress/libham/kiss_test.c
 /regress/libham/lora_test.c
 /regress/libham/tnc2_test.c
+/regress/satpredict
+/regress/satpredict/Makefile
+/regress/satpredict/pass_test.c
+/satpredict
+/satpredict/Makefile
+/satpredict/pass.c
+/satpredict/pass.h
+/satpredict/satpredict.1
+/satpredict/satpredict.c

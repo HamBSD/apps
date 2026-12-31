@@ -1,0 +1,218 @@
+.\"
+.\" Copyright (c) 2026 Iain R. Learmonth <irl@hambsd.org>
+.\"
+.\" Permission to use, copy, modify, and distribute this software for any
+.\" purpose with or without fee is hereby granted, provided that the above
+.\" copyright notice and this permission notice appear in all copies.
+.\"
+.\" THE SOFTWARE IS PROVIDED "AS IS" AND THE AUTHOR DISCLAIMS ALL WARRANTIES
+.\" WITH REGARD TO THIS SOFTWARE INCLUDING ALL IMPLIED WARRANTIES OF
+.\" MERCHANTABILITY AND FITNESS. IN NO EVENT SHALL THE AUTHOR BE LIABLE FOR
+.\" ANY SPECIAL, DIRECT, INDIRECT, OR CONSEQUENTIAL DAMAGES OR ANY DAMAGES
+.\" WHATSOEVER RESULTING FROM LOSS OF USE, DATA OR PROFITS, WHETHER IN AN
+.\" ACTION OF CONTRACT, NEGLIGENCE OR OTHER TORTIOUS ACTION, ARISING OUT OF
+.\" OR IN CONNECTION WITH THE USE OR PERFORMANCE OF THIS SOFTWARE.
+.\"
+.Dd $Mdocdate: December 31 2026 $
+.Dt SATPREDICT 1
+.Os
+.Sh NAME
+.Nm satpredict
+.Nd look up the passes and orbits of satellites
+.Sh SYNOPSIS
+.Nm satpredict
+.Op Fl u
+.Op Fl e Ar file
+.Op Fl l Ar location
+.Cm list
+.Nm satpredict
+.Op Fl u
+.Op Fl e Ar file
+.Fl l Ar location
+.Cm passes
+.Op Fl h Ar hours
+.Op Fl m Ar degrees
+.Op Ar satellite ...
+.Nm satpredict
+.Op Fl u
+.Op Fl e Ar file
+.Op Fl l Ar location
+.Cm show
+.Ar satellite
+.Nm satpredict
+.Cm update
+.Op Fl f Ar file
+.Sh DESCRIPTION
+.Nm
+predicts when satellites pass over a location, and shows their orbits.
+It works these out from files containing SGP4 orbital elements, which it can
+also download and refresh from a remote server.
+.Pp
+The options are as follows:
+.Bl -tag -width Ds
+.It Fl e Ar file
+Read elements from this file only, instead of all files in
+.Pa /var/db/satpredict .
+.It Fl l Ar location
+Where the station is: a Maidenhead locator of 4 to 8 characters, such as
+IO87we, or a latitude and longitude in degrees, such as 57.1795N,2.1106W.
+.Cm passes
+needs this.
+.It Fl u
+Show times in UTC instead of local time.
+.El
+.Pp
+A
+.Ar satellite
+is given by its name in the files, in any case, or its number in the catalogue
+of NORAD.
+AMSAT and others often have different names for the same satellites, and
+either works.
+.Pp
+The commands are as follows:
+.Bl -tag -width Ds
+.It Cm list
+List the satellites, each with its catalogue number, its orbital period, the
+inclination of its orbit to the equator in degrees, its lowest and highest
+altitude above the Earth, and the age of its elements in days.
+.It Xo
+.Cm passes
+.Op Fl h Ar hours
+.Op Fl m Ar degrees
+.Op Ar satellite ...
+.Xc
+List the passes of the selected satellites, or of all available satellites, in
+the next 24 hours, or this many
+.Ar hours
+up to 240.
+With
+.Fl m ,
+leave out those that do not get this many
+.Ar degrees
+above the horizon.
+.Pp
+For each there is the acquisition of signal (AOS), when it rises, the time that
+it is highest, and the loss of signal (LOS), when it sets.
+With them are its azimuth in degrees from true north (AZ), and its elevation
+when it is highest (EL).
+A pass that is under way is included.
+Hills, buildings and refraction are not accounted for.
+.It Cm show Ar satellite
+Show the elements of a satellite, and the point on the ground that it is over
+now.
+If the location of the station is known, also show where the satellite is from
+there, and the next pass within 10 days.
+.It Cm update Op Fl f Ar file
+Download new elements with
+.Xr ftp 1
+from each source in
+.Pa /etc/satpredict.conf ,
+or in
+.Ar file .
+This has to be run by a user who can write to
+.Pa /var/db/satpredict .
+If a download fails or is not complete, the old file stays, the others are
+still downloaded, and the exit status is 2.
+.El
+.Ss Elements
+Elements go out of date, as the drag of the atmosphere changes and satellites
+are moved.
+After a few days, those of a low satellite are a few seconds out, and after some
+weeks it can be minutes.
+There is a warning for those that are more than 14 days old.
+.Pp
+To update them once a day, at a random minute after 6:00, add this to the
+.Xr crontab 5
+of root:
+.Pp
+.Dl ~ 6 * * * -n /usr/local/bin/satpredict update
+.Pp
+AMSAT updates its file twice a day, and CelesTrak its data every two hours.
+Both ask that nobody download more often than that, and CelesTrak blocks those
+who do.
+.Pp
+Without
+.Pa /etc/satpredict.conf ,
+nothing is downloaded.
+That file can have up to 32 lines, each with a name of letters, digits,
+.Sq -
+and
+.Sq _ ,
+and a URL.
+This one is for amateur satellites from AMSAT, and weather satellites from
+CelesTrak:
+.Bd -literal -offset indent
+# Name and URL.
+amsat https://orbdata.amsat.org/gpdata/AMSAT-GeneralPerturbations.kvn
+weather https://celestrak.org/NORAD/elements/gp.php?GROUP=weather&FORMAT=kvn
+.Ed
+.Pp
+Each is kept in a file with that name and the suffix
+.Pa .kvn .
+Other files with that suffix that are put in
+.Pa /var/db/satpredict
+are read too, and not changed.
+A file has to have orbit mean-elements messages in KVN format.
+Two-line elements are not supported, as there is no room in them for the
+catalogue numbers of new satellites and their use is no longer recommended.
+.Pp
+If a satellite is in several files, the newest elements are used.
+Downloads removed from the configuration will not delete the latest download, so
+this will need to be removed manually to remove the stale data.
+.Pp
+Positions are worked out with the SGP4 model.
+Orbits of 225 minutes or more are listed, but passes cannot be worked out for
+them as they require additional calculations to account for the gravity of the
+sun and moon.
+.Sh ENVIRONMENT
+.Bl -tag -width Ds
+.It Ev TZ
+The time zone for times: see
+.Xr environ 7 .
+.El
+.Sh FILES
+.Bl -tag -width "/etc/satpredict.conf" -compact
+.It Pa /etc/satpredict.conf
+Where to download elements from.
+.It Pa /var/db/satpredict/*.kvn
+Elements of satellites.
+.El
+.Sh EXIT STATUS
+.Bl -tag -width Ds
+.It 0
+Success.
+.It 1
+.Cm passes
+found none.
+.It >1
+An error occurred.
+.El
+.Sh EXAMPLES
+Get the elements for the first time, once there is a
+.Pa /etc/satpredict.conf :
+.Pp
+.Dl # satpredict update
+.Pp
+List the good passes of two satellites in the next two days:
+.Bd -literal -offset indent
+$ satpredict -l IO87we passes -h 48 -m 20 ISS SO-50
+.Ed
+.Sh SEE ALSO
+.Xr ftp 1
+.Sh STANDARDS
+.Rs
+.%T Orbit Data Messages
+.%R CCSDS 502.0-B-3
+.%D 2023
+.Re
+.Pp
+.Rs
+.%A D. Vallado
+.%A P. Crawford
+.%A R. Hujsak
+.%A T. S. Kelso
+.%T Revisiting Spacetrack Report #3
+.%R AIAA 2006-6753
+.%D 2006
+.%U https://celestrak.org/publications/AIAA/2006-6753/
+.Re

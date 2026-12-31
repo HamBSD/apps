@@ -1,4 +1,6 @@
 * hambsd-apps 0.4; unreleased
+- satpredict: new program that lists the passes of satellites, shows their
+  orbits, and downloads the elements of these from AMSAT and elsewhere
 - aprsd: filter and "object-manager" rules can match the name of an object or
   item, and packets under a distance as well as over it; filters can match the
   addressee of a message

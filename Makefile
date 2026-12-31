@@ -1,4 +1,4 @@
-SUBDIR =	lib aprsd aprsctl aprsweb chat ipaxd ipaxctl
+SUBDIR =	lib aprsd aprsctl aprsweb chat ipaxd ipaxctl satpredict
 
 .PHONY: release dist sign
 
