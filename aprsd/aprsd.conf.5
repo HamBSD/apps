@@ -313,6 +313,9 @@ should wait to hear them all.
 They are spread evenly over this time, in as few groups as
 .Ic batch
 allows.
+Each is sent up to a fifth sooner than this, at random, so that two stations
+that send at the same time do not go on doing so.
+The busier the port is, the less room there is for this.
 It is an error if there are more than
 .Ic batch
 and
@@ -861,7 +864,8 @@ in a port.
 .It Ic net-time Ar time
 How often to upload each of the station's beacons and objects, from 5
 minutes to 24 hours.
-As on a port, the position is sent more often than this with
+As on a port, each is sent up to a fifth sooner than this, and the position more
+often still with
 .Ic smartbeaconing .
 The default is 10 minutes.
 .It Xo

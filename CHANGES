@@ -26,6 +26,8 @@
   be sent only while it is near this station or far from it, with "transmit
   distance"; a random time is added to the interval, so that stations do not go
   on sending at the same time
+- aprsd: what is sent once in a net-time is sent up to a fifth sooner, at
+  random, for the same reason
 - aprsd: an object can follow the predicted position of a satellite, with
   "position satellite", and be sent while the satellite passes, with "transmit
   elevation", unless another station already sends it

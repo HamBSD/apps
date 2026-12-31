@@ -32,6 +32,8 @@
 #define NET_TIME_DEFAULT	600	/* for APRS-IS, and up to one hop */
 #define NET_SLACK		5	/* seconds late to ignore */
 #define NET_WAIT_DIV		32	/* see net_wait() */
+#define NET_DELAY_DIV		11	/* see net_room() */
+#define NET_DELAY_ALL		1000	/* see net_delay() */
 
 /* A channel to send on: a port, or APRS-IS. */
 struct net {
@@ -43,6 +45,9 @@ struct net {
 
 	/* The fewest seconds between one batch and the next. */
 	int		 gap;
+
+	/* The longest random delay, in seconds: see net_room(). */
+	int		 delay;
 };
 
 /* When to send one report on one channel. */
@@ -76,15 +81,21 @@ struct net_slot {
 
 	/* When the report is next due, or 0 if that is not decided yet. */
 	time_t		 next;
+
+	/* The seconds of that which are a random delay. */
+	int		 delay;
 };
 
 int	 net_hops(const struct ax25_addr *, int);
 int	 net_time_default(const struct ax25_addr *, int);
 void	 net_init(struct net *, int, int, int);
 int	 net_max(const struct net *);
+void	 net_room(struct net *, int);
 int	 net_wait(const struct net *);
 void	 net_changed(struct net_slot *, int, time_t);
 void	 net_spread(const struct net *, struct net_slot **, int, time_t);
 void	 net_sent(const struct net *, struct net_slot *, time_t);
+void	 net_due(struct net_slot *, time_t);
+void	 net_delay(const struct net *, struct net_slot *, int, time_t);
 
 #endif /* NETTIME_H */

@@ -451,6 +451,92 @@ test_down(void)
 	CHECK(s.min_gap == 600 && s.max_gap == 600);
 }
 
+/*
+ * A random delay comes before each group, but there is never more than the net
+ * time between two of a report, groups keep their order with a gap between
+ * them, and the turns do not move. If the channel is full there is no delay.
+ */
+static void
+delays(int time, int batch, int gap, int reports)
+{
+	struct net n;
+	struct net_slot slots[MAX_REPORTS], *v[MAX_REPORTS];
+	time_t last[MAX_REPORTS], now, prev = 0;
+	int first, i, longest = 0, part, round = 0;
+	int groups = (reports + batch - 1) / batch;
+
+	net_init(&n, time, batch, gap);
+	net_room(&n, reports);
+	CHECK(n.delay >= 0 && n.delay <= time / NET_DELAY_DIV);
+	memset(slots, 0, sizeof(slots));
+	for (i = 0; i < reports; i++) {
+		slots[i].active = slots[i].steady = 1;
+		v[i] = &slots[i];
+		last[i] = 0;
+	}
+	net_spread(&n, v, reports, 1000);
+	for (now = 1000; now < 1000 + 50 * time; now++) {
+		/* The least, the most and others in turn. */
+		part = round % 3 == 0 ? NET_DELAY_ALL : round % 3 == 1 ? 0 :
+		    round * 7919 % (NET_DELAY_ALL + 1);
+		first = -1;
+		for (i = 0; i < reports; i++) {
+			if (slots[i].next > now)
+				continue;
+			if (first == -1) {
+				first = i;
+				CHECK(prev == 0 || now - prev >= gap);
+				prev = now;
+				round++;
+			}
+			/* A group is sent whole. */
+			CHECK(i * groups / reports == first * groups / reports);
+			if (last[i] != 0 && now - last[i] > longest)
+				longest = now - last[i];
+			last[i] = now;
+			net_sent(&n, &slots[i], now);
+			net_delay(&n, &slots[i], part, now);
+		}
+	}
+	CHECK(longest <= time && longest >= time - n.delay);
+}
+
+static void
+test_delay(void)
+{
+	struct net n;
+	struct net_slot s;
+
+	delays(300, 4, 15, 4);
+	delays(300, 4, 15, 16);
+	delays(300, 4, 15, 40);
+	delays(300, 4, 20, 60);
+	delays(600, 4, 15, 30);
+	delays(300, 1, 300, 1);
+	net_init(&n, 300, 1, 300);
+	net_room(&n, 1);
+	CHECK(n.delay == 0);
+	net_init(&n, 600, 0, 0);
+	net_room(&n, 0);
+	CHECK(n.delay == 600 / NET_DELAY_DIV);
+
+	/* One that is sent for another reason starts from there. */
+	memset(&s, 0, sizeof(s));
+	s.active = s.steady = 1;
+	net_due(&s, 1000);
+	net_sent(&n, &s, 1000);
+	net_delay(&n, &s, NET_DELAY_ALL, 1000);
+	CHECK(s.next == 1600);
+	net_sent(&n, &s, 1020);
+	CHECK(s.next == 1020 + 600 - n.delay);
+
+	/* A change is repeated with a delay in proportion. */
+	net_changed(&s, 110, 2000);
+	net_sent(&n, &s, 2000);
+	net_delay(&n, &s, NET_DELAY_ALL, 2000);
+	CHECK(s.next == 2120);
+}
+
 int
 main(void)
 {
@@ -464,5 +550,6 @@ main(void)
 	test_reply();
 	test_churn();
 	test_down();
+	test_delay();
 	TEST_DONE();
 }

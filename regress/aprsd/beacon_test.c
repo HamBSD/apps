@@ -39,6 +39,9 @@
  * objects when another station sends one with the same name.
  */
 
+/* The time between turns, with room for a random delay. */
+#define TURN	(NET_TIME_DEFAULT - NET_TIME_DEFAULT / NET_DELAY_DIV)
+
 static struct beacon_conf
 mkconf(enum beacon_type type, const char *name, uint32_t ports)
 {
@@ -389,18 +392,18 @@ test_smart(void)
 	CHECK_STR(fake_last, "!5130.00N/00007.20W>088/054/A=000149");
 
 	/* Fast, then stopped: the speed that was sent counts once more. */
-	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+	CHECK(b->next == fake_now + TURN);
 	CHECK(moved(b, 1000, 88) == 180);
 	fake_now += 10;
 	CHECK(moved(b, 0, 88) == 170);
 	fake_now += 170;
 	CHECK(sends() == 1);
 	CHECK_STR(fake_last, "!5130.00N/00007.20W>088/000/A=000149");
-	CHECK(moved(b, 0, 88) == NET_TIME_DEFAULT);
-	CHECK(moved(b, 0, 180) == NET_TIME_DEFAULT);
+	CHECK(moved(b, 0, 88) == TURN);
+	CHECK(moved(b, 0, 180) == TURN);
 
 	/* Slower means later, up to the net time. */
-	CHECK(moved(b, 200, 88) == NET_TIME_DEFAULT);
+	CHECK(moved(b, 200, 88) == TURN);
 	CHECK(moved(b, 500, 88) == 360);
 	CHECK(moved(b, 2000, 88) == 180);
 	fake_now += 300;
@@ -441,9 +444,9 @@ test_smart(void)
 
 	/* As sent, we have stopped: then others leave us there. */
 	fake_now += 100;
-	CHECK(moved(b, 0, 25) == NET_TIME_DEFAULT - 100);
+	CHECK(moved(b, 0, 25) == TURN - 100);
 	fake_lat += 4000;
-	CHECK(moved(b, 0, 25) == NET_TIME_DEFAULT - 100);
+	CHECK(moved(b, 0, 25) == TURN - 100);
 	fake_lat += 1000;
 	CHECK(moved(b, 0, 25) == 0);
 	fake_speed = 1000;
@@ -483,12 +486,20 @@ test_smart(void)
 	sends();
 	b->conf.max_error = 0;
 
+	/* Parked, it keeps the random delay. */
+	fake_random = NET_DELAY_ALL;
+	beacon_run();
+	beacon_send_now(b, &fake_ports[0]);
+	CHECK(moved(b, 0, 90) == NET_TIME_DEFAULT);
+	fake_random = 0;
+	beacon_run();
+
 	/* A lost fix falls back to the net time. */
 	fake_fix = 0;
 	b->conf.fallback = 1;
 	beacon_fix();
 	beacon_send_now(b, &fake_ports[0]);
-	CHECK(moved(b, 1000, 90) == NET_TIME_DEFAULT);
+	CHECK(moved(b, 1000, 90) == TURN);
 	fake_fix = 1;
 
 	add(BEACON_POSITION, "", 0);
@@ -557,7 +568,7 @@ test_gps(void)
 	fake_fix = 1;
 	beacon_fix();
 	CHECK(sends() == 1);
-	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+	CHECK(b->next == fake_now + TURN);
 
 	/* A fixed position is sent instead, at the regular turn. */
 	b->conf.fallback = 1;
@@ -579,7 +590,7 @@ test_gps(void)
 	    sizeof(err)) == 0);
 	CHECK(sends() == 1);
 	CHECK_STR(fake_last, "!5200.00N/00100.00W>");
-	CHECK(b->next == fake_now + NET_TIME_DEFAULT);
+	CHECK(b->next == fake_now + TURN);
 	CHECK(beacon_set_position(91000000, 0, 0, 0, err, sizeof(err)) == -1);
 	CHECK(b->conf.lat == 52000000);
 
@@ -632,8 +643,11 @@ test_net_time(void)
 
 	/* Each gets its turn within a net time, though a batch is 4. */
 	fake_now += 5 * NET_TIME_DEFAULT;
-	for (i = 0; i < 5 * NET_TIME_DEFAULT; i++, fake_now++)
+	for (i = 0; i < 5 * NET_TIME_DEFAULT; i++, fake_now++) {
+		fake_random = i * 7919 % (NET_DELAY_ALL + 1);
 		beacon_run();
+	}
+	fake_random = 0;
 	n = 0;
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
 		CHECK(fake_now - b->last <= NET_TIME_DEFAULT);
@@ -776,6 +790,8 @@ test_every(void)
 	sends();
 
 	/* It is killed three times, and once on APRS-IS. */
+	fake_now += NET_TIME_DEFAULT;
+	sends();
 	run(10);
 	fake_nuploads = 0;
 	CHECK(beacon_kill("CAR") == 0);

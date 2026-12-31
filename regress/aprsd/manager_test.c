@@ -277,7 +277,8 @@ test_oncall(void)
 		beacon_run();
 	}
 	CHECK(b->slots[0].steady);
-	CHECK(b->slots[0].next - fake_now == 1800);
+	CHECK(b->slots[0].next - fake_now == 1800 -
+	    NET_TIME_DEFAULT / NET_DELAY_DIV);
 	fake_now = b->conf.expires - 10;
 	beacon_run();
 	CHECK_STR(fake_dst, "AP0O13");

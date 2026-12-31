@@ -405,6 +405,8 @@ beacon_net(const struct beacon *b, int slot)
 	if (beacon_own_time(&b->conf) ? !beacon_asks_on(b, slot) :
 	    b->conf.every > net.time)
 		net.time = b->conf.every;
+	if (beacon_own_time(&b->conf))
+		net.delay = 0;
 	return net;
 }
 
@@ -436,6 +438,23 @@ beacon_net_fits(const struct port_conf *pc, int n, char *err, size_t errlen)
 	snprintf(err, errlen, "port %s: more reports than fit in its net-time "
 	    "(at most %d with this batch and gap)", pc->name, net_max(&net));
 	return 0;
+}
+
+/* Work out how much room there is for a random delay in each slot. */
+static void
+beacon_rooms(void)
+{
+	struct engine_port *ep;
+	struct beacon *b;
+	int n;
+
+	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
+		n = 0;
+		TAILQ_FOREACH(b, &beacons, entry)
+			n += beacon_load(b, ep);
+		net_room(&nets[ep->conf.id], n);
+	}
+	net_room(&nets[BEACON_SLOT_IS], 0);
 }
 
 /* Start sending, once the configuration is complete. */
@@ -590,7 +609,7 @@ beacon_moved(void)
 		    beacon_error(bs, &p, now) > b->conf.max_error)
 			due = now;
 		if (due < s->next) {
-			s->next = due;
+			net_due(s, due);
 			sooner = 1;
 		}
 	}
@@ -886,8 +905,9 @@ beacon_spread(int slot)
 		if (!beacon_own_time(&b->conf))
 			v[n++] = s;
 		else if (s->next < now)
-			s->next = now;
+			net_due(s, now);
 	}
+	beacon_rooms();
 	net_spread(&nets[slot], v, n, now);
 }
 
@@ -1129,7 +1149,7 @@ beacon_set_position(long lat, long lon, int has_alt, long alt, char *err,
 		now = start;
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		if (b->slots[i].active)
-			b->slots[i].next = now;
+			net_due(&b->slots[i], now);
 	beacon_earliest(b);
 	beacon_ranges();
 	beacon_rearm(0);
@@ -1709,9 +1729,10 @@ beacon_tocall(const struct beacon *b, int slot, char *buf, size_t len)
 /*
  * A beacon was sent somewhere: work out when it goes there next. If another
  * station sent at the same time, neither may hear the other, and with the same
- * intervals that would go on. So up to half as much again is added at random to
- * an object's own interval, and for a satellite, which others may send too. It
- * is the same for all that are sent now, so that they stay together.
+ * intervals that would go on. So there is a random delay, which is the same for
+ * all that are sent now, so that they stay together. It is up to half of an
+ * object's own interval. So it is for a change to a satellite, which others may
+ * send too, and else less: see net_room().
  */
 static void
 beacon_was_sent(struct beacon *b, int slot, time_t now)
@@ -1720,9 +1741,13 @@ beacon_was_sent(struct beacon *b, int slot, time_t now)
 	struct net_slot *s = &b->slots[slot];
 
 	net_sent(&net, s, now);
-	if (s->active && s->next > now &&
-	    (beacon_own_time(&b->conf) || b->conf.satellite[0] != '\0'))
-		s->next += (s->next - now) * delay / 2000;
+	if (!s->active || s->next <= now)
+		return;
+	if (beacon_own_time(&b->conf) ||
+	    (b->conf.satellite[0] != '\0' && !s->steady))
+		s->next += (s->next - now) * delay / (2 * NET_DELAY_ALL);
+	else
+		net_delay(&net, s, delay, now);
 }
 
 /*
@@ -1820,7 +1845,7 @@ beacon_objects_now(struct engine_port *ep)
 	now = getmonotime();
 	TAILQ_FOREACH(b, &beacons, entry)
 		if (beacon_is_object(b, ep)) {
-			b->slots[ep->conf.id].next = now;
+			net_due(&b->slots[ep->conf.id], now);
 			beacon_earliest(b);
 		}
 	beacon_run();
@@ -1841,7 +1866,8 @@ beacon_run(void)
 
 	now = getmonotime();
 	tick++;
-	delay = arc4random_uniform(1001);
+	delay = arc4random_uniform(NET_DELAY_ALL + 1);
+	beacon_rooms();
 	for (;;) {
 		b = NULL;
 		TAILQ_FOREACH(o, &beacons, entry)

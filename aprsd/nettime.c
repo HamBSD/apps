@@ -33,6 +33,11 @@
  * Every report is due again one net time after it was last sent, whatever
  * it was sent for: its turn, a change, or a reply to a query. Only those last
  * two, and the first repeats of a change, come sooner.
+ *
+ * Two stations that send at the same time may not hear each other, and would do
+ * so again in each net time. So there is a random delay before each report. Its
+ * turn comes sooner by the longest delay that there may be, for the time
+ * between two reports to be a net time at most.
  */
 
 /*
@@ -89,6 +94,49 @@ net_max(const struct net *n)
 }
 
 /*
+ * Work out the longest random delay for so many reports in each net time. It is
+ * limited to what the groups that they go in leave free, or one could be
+ * delayed until after the next. A channel that is full has no delay.
+ */
+void
+net_room(struct net *n, int reports)
+{
+	int groups, room;
+
+	groups = (n->batch == 0) ? 1 : (reports + n->batch - 1) / n->batch;
+	/* The turns are this much closer together as well. */
+	room = (n->time - groups * n->gap) / (groups + 1);
+	n->delay = n->time / NET_DELAY_DIV;
+	if (n->delay > room)
+		n->delay = (room > 0) ? room : 0;
+}
+
+/* Send a report at a time that is not its turn. */
+void
+net_due(struct net_slot *s, time_t when)
+{
+	s->next = when;
+	s->delay = 0;
+}
+
+/*
+ * Delay a report that was just sent, and is due again. part is how much of the
+ * longest delay to use, up to NET_DELAY_ALL. This does not move the turns after
+ * it, so they stay evenly spread.
+ */
+void
+net_delay(const struct net *n, struct net_slot *s, int part, time_t now)
+{
+	int most = n->delay;
+
+	/* A change may be due again much sooner. */
+	if (most > (s->next - now) / NET_DELAY_DIV && !s->steady)
+		most = (s->next - now) / NET_DELAY_DIV;
+	s->delay = (long long)most * part / NET_DELAY_ALL;
+	s->next += s->delay;
+}
+
+/*
  * How long to wait before the first repeat of a report that has changed: a
  * 32nd of the net time, so that doubling it five times reaches the net time
  * whatever that is. It is rounded up, or there would be one more repeat just
@@ -113,7 +161,7 @@ net_changed(struct net_slot *s, int wait, time_t now)
 {
 	s->steady = 0;
 	s->wait = wait;
-	s->next = now;
+	net_due(s, now);
 }
 
 /*
@@ -141,8 +189,8 @@ net_spread(const struct net *n, struct net_slot **v, int nv, time_t now)
 		return;
 	groups = (n->batch == 0) ? 1 : (late + n->batch - 1) / n->batch;
 	for (i = 0; i < late; i++)
-		v[i]->next = now + (long long)(i * groups / late) * n->time /
-		    groups;
+		net_due(v[i], now + (long long)(i * groups / late) *
+		    (n->time - n->delay) / groups);
 }
 
 /*
@@ -154,6 +202,10 @@ net_spread(const struct net *n, struct net_slot **v, int nv, time_t now)
 void
 net_sent(const struct net *n, struct net_slot *s, time_t now)
 {
+	time_t turn = s->next - s->delay;
+	int late = s->delay + NET_SLACK;
+
+	s->delay = 0;
 	if (!s->steady && s->wait > 0 && s->wait < n->time) {
 		s->next = now + s->wait;
 		s->wait *= 2;
@@ -169,9 +221,9 @@ net_sent(const struct net *n, struct net_slot *s, time_t now)
 		return;
 	}
 	/* A late timer must not set reports that go together drifting apart. */
-	if (s->steady && now >= s->next && now - s->next <= NET_SLACK)
-		s->next += n->time;
+	if (s->steady && now >= s->next && now - turn <= late)
+		s->next = turn + n->time - n->delay;
 	else
-		s->next = now + n->time;
+		s->next = now + n->time - n->delay;
 	s->steady = 1;
 }
