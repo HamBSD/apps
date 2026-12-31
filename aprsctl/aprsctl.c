@@ -584,7 +584,7 @@ show(struct imsg *imsg, time_t now, int *header)
 		cm.text[sizeof(cm.text) - 1] = '\0';
 		cm.msgno[sizeof(cm.msgno) - 1] = '\0';
 		if (!(*header)++)
-			printf("%-9s %-10s %-10s %-10s %-5s %-3s %s\n", "AGE",
+			printf("%-9s %-10s %-10s %-10s %-5s %-8s %s\n", "AGE",
 			    "PORT", "FROM", "TO", "NUM", "ACK", "TEXT");
 		show_msg(&cm, now);
 		return 0;
@@ -722,14 +722,26 @@ static void
 show_msg(const struct ctl_msg *cm, time_t now)
 {
 	const char *ack;
+	char buf[32], left[16];
 
 	if (cm->msgno[0] == '\0')
 		ack = "-";
 	else if (cm->rejected)
 		ack = "rej";
-	else
-		ack = cm->acked ? "yes" : "no";
-	printf("%-9s %-10s %-10s %-10s %-5s %-3s ", fmt_age(cm->time, now),
+	else if (cm->acked)
+		ack = "yes";
+	else if (cm->left > 0) {
+		snprintf(left, sizeof(left), "%d:%02d", cm->left / 60,
+		    cm->left % 60);
+		ack = left;
+	} else
+		ack = "no";
+	if (cm->tries > 0) {
+		snprintf(buf, sizeof(buf), "%-4s %d/%d", ack, cm->tries,
+		    cm->tries_max);
+		ack = buf;
+	}
+	printf("%-9s %-10s %-10s %-10s %-5s %-8s ", fmt_age(cm->time, now),
 	    cm->port, cm->src, cm->addressee,
 	    cm->msgno[0] != '\0' ? cm->msgno : "-", ack);
 	show_text(cm->text);

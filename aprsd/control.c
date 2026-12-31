@@ -448,6 +448,10 @@ msg_to_ctl(const struct msg_entry *e, enum msg_event event,
 	cm->count = e->count;
 	cm->acked = e->acked;
 	cm->rejected = e->rejected;
+	cm->tries = e->tries;
+	cm->tries_max = OUTBOX_TRIES;
+	if (e->tries > 0 && !e->acked && !e->rejected)
+		cm->left = outbox_left(e->msg.addressee, e->msg.msgno);
 }
 
 static void

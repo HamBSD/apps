@@ -157,6 +157,9 @@ struct msg_entry {
 	int			 acked;
 	int			 rejected;
 
+	/* How many times we have tried to send it, or 0 if it is not ours. */
+	int			 tries;
+
 	/* How the copy that we last acked was heard. */
 	struct route		 via;
 };
@@ -171,6 +174,7 @@ struct station		*station_find(int, const char *);
 const struct msg_entry	*msg_get(int);
 const struct route	*msg_route(const char *);
 void			 msg_sent(const struct aprs_message *, int, time_t);
+void			 msg_tried(const struct aprs_message *, int);
 void			 msg_failed(const struct aprs_message *);
 int			 msg_ours(const struct msg_entry *);
 int			 msg_unanswered(const char *,

@@ -102,6 +102,13 @@ if it was for this station,
 if it has been rejected, and
 .Dq no
 if neither has been heard.
+After this is how many times
+.Xr aprsd 8
+has tried to send a message of its own, out of how many it will.
+While it waits for an answer the column starts with the time until the next
+try, or until it gives up after the last, so
+.Dq 0:15 1/5
+is a message sent once, and again in 15 seconds.
 .It Cm msg reply Oo Fl p Ar port Oc Ar callsign text ...
 Send a message from
 .Ic mycall
@@ -129,9 +136,9 @@ or only to APRS-IS if that is
 If it cannot be sent anywhere, it is refused.
 .Pp
 Until it is acknowledged or rejected, it is sent up to 5 times in 7.5 minutes,
-with a longer wait after each.
+with a longer wait after each, and given up 8 minutes after the last.
 .Cm msg list
-shows whether it was acknowledged.
+shows whether it was acknowledged, and how many times it was sent.
 .It Cm msg chat Oo Fl p Ar port Oc Ar callsign
 Exchange messages with one station on a terminal.
 The last messages to and from

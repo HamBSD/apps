@@ -545,18 +545,30 @@ test_outbox(void)
 	CHECK(outbox_add("G4NEW", "hi", PORT_ANY, err, sizeof(err)) == 0);
 	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{3\n");
 	o = TAILQ_FIRST(&outbox);
+	CHECK(outbox_left("G4NEW", "2") == 0);
+	CHECK(outbox_left("G4OUT", "3") == 0);
 	for (i = 1; i < OUTBOX_TRIES; i++) {
 		CHECK(o->tries == i);
+		CHECK(msg_get(0)->tries == i);
+		CHECK(outbox_left("G4NEW", "3") == OUTBOX_WAIT << (i - 1));
+		now += (OUTBOX_WAIT << (i - 1)) - 15;
+		CHECK(outbox_left("G4NEW", "3") == 15);
+		now += 15;
 		CHECK(evtimer_pending(&o->ev, NULL));
 		outbox_try(-1, 0, o);
 		SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4NEW    :hi{3\n"
 		    "vhf: N0CALL-10>APBSDD,WIDE1-1::G4NEW    :hi{3\n");
 	}
+	CHECK(outbox_left("G4NEW", "3") == 480);
+	now += 480;
+	CHECK(outbox_left("G4NEW", "3") == 1);
 	outbox_try(-1, 0, o);
 	SENT("");
+	CHECK(outbox_left("G4NEW", "3") == 0);
 	CHECK(noutbox == 0 && !msg_get(0)->acked);
 	CHECK(last_event == MSG_FAILED);
 	CHECK(strstr(fake_logged, "not acked after 5 tries") != NULL);
+	CHECK(msg_get(0)->tries == OUTBOX_TRIES);
 
 	/* A port may be asked for, and then every try is there. */
 	CHECK(outbox_add("G4NEW", "hi", lora->conf.id, err, sizeof(err)) == 0);
@@ -564,7 +576,10 @@ test_outbox(void)
 	outbox_try(-1, 0, o);
 	SENT("lora: N0CALL-10>APBSDD::G4NEW    :hi{4\n"
 	    "lora: N0CALL-10>APBSDD::G4NEW    :hi{4\n");
-	outbox_drop(o);
+	/* The tries are kept once it is acked. */
+	rf(vhf, "G4NEW", NULL, S(":N0CALL-10:ack4"));
+	CHECK(noutbox == 0 && msg_get(0)->acked);
+	CHECK(msg_get(0)->tries == 2);
 	CHECK(outbox_add("G4NEW", "hi", PORT_APRSIS, err, sizeof(err)) == 0);
 	SENT("aprsis: N0CALL-10>APBSDD,TCPIP*::G4NEW    :hi{5\n");
 	CHECK(msg_get(0)->port == PORT_APRSIS);

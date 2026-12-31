@@ -46,7 +46,8 @@ struct outmsg {
 	struct aprs_message	 msg;
 	int			 only;		/* port, or PORT_ANY */
 	int			 tries;		/* made so far */
-	struct event		 ev;		/* the next one */
+	time_t			 next;		/* when the next is due */
+	struct event		 ev;		/* for it */
 };
 
 static TAILQ_HEAD(, outmsg)	 outbox = TAILQ_HEAD_INITIALIZER(outbox);
@@ -139,6 +140,7 @@ outbox_wait(struct outmsg *o)
 {
 	struct timeval tv = { OUTBOX_WAIT << (o->tries - 1), 0 };
 
+	o->next = getmonotime() + tv.tv_sec;
 	evtimer_add(&o->ev, &tv);
 }
 
@@ -156,6 +158,7 @@ outbox_try(int fd, short event, void *arg)
 		return;
 	}
 	outbox_send(o, &port);
+	msg_tried(&o->msg, o->tries);
 	outbox_wait(o);
 }
 
@@ -166,6 +169,26 @@ outbox_drop(struct outmsg *o)
 	TAILQ_REMOVE(&outbox, o, entry);
 	noutbox--;
 	free(o);
+}
+
+/*
+ * How many seconds are left until a message is sent again, or given up after
+ * the last try. Returns 0 if it is not waiting for an answer.
+ */
+int
+outbox_left(const char *to, const char *msgno)
+{
+	const struct outmsg *o;
+	time_t now;
+
+	TAILQ_FOREACH(o, &outbox, entry)
+		if (strcmp(o->msg.msgno, msgno) == 0 &&
+		    strcasecmp(o->msg.addressee, to) == 0) {
+			/* The timer may be a little late. */
+			now = getmonotime();
+			return o->next > now ? o->next - now : 1;
+		}
+	return 0;
 }
 
 /* A station has acked or rejected a message with this number. */

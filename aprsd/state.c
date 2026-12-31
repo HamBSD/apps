@@ -621,10 +621,26 @@ msg_store(const char *src, const struct aprs_message *m, int port, time_t now)
 void
 msg_sent(const struct aprs_message *m, int port, time_t now)
 {
+	struct msg_entry *e;
 	char call[AX25_ADDRSTRLEN];
 
-	if (ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL)
-		control_msg(msg_store(call, m, port, now), MSG_NEW);
+	if (ax25_ntop(engine_mycall(), call, sizeof(call)) == NULL)
+		return;
+	e = msg_store(call, m, port, now);
+	e->tries = 1;
+	control_msg(e, MSG_NEW);
+}
+
+/* A message that this station sent has been tried again. */
+void
+msg_tried(const struct aprs_message *m, int tries)
+{
+	struct msg_entry *e;
+	char call[AX25_ADDRSTRLEN];
+
+	if (ax25_ntop(engine_mycall(), call, sizeof(call)) != NULL &&
+	    (e = msg_find(call, m->addressee, m->msgno, m->text)) != NULL)
+		e->tries = tries;
 }
 
 /* A message that this station sent was never answered. */

@@ -177,6 +177,9 @@ struct ctl_msg {
 	uint32_t	 count;
 	int		 acked;
 	int		 rejected;
+	int		 tries;			/* 0 if not sent by us */
+	int		 tries_max;
+	int		 left;			/* seconds to the next, or 0 */
 };
 
 /* A message to send. */

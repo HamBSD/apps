@@ -26,6 +26,7 @@
 				   APRS-IS drops copies sent sooner */
 
 int	 outbox_add(const char *, const char *, int, char *, size_t);
+int	 outbox_left(const char *, const char *);
 void	 outbox_answered(const char *, const char *);
 
 #endif /* OUTBOX_H */
