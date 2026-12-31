@@ -16,7 +16,9 @@
 
 #include <sys/types.h>
 
+#include <err.h>
 #include <stdio.h>
+#include <stdlib.h>
 #include <string.h>
 
 #include <ham/aprsis.h>
@@ -246,6 +248,8 @@ best_path(const char *name, const char *path, time_t now)
 	struct aprsis_packet p;
 	struct aprs_message m;
 	struct engine_port *eps[APRSD_MAX_PORTS];
+	struct match_here here = { 0 };
+	struct match_packet mp;
 	char line[128];
 
 	snprintf(line, sizeof(line), "M0AAA>APRS,%s::%-9s:hello",
@@ -253,7 +257,8 @@ best_path(const char *name, const char *path, time_t now)
 	CHECK(aprsis_parse(line, strlen(line), &p) == 0);
 	CHECK(aprs_parse_message(p.info, p.infolen, &m) == 0);
 	why[0] = '\0';
-	if (gate_to_rf(&p, &m, now, eps, why, sizeof(why)) == 0)
+	match_aprsis(&mp, &p, &here);
+	if (gate_to_rf(&p, &m, &mp, now, eps, why, sizeof(why)) == 0)
 		return -1;
 	return eps[0]->conf.id;
 }
@@ -337,11 +342,11 @@ test_port_state(void)
 	CHECK(best("G4EEE", now + 900) == LORA);
 	CHECK(best("G4EEE", now + 901) == VHF);
 	fake_ports[LORA].conf.net_time = NET_TIME_DEFAULT;
-	fake_ports[VHF].conf.gate_npath = 0;
+	fake_ports[VHF].gates[0].npath = 0;
 	fake_ports[LORA].up = 0;
 	CHECK(best("G4EEE", now) == -1);
 	fake_ports[LORA].up = 1;
-	fake_ports[VHF].conf.gate_npath = 1;
+	fake_ports[VHF].gates[0].npath = 1;
 }
 
 /* A station heard via the Internet is local to no port. */
@@ -393,6 +398,35 @@ test_msg_path(void)
 	CHECK(best_path("G4HHH", "NOGATES,qAR,AA1A", now) == VHF);
 }
 
+/* Which line of a port is for a message, and what that decides. */
+static void
+test_msg_lines(void)
+{
+	struct gate_rule *r = fake_ports[VHF].gates;
+	time_t now = T0;
+
+	hear(VHF, "G4JJJ", "AA1A*", now);
+	r[1] = r[0];
+	r[1].npath = 0;
+	fake_ports[VHF].ngates = 2;
+	CHECK(best("G4JJJ", now) == VHF);
+	/* M0AAA goes by the second line, which has no hops to reach it. */
+	CHECK(match_pattern(FIELD_SOURCE, "G0*", &r[0].match.patterns[0]) ==
+	    0);
+	r[0].match.npatterns = 1;
+	CHECK(best("G4JJJ", now) == -1);
+	CHECK(strstr(why, "has 0 hops") != NULL);
+	r[1].match.types = MATCH_POSITION;
+	CHECK(best("G4JJJ", now) == -1);
+	CHECK(strstr(why, "line matches it") != NULL);
+	/* A path is matched as it came. */
+	CHECK(match_pattern(FIELD_PATH, "AA1*", &r[0].match.patterns[0]) ==
+	    0);
+	CHECK(best_path("G4JJJ", "AA1B*,qAR,T2TEST", now) == VHF);
+	r[0].match.npatterns = 0;
+	fake_ports[VHF].ngates = 1;
+}
+
 /* Our own packets come back from digipeaters. */
 static void
 test_msg_own(void)
@@ -419,6 +453,11 @@ add_port(const char *name)
 	ep->conf.gate_is_to_rf = 1;
 	CHECK(ax25_aton("WIDE2-2", &ep->conf.gate_path[0]));
 	ep->conf.gate_npath = 1;
+	if ((ep->gates = calloc(2, sizeof(*ep->gates))) == NULL)
+		err(1, NULL);
+	ep->gates[0].path[0] = ep->conf.gate_path[0];
+	ep->gates[0].npath = 1;
+	ep->ngates = 1;
 }
 
 int
@@ -440,6 +479,7 @@ main(void)
 	test_port_state();
 	test_internet();
 	test_msg_path();
+	test_msg_lines();
 	test_msg_own();
 
 	TEST_DONE();

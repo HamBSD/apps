@@ -87,9 +87,14 @@ static int	 port_addr(enum port_type, const char *, long long);
 static int	 port_device(const char *);
 static int	 port_init(const char *);
 static int	 port_end(void);
-static int	 add_digi(enum digi_type, const char *, long long);
+static void	 line_begin(void);
+static int	 digi_alias(const char *);
+static int	 digi_end(void);
+static int	 gate_end(struct port_conf *);
 static void	 finish_ports(void);
 static int	 finish_digis(void);
+struct pline_head;
+static void	 free_lines(struct pline_head *);
 struct pmatch;
 static int	 match_empty(void);
 static int	 filter_end(void);
@@ -99,7 +104,8 @@ static int	 add_type(const char *);
 static int	 finish_filters(void);
 static int	 manager_begin(void);
 static int	 adopt_end(void);
-static int	 finish_rule(struct pmatch *, int);
+static int	 finish_rule(struct pmatch *, int,
+		    const struct port_conf *);
 static int	 finish_manager(void);
 static int	 add_port(const char *);
 static long long parse_time(const char *);
@@ -135,15 +141,13 @@ static int	 aprsis_passcode(const struct ax25_addr *);
 #define P_NETTIME	0x40
 #define P_PATH		0x80
 #define P_CALLSIGN	0x100
-#define P_GATE		0x200
-#define P_GATEVIA	0x400		/* with a path of its own */
-#define P_RXONLY	0x800
-#define P_DEVICE	0x1000
-#define P_SPEED		0x2000
-#define P_PARITY	0x4000
-#define P_STOPBITS	0x8000
-#define P_FLOW		0x10000
-#define P_INIT		0x20000
+#define P_RXONLY	0x200
+#define P_DEVICE	0x400
+#define P_SPEED		0x800
+#define P_PARITY	0x1000
+#define P_STOPBITS	0x2000
+#define P_FLOW		0x4000
+#define P_INIT		0x8000
 
 static struct port_conf	*curport;
 static int		 port_set;
@@ -156,19 +160,6 @@ struct plist {
 	int			 n;
 };
 static struct plist	 plist;		/* the last one parsed */
-
-/*
- * The digipeat lines of all ports. rule.from is worked out once all ports
- * are known.
- */
-struct pdigi {
-	TAILQ_ENTRY(pdigi)	 entry;
-	struct port_conf	*port;
-	struct digi_rule	 rule;
-	struct plist		 from;		/* empty for the port itself */
-	int			 lineno;
-};
-static TAILQ_HEAD(, pdigi)	 pdigis = TAILQ_HEAD_INITIALIZER(pdigis);
 
 /* The rules of the filter block, whose ports are also worked out later. */
 struct pmatch {
@@ -187,6 +178,26 @@ static const char	*field_names[] = {
 	[FIELD_PATH]		= "path"
 };
 
+/*
+ * The digipeat and gate lines of all ports and of the aprsis block. Their
+ * ports are worked out in the same way.
+ */
+struct pline {
+	TAILQ_ENTRY(pline)	 entry;
+	struct port_conf	*port;		/* NULL in the aprsis block */
+	struct pmatch		 pm;
+	struct digi_rule	 digi;
+	struct gate_rule	 gate;
+	int			 has_path;
+};
+TAILQ_HEAD(pline_head, pline);
+static struct pline_head pdigis = TAILQ_HEAD_INITIALIZER(pdigis);
+static struct pline_head pgates = TAILQ_HEAD_INITIALIZER(pgates);
+static struct pline	 pl;			/* being parsed */
+static int		 port_ndigi;		/* in the port block */
+static int		 port_ngates;
+static int		 aprsis_ngates;
+
 /* The object-manager block: its rules are parsed like those of a filter. */
 static struct padopt {
 	struct pmatch		 pm;
@@ -203,13 +214,6 @@ static int		 manager_via;
 #define PL_APRSIS	0x02		/* also aprsis */
 #define PL_ENGINE	0x04		/* also engine */
 
-/* "gate from", which may be given for some ports at a time. */
-static struct pgate {
-	struct plist		 ports;
-	int			 delay;		/* seconds */
-	int			 lineno;
-} gates[APRSD_MAX_PORTS];
-static int		 ngates;
 static int		 passcode_please;
 
 /* What the aprsis block has given so far. */
@@ -284,7 +288,7 @@ typedef struct {
 %token	<v.string>	STRING
 %token	<v.number>	NUMBER
 %type	<v.string>	string optaddr altitude
-%type	<v.number>	optdelay optisport optmaxhops optpreempt
+%type	<v.number>	optisport
 %type	<v.number>	time nettime heard field over speed optspeed objectkind
 
 %%
@@ -597,64 +601,87 @@ portopt		: PROTOCOL KISSTCP {
 			memcpy(curport->path, via_path, sizeof(curport->path));
 			curport->npath = via_npath;
 		}
-		| GATE FROM APRSIS optgatevia {
-			if (port_opt(P_GATE, "gate from aprsis") == -1)
-				YYERROR;
-			curport->gate_is_to_rf = 1;
-		}
-		| DIGIPEAT optfrom optpreempt {
-			if ($3) {
-				yyerror("preempt is only for an alias: a port "
-				    "always answers its own callsign");
-				YYERROR;
-			}
-			if (add_digi(DIGI_OWN, NULL, 0) == -1)
+		| GATE { line_begin(); } gateopts {
+			if (gate_end(curport) == -1)
 				YYERROR;
 		}
-		| DIGIPEAT ALIAS STRING optfrom optpreempt {
+		| DIGIPEAT { line_begin(); } digihop digiopts {
+			if (digi_end() == -1)
+				YYERROR;
+		}
+		;
+
+digihop		: /* empty */		{ pl.digi.type = DIGI_OWN; }
+		| ALIAS STRING {
 			int r;
 
-			r = add_digi(DIGI_ALIAS, $3, $5);
-			free($3);
+			pl.digi.type = DIGI_ALIAS;
+			r = digi_alias($2);
+			free($2);
 			if (r == -1)
 				YYERROR;
 		}
-		| DIGIPEAT WIDE optmaxhops optfrom optpreempt {
-			if ($5) {
-				yyerror("preempt is only for an alias: "
-				    "a wide hop is for whoever is next");
+		| WIDE			{ pl.digi.type = DIGI_WIDE; }
+		;
+
+digiopts	: /* empty */
+		| digiopts digiopt
+		;
+
+digiopt		: match
+		| MAXHOPS NUMBER {
+			if (pl.digi.type != DIGI_WIDE) {
+				yyerror("max-hops is only for digipeat wide");
 				YYERROR;
 			}
-			if (add_digi(DIGI_WIDE, NULL, $3) == -1)
+			if (pl.digi.max_hops != 0) {
+				yyerror("max-hops given twice");
 				YYERROR;
-		}
-		;
-
-optfrom		: /* empty */		{ plist.n = 0; }
-		| FROM portlist
-		;
-
-optpreempt	: /* empty */		{ $$ = 0; }
-		| PREEMPT		{ $$ = 1; }
-		;
-
-optmaxhops	: /* empty */		{ $$ = 1; }
-		| MAXHOPS NUMBER {
+			}
 			if ($2 < 1 || $2 > APRS_WIDE_MAX) {
 				yyerror("max-hops must be from 1 to %d",
 				    APRS_WIDE_MAX);
 				YYERROR;
 			}
-			$$ = $2;
+			pl.digi.max_hops = $2;
+		}
+		| PREEMPT {
+			if (pl.digi.type != DIGI_ALIAS) {
+				yyerror("preempt is only for an alias: %s",
+				    pl.digi.type == DIGI_OWN ?
+				    "a port always answers its own callsign" :
+				    "a wide hop is for whoever is next");
+				YYERROR;
+			}
+			pl.digi.preempt = 1;
 		}
 		;
 
-optgatevia	: /* empty */
+gateopts	: /* empty */
+		| gateopts gateopt
+		;
+
+gateopt		: match
 		| via {
-			memcpy(curport->gate_path, via_path,
-			    sizeof(curport->gate_path));
-			curport->gate_npath = via_npath;
-			port_set |= P_GATEVIA;
+			if (pl.has_path) {
+				yyerror("via given twice");
+				YYERROR;
+			}
+			pl.has_path = 1;
+			memcpy(pl.gate.path, via_path, sizeof(pl.gate.path));
+			pl.gate.npath = via_npath;
+		}
+		| DELAY time {
+			if (pl.gate.delay != 0) {
+				yyerror("delay given twice");
+				YYERROR;
+			}
+			if ($2 < 1 || $2 > GATE_DELAY_MAX) {
+				yyerror("delay must be from 1s to %ds",
+				    GATE_DELAY_MAX);
+				YYERROR;
+			}
+			pl.gate.delay = $2;
 		}
 		;
 
@@ -1117,25 +1144,9 @@ aprsisopt	: SERVER STRING optisport {
 				YYERROR;
 			conf->aprsis.no_upload = 1;
 		}
-		| GATE FROM portlist optdelay {
-			if (ngates == APRSD_MAX_PORTS) {
-				yyerror("too many gate from lines");
+		| GATE { line_begin(); } gateopts {
+			if (gate_end(NULL) == -1)
 				YYERROR;
-			}
-			gates[ngates].ports = plist;
-			gates[ngates].delay = $4;
-			gates[ngates++].lineno = yylval.lineno;
-		}
-		;
-
-optdelay	: /* empty */		{ $$ = 0; }
-		| DELAY time {
-			if ($2 < 1 || $2 > GATE_DELAY_MAX) {
-				yyerror("delay must be from 1s to %ds",
-				    GATE_DELAY_MAX);
-				YYERROR;
-			}
-			$$ = $2;
 		}
 		;
 
@@ -1618,7 +1629,7 @@ port_begin(const char *name)
 	pc->tnc.tty.stop_bits = 1;
 	TAILQ_INSERT_TAIL(&conf->ports, pc, entry);
 	curport = pc;
-	port_set = 0;
+	port_set = port_ndigi = port_ngates = 0;
 	port_serial = 0;
 	return 0;
 }
@@ -1729,44 +1740,114 @@ port_init(const char *path)
 	return 0;
 }
 
-/* Add a digipeat line to the port, with the last list of ports parsed. */
-static int
-add_digi(enum digi_type type, const char *alias, long long val)
+/* Begin a digipeat or gate line. */
+static void
+line_begin(void)
 {
-	struct pdigi *d;
-	struct digi_rule rule;
-	int left, n;
+	memset(&pm, 0, sizeof(pm));
+	memset(&pl, 0, sizeof(pl));
+	pm.rule.lineno = yylval.lineno;
+}
 
-	memset(&rule, 0, sizeof(rule));
-	rule.type = type;
-	if (type == DIGI_WIDE)
-		rule.max_hops = val;
-	if (type == DIGI_ALIAS) {
-		rule.preempt = val;
-		if (!ax25_aton(alias, &rule.alias)) {
-			yyerror("invalid alias: %s", alias);
-			return -1;
-		}
-		if (digi_is_wide(&rule.alias, &n, &left)) {
-			yyerror("%s is not an alias: use \"digipeat wide\"",
-			    alias);
-			return -1;
-		}
-	}
-	if (curport->ndigi == DIGI_RULES_MAX) {
-		yyerror("port %s: too many digipeat lines (at most %d)",
-		    curport->name, DIGI_RULES_MAX);
+/* Keep a digipeat or gate line, once it has been read in full. */
+static int
+line_end(struct pline_head *head, struct port_conf *port, const char *what,
+    int *n, int max)
+{
+	struct pline *l;
+
+	if (pm.to.n > 0) {
+		yyerror("%s does not take to", what);
 		return -1;
 	}
-	curport->ndigi++;
-	if ((d = calloc(1, sizeof(*d))) == NULL)
-		fatal("add_digi");
-	d->port = curport;
-	d->rule = rule;
-	d->from = plist;
-	d->lineno = yylval.lineno;
-	TAILQ_INSERT_TAIL(&pdigis, d, entry);
+	if (!match_possible())
+		return -1;
+	if (*n == max) {
+		yyerror("too many %s lines (at most %d)", what, max);
+		return -1;
+	}
+	(*n)++;
+	if ((l = malloc(sizeof(*l))) == NULL)
+		fatal("line_end");
+	*l = pl;
+	l->port = port;
+	l->pm = pm;
+	TAILQ_INSERT_TAIL(head, l, entry);
 	return 0;
+}
+
+static int
+digi_alias(const char *alias)
+{
+	int left, n;
+
+	if (!ax25_aton(alias, &pl.digi.alias)) {
+		yyerror("invalid alias: %s", alias);
+		return -1;
+	}
+	if (digi_is_wide(&pl.digi.alias, &n, &left)) {
+		yyerror("%s is not an alias: use \"digipeat wide\"", alias);
+		return -1;
+	}
+	return 0;
+}
+
+static int
+digi_end(void)
+{
+	if (pl.digi.type == DIGI_WIDE && pl.digi.max_hops == 0)
+		pl.digi.max_hops = 1;
+	return line_end(&pdigis, curport, "digipeat", &port_ndigi,
+	    DIGI_RULES_MAX);
+}
+
+/* The end of a gate line, in a port or, without one, the aprsis block. */
+static int
+gate_end(struct port_conf *port)
+{
+	const struct match *r = &pm.rule;
+
+	if (pm.from.n == 0) {
+		yyerror("gate needs from");
+		return -1;
+	}
+	if (port == NULL) {
+		if (pl.has_path) {
+			yyerror("aprsis: a packet is not sent there with via");
+			return -1;
+		}
+		if (pl.gate.delay != 0 && r->heard == HEARD_DIGIPEATED) {
+			yyerror("delay is only for what is heard direct");
+			return -1;
+		}
+		return line_end(&pgates, NULL, "gate", &aprsis_ngates,
+		    GATE_RULES_MAX);
+	}
+
+	if (pm.from.n != 1 || strcmp(pm.from.names[0], "aprsis") != 0) {
+		yyerror("port %s: only \"gate from aprsis\" is possible",
+		    port->name);
+		return -1;
+	}
+	if (pl.gate.delay != 0) {
+		yyerror("delay is only for gating to aprsis");
+		return -1;
+	}
+	if (match_has(r, FIELD_NAME) || (r->types & ~MATCH_MESSAGE)) {
+		yyerror("only messages are gated from aprsis");
+		return -1;
+	}
+	if (r->over_km != 0 || r->under_km != 0) {
+		yyerror("a message has no distance");
+		return -1;
+	}
+	if (r->heard != HEARD_NOT) {
+		yyerror("what is from aprsis is not heard direct or "
+		    "digipeated");
+		return -1;
+	}
+	port->gate_is_to_rf = 1;
+	return line_end(&pgates, port, "gate", &port_ngates, GATE_RULES_MAX);
 }
 
 /* Checks on a whole port block. */
@@ -1821,9 +1902,9 @@ port_end(void)
 			what = "transmit via";
 		else if (port_set & P_CALLSIGN)
 			what = "callsign";
-		else if (port_set & P_GATE)
+		else if (port_ngates > 0)
 			what = "gate from aprsis";
-		else if (curport->ndigi > 0)
+		else if (port_ndigi > 0)
 			what = "digipeat";
 		if (what != NULL) {
 			yyerror("port %s is receive-only: it has no use for "
@@ -1834,11 +1915,8 @@ port_end(void)
 	if (!(port_set & P_NETTIME))
 		curport->net_time = net_time_default(curport->path,
 		    curport->npath);
-	if (!(port_set & P_GATEVIA)) {
-		memcpy(curport->gate_path, curport->path,
-		    sizeof(curport->gate_path));
-		curport->gate_npath = curport->npath;
-	}
+	memcpy(curport->gate_path, curport->path, sizeof(curport->gate_path));
+	curport->gate_npath = curport->npath;
 	return 0;
 }
 
@@ -1853,51 +1931,121 @@ finish_ports(void)
 			pc->callsign = conf->mycall;
 }
 
+/*
+ * Find an earlier line in the same block, for the same kind of hop, that
+ * leaves nothing for this one to match.
+ */
+static const struct pline *
+line_before(const struct pline_head *head, const struct pline *l)
+{
+	const struct pline *o;
+	uint32_t from = l->pm.rule.from;
+
+	TAILQ_FOREACH(o, head, entry) {
+		if (o == l)
+			break;
+		if (o->port != l->port || !match_all(&o->pm.rule) ||
+		    o->digi.type != l->digi.type ||
+		    !ax25_addr_eq(&o->digi.alias, &l->digi.alias))
+			continue;
+		from &= ~o->pm.rule.from;
+		if (from == 0)
+			return o;
+	}
+	return NULL;
+}
+
 /* Fill in the digipeat lines of each port, now that all ports are known. */
 static int
 finish_digis(void)
 {
 	struct port_conf *o, *pc;
-	struct pdigi *d;
-	uint32_t wide;
-	int i;
+	struct digi_conf *dc;
+	const struct pline *b;
+	struct pline *l;
 
-	TAILQ_FOREACH(pc, &conf->ports, entry)
-		pc->ndigi = 0;
-	TAILQ_FOREACH(d, &pdigis, entry) {
-		pc = d->port;
-		if (d->from.n == 0)
-			d->rule.from = 1U << pc->id;
-		else if (resolve_ports(&d->from, d->lineno, PL_ANY,
-		    pc, &d->rule.from) == -1)
+	TAILQ_FOREACH(l, &pdigis, entry) {
+		pc = l->port;
+		if (finish_rule(&l->pm, PL_ANY, pc) == -1)
 			return -1;
-
-		wide = 0;
-		for (i = 0; i < pc->ndigi; i++)
-			if (pc->digi[i].type == DIGI_WIDE)
-				wide |= pc->digi[i].from;
-		TAILQ_FOREACH(o, &conf->ports, entry) {
-			if (!(d->rule.from & (1U << o->id)))
-				continue;
-			if (d->rule.type == DIGI_WIDE &&
-			    (wide & (1U << o->id))) {
-				log_warnx("%s:%d: port %s has two digipeat "
-				    "wide lines for port %s", file_name,
-				    d->lineno, pc->name, o->name);
+		if (l->pm.from.n == 0)
+			l->pm.rule.from = 1U << pc->id;
+		if ((b = line_before(&pdigis, l)) != NULL) {
+			log_warnx("%s:%d: %sport %s: never used, as line %d "
+			    "matches first", file_name, l->pm.rule.lineno,
+			    l->digi.type == DIGI_WIDE ? "" : "warning: ",
+			    pc->name, b->pm.rule.lineno);
+			if (l->digi.type == DIGI_WIDE)
 				return -1;
-			}
+		}
+		TAILQ_FOREACH(o, &conf->ports, entry) {
+			if (!(l->pm.rule.from & (1U << o->id)))
+				continue;
 			/* A path must say which of the two it means. */
 			if (o != pc && !o->rxonly &&
 			    ax25_addr_eq(&o->callsign, &pc->callsign)) {
 				log_warnx("%s:%d: ports %s and %s need "
 				    "different callsigns to digipeat between "
-				    "them", file_name, d->lineno, o->name,
-				    pc->name);
+				    "them", file_name, l->pm.rule.lineno,
+				    o->name, pc->name);
 				return -1;
 			}
 		}
-		pc->digi[pc->ndigi++] = d->rule;
+		if ((dc = calloc(1, sizeof(*dc))) == NULL)
+			fatal("finish_digis");
+		dc->port = pc->id;
+		dc->rule = l->digi;
+		dc->rule.match = l->pm.rule;
+		TAILQ_INSERT_TAIL(&conf->digis, dc, entry);
 	}
+	return 0;
+}
+
+/*
+ * Fill in the gate lines. from is set to the ports that are gated to APRS-IS.
+ * Our own messages have the path of the first line of the port.
+ */
+static int
+finish_gates(uint32_t *from)
+{
+	struct port_conf *pc;
+	struct gate_conf *gc;
+	const struct pline *b;
+	struct pline *l;
+
+	*from = 0;
+	TAILQ_FOREACH(l, &pgates, entry) {
+		pc = l->port;
+		if (finish_rule(&l->pm, pc != NULL ? PL_APRSIS : PL_ANY,
+		    NULL) == -1)
+			return -1;
+		if ((b = line_before(&pgates, l)) != NULL) {
+			log_warnx("%s:%d: gate from: never used, as line %d "
+			    "matches first", file_name, l->pm.rule.lineno,
+			    b->pm.rule.lineno);
+			return -1;
+		}
+		if (pc == NULL)
+			*from |= l->pm.rule.from;
+		else if (!l->has_path) {
+			memcpy(l->gate.path, pc->path, sizeof(l->gate.path));
+			l->gate.npath = pc->npath;
+		}
+		if ((gc = calloc(1, sizeof(*gc))) == NULL)
+			fatal("finish_gates");
+		gc->to = pc != NULL ? pc->id : MATCH_APRSIS;
+		gc->rule = l->gate;
+		gc->rule.match = l->pm.rule;
+		TAILQ_INSERT_TAIL(&conf->gates, gc, entry);
+	}
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		TAILQ_FOREACH(gc, &conf->gates, entry)
+			if (gc->to == pc->id) {
+				memcpy(pc->gate_path, gc->rule.path,
+				    sizeof(pc->gate_path));
+				pc->gate_npath = gc->rule.npath;
+				break;
+			}
 	return 0;
 }
 
@@ -2052,21 +2200,25 @@ add_type(const char *name)
 	return 0;
 }
 
-/* Work out the ports of a rule. from is what it may be from. */
+/*
+ * Work out the ports of a rule. from is what it may be from, and self the port
+ * that it is in or NULL.
+ */
 static int
-finish_rule(struct pmatch *p, int from)
+finish_rule(struct pmatch *p, int from, const struct port_conf *self)
 {
+	const struct pblock *b;
 	struct match *r = &p->rule;
-	struct beacon_conf *bc;
 
-	if (resolve_ports(&p->from, r->lineno, from, NULL, &r->from) == -1 ||
+	if (resolve_ports(&p->from, r->lineno, from, self, &r->from) == -1 ||
 	    resolve_ports(&p->to, r->lineno, PL_APRSIS | PL_TX, NULL,
 	    &r->to) == -1)
 		return -1;
 	if (r->over_km == 0 && r->under_km == 0)
 		return 0;
-	TAILQ_FOREACH(bc, &conf->beacons, entry)
-		if (bc->type == BEACON_POSITION)
+	TAILQ_FOREACH(b, &pblocks, entry)
+		if (b->kind == BLK_BEACON &&
+		    (b->set & (B_POSITION | B_SENSOR)))
 			return 0;
 	log_warnx("%s:%d: warning: distance has no effect without a position "
 	    "in the beacon block", file_name, r->lineno);
@@ -2079,7 +2231,7 @@ finish_filters(void)
 	int i;
 
 	for (i = 0; i < npfilters; i++) {
-		if (finish_rule(&pfilters[i], PL_APRSIS | PL_ENGINE) == -1)
+		if (finish_rule(&pfilters[i], PL_APRSIS | PL_ENGINE, NULL) == -1)
 			return -1;
 		conf->filters[conf->nfilters++] = pfilters[i].rule;
 	}
@@ -2134,7 +2286,7 @@ finish_manager(void)
 	if (npadopts > 0)
 		mc->noncall = 0;
 	for (i = 0; i < npadopts; i++) {
-		if (finish_rule(&padopts[i].pm, PL_TX) == -1)
+		if (finish_rule(&padopts[i].pm, PL_TX, NULL) == -1)
 			return -1;
 		if (padopts[i].oncall)
 			mc->oncall[mc->noncall++] = padopts[i].pm.rule;
@@ -2228,8 +2380,8 @@ static int
 finish_aprsis(void)
 {
 	struct port_conf *pc;
-	uint32_t from = 0, ports;
-	int i, to = 0;
+	uint32_t from;
+	int to = 0;
 
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		if (pc->gate_is_to_rf)
@@ -2243,20 +2395,8 @@ finish_aprsis(void)
 		return 0;
 	}
 
-	for (i = 0; i < ngates; i++) {
-		if (resolve_ports(&gates[i].ports, gates[i].lineno,
-		    PL_ANY, NULL, &ports) == -1)
-			return -1;
-		if (from & ports) {
-			log_warnx("%s:%d: port listed twice in gate from",
-			    file_name, gates[i].lineno);
-			return -1;
-		}
-		from |= ports;
-		TAILQ_FOREACH(pc, &conf->ports, entry)
-			if (ports & (1U << pc->id))
-				pc->gate_delay = gates[i].delay;
-	}
+	if (finish_gates(&from) == -1)
+		return -1;
 	if (conf->aprsis.no_upload) {
 		if (from != 0 || to ||
 		    (aprsis_opts & (I_PASSCODE | I_NETTIME))) {
@@ -2581,15 +2721,16 @@ struct aprsd_conf *
 parse_config(const char *filename)
 {
 	struct file f;
-	struct pdigi *d;
 	struct sym *next, *sym;
 	int errors;
 
 	if ((conf = calloc(1, sizeof(*conf))) == NULL)
 		fatal(NULL);
 	TAILQ_INIT(&conf->ports);
+	TAILQ_INIT(&conf->digis);
+	TAILQ_INIT(&conf->gates);
 	TAILQ_INIT(&conf->beacons);
-	ngates = 0;
+	aprsis_ngates = 0;
 	npfilters = 0;
 	npadopts = manager_set = manager_via = 0;
 	/* Without a block for it, adopt what we are asked to on any port. */
@@ -2648,10 +2789,8 @@ parse_config(const char *filename)
 		errors++;
 	if (errors == 0 && finish_net_times() == -1)
 		errors++;
-	while ((d = TAILQ_FIRST(&pdigis)) != NULL) {
-		TAILQ_REMOVE(&pdigis, d, entry);
-		free(d);
-	}
+	free_lines(&pdigis);
+	free_lines(&pgates);
 	free(pb);
 	while ((pb = TAILQ_FIRST(&pblocks)) != NULL) {
 		TAILQ_REMOVE(&pblocks, pb, entry);
@@ -2664,15 +2803,36 @@ parse_config(const char *filename)
 	return conf;
 }
 
+static void
+free_lines(struct pline_head *head)
+{
+	struct pline *l;
+
+	while ((l = TAILQ_FIRST(head)) != NULL) {
+		TAILQ_REMOVE(head, l, entry);
+		free(l);
+	}
+}
+
 void
 free_config(struct aprsd_conf *c)
 {
 	struct port_conf *pc;
+	struct digi_conf *dc;
+	struct gate_conf *gc;
 	struct beacon_conf *bc;
 
 	while ((pc = TAILQ_FIRST(&c->ports)) != NULL) {
 		TAILQ_REMOVE(&c->ports, pc, entry);
 		free(pc);
+	}
+	while ((dc = TAILQ_FIRST(&c->digis)) != NULL) {
+		TAILQ_REMOVE(&c->digis, dc, entry);
+		free(dc);
+	}
+	while ((gc = TAILQ_FIRST(&c->gates)) != NULL) {
+		TAILQ_REMOVE(&c->gates, gc, entry);
+		free(gc);
 	}
 	while ((bc = TAILQ_FIRST(&c->beacons)) != NULL) {
 		TAILQ_REMOVE(&c->beacons, bc, entry);

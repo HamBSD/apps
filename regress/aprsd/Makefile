@@ -19,16 +19,16 @@ SRCS_beacon_test =	beacon_test.c fake_engine.c fake_log.c beacon.c \
 			nettime.c aprs.c aprs_decode.c
 SRCS_chat_test =	chat_test.c chat.c
 ARGS_chat_test =	${.CURDIR}/../../chat/*.chat
-SRCS_digi_test =		digi_test.c digi.c aprs_decode.c
+SRCS_digi_test =		digi_test.c digi.c match.c aprs_decode.c
 # engine_test.c includes engine.c and outbox.c.
 SRCS_engine_test =	engine_test.c fake_log.c beacon.c digi.c gate.c \
 			manager.c match.c nettime.c object.c sent.c \
 			state.c aprs.c aprs_decode.c util.c
 SRCS_gate_test =		gate_test.c fake_engine.c fake_log.c gate.c \
-			beacon.c nettime.c state.c aprs.c aprs_decode.c
+			match.c beacon.c nettime.c state.c aprs.c aprs_decode.c
 SRCS_gate_vectors_test =	gate_vectors_test.c \
-			fake_engine.c fake_log.c gate.c beacon.c nettime.c \
-			state.c aprs.c aprs_decode.c
+			fake_engine.c fake_log.c gate.c match.c beacon.c \
+			nettime.c state.c aprs.c aprs_decode.c
 SRCS_gps_test =		gps_test.c gps.c aprs_decode.c
 SRCS_manager_test =	manager_test.c fake_engine.c fake_log.c manager.c \
 			object.c match.c beacon.c nettime.c state.c aprs.c \

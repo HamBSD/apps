@@ -297,6 +297,8 @@ static void
 send_config(struct aprsd_conf *conf)
 {
 	struct port_conf *pc;
+	struct digi_conf *dc;
+	struct gate_conf *gc;
 	struct beacon_conf *bc;
 	struct kissport_conf kc;
 	const struct manager_conf *mc = &conf->manager;
@@ -319,10 +321,16 @@ send_config(struct aprsd_conf *conf)
 		tnc_config(iev_port, &kc);
 	}
 
+	/* The rules of a port together would be too long for one message. */
+	TAILQ_FOREACH(dc, &conf->digis, entry)
+		imsg_compose_event(iev_engine, IMSG_CONF_DIGI, dc->port, 0, -1,
+		    &dc->rule, sizeof(dc->rule));
+	TAILQ_FOREACH(gc, &conf->gates, entry)
+		imsg_compose_event(iev_engine, IMSG_CONF_GATE, gc->to, 0, -1,
+		    &gc->rule, sizeof(gc->rule));
 	for (i = 0; i < conf->nfilters; i++)
 		imsg_compose_event(iev_engine, IMSG_CONF_FILTER, 0, 0, -1,
 		    &conf->filters[i], sizeof(conf->filters[i]));
-	/* All of the rules together would be too long for one message. */
 	for (i = 0; i < mc->nrules; i++)
 		imsg_compose_event(iev_engine, IMSG_CONF_ADOPT, 0, 0, -1,
 		    &mc->rules[i], sizeof(mc->rules[i]));

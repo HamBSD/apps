@@ -336,6 +336,7 @@ An object may have its own path, which is used in place of this one: see
 .Sx Beacons .
 .It Xo
 .Ic gate from aprsis
+.Op Ar match ...
 .Op Ic via Ar path | Ic via none
 .Xc
 Send messages from APRS-IS on this port, for stations that are local to it.
@@ -349,17 +350,21 @@ An
 block with a passcode is required.
 See
 .Sx Gating messages .
-.It Ic digipeat Op Ic from Ar port | Brq Ar port ...
+.It Ic digipeat Op Ar match ...
 Digipeat packets that have the port's own
 .Ic callsign
 in their path.
 This and the other forms of
 .Ic digipeat
 are described in
-.Sx Digipeating .
+.Sx Digipeating ,
+and
+.Ar match
+in
+.Sx Matching packets .
 .It Xo
 .Ic digipeat alias Ar name
-.Op Ic from Ar port | Brq Ar port ...
+.Op Ar match ...
 .Op Ic preempt
 .Xc
 Digipeat packets with the alias
@@ -370,7 +375,7 @@ in their path.
 .It Xo
 .Ic digipeat wide
 .Op Ic max-hops Ar number
-.Op Ic from Ar port | Brq Ar port ...
+.Op Ar match ...
 .Xc
 Digipeat packets with WIDEn-N or TRACEn-N in their path, where n is no more
 than
@@ -462,6 +467,86 @@ leaves the TNC in KISS mode when it stops.
 If the TNC is switched off and on,
 .Ql aprsctl port reset
 runs the script again.
+.Ss Matching packets
+.Ic digipeat ,
+.Ic gate
+and
+.Ic adopt
+lines, and
+.Ic block
+in a filter, choose the packets that they are for in the same way.
+Each takes any of these, in any order, and a packet has to match all of them:
+.Bl -tag -width Ds
+.It Ic from Ar port | Brq Ar port ...
+Where the packet came from.
+What this may name, and what it means to leave it out, is described with each
+kind of line.
+.It Ic type Ar type | Brq Ar type ...
+The packet is one of these:
+.Ic position ,
+.Ic object ,
+.Ic item ,
+.Ic message ,
+.Ic query ,
+.Ic status ,
+.Ic telemetry
+or
+.Ic weather .
+Acknowledgements and bulletins are messages, and a weather station's
+position is both a position and weather.
+A third-party packet has the type and position of the packet it carries.
+.It Ic name Ar name | Brq Ar name ...
+The packet is an object or item with one of these names, in the same case.
+.It Ic source Ar callsign | Brq Ar callsign ...
+The packet is from one of these stations, each a
+.Ar callsign
+with its SSID, or carries a third-party packet from it.
+.It Ic addressee Ar callsign | Brq Ar callsign ...
+The packet is a message to one of these, or an acknowledgement or rejection of
+one.
+Bulletins are addressed to
+.Dq BLN
+and what tells them apart, so
+.Qq BLN*
+matches them all, and
+.Qq BLN?CLUB
+those for the group CLUB.
+.It Ic path Ar callsign | Brq Ar callsign ...
+The packet's path includes one of these, used or not.
+This is the path that it was heard with, or in a filter the one that it is about
+to be sent with.
+.It Ic distance over | under Ar number Ns km
+The packet has a position more, or less, than this many kilometres from the one
+in the
+.Ic beacon
+block.
+This does not match a packet with no position of its own, such as a message,
+or any packet while the station's position is not known.
+.It Ic direct
+The packet was heard from its sender, and not through a digipeater.
+.It Ic digipeated
+The packet was heard through a digipeater.
+A line cannot have both.
+.El
+.Pp
+In a name or callsign,
+.Sq \&?
+matches any one character, and a
+.Sq *
+at the end matches any ending.
+In a name or addressee, a backslash before either of these, or before another
+backslash, makes it an ordinary character:
+.Qq LOST\e?
+only matches
+.Dq LOST? .
+As
+.Sq \e\e
+in quotes is one backslash, a real backslash before one of these is written as
+four.
+.Pp
+A line may have up to 64 names and callsigns.
+Combinations that no packet can match, such as a message with a name, are
+errors.
 .Ss Digipeating
 A packet carries the path that its sender asks for, and each
 .Ic digipeat
@@ -474,6 +559,8 @@ lists the ports that the packet may be heard on.
 There,
 .Ic self
 is the port that the line is in, and it is the default.
+What else a packet has to match is described in
+.Sx Matching packets .
 .Bd -literal -offset indent
 mycall N0CALL-10
 
@@ -494,10 +581,19 @@ port lora0 {
 }
 .Ed
 .Pp
-A port may have more than one
-.Ic digipeat wide
-line, but not for the same port in
-.Ic from .
+A port may have up to 32
+.Ic digipeat
+lines.
+If several of them are
+.Ic digipeat wide ,
+or are for the same alias, only the first of those that matches a packet is
+used for it.
+This port repeats messages for three hops, but anything else for one:
+.Bd -literal -offset indent
+digipeat wide type message max-hops 3
+digipeat wide
+.Ed
+.Pp
 A port that digipeats from another needs a different callsign from it, unless
 the other is
 .Ic receive-only .
@@ -544,6 +640,25 @@ it is not to or from
 .Ic mycall
 or the callsign of a port.
 .El
+.Pp
+A line may be for some messages only, by their
+.Ic source ,
+.Ic addressee
+or
+.Ic path ,
+as in
+.Sx Matching packets .
+A port may have up to 32 lines.
+The first that matches a message decides the path that it is sent with, and if
+none does, the message is not sent:
+.Bd -literal -offset indent
+gate from aprsis addressee "N0CALL*" via "WIDE1-1,WIDE2-1"
+gate from aprsis via "WIDE1-1"
+.Ed
+.Pp
+The path here is that which the message had on APRS-IS.
+This station's own messages and acknowledgements are sent with the path of the
+port's first line.
 .Pp
 A station is local to a port if, within three times the port's
 .Ic net-time ,
@@ -641,10 +756,15 @@ As on a port, the position is sent more often than this with
 The default is 10 minutes.
 .It Xo
 .Ic gate from Ar port | Brq Ar port ...
+.Op Ar match ...
 .Op Ic delay Ar time
 .Xc
 Upload what is heard on these ports.
 A passcode is required.
+There may be up to 32 of these lines, and what they match is described in
+.Sx Matching packets .
+The first that matches a packet decides its delay, and a packet that matches
+none is not uploaded.
 Packets with NOGATE, RFONLY, TCPIP or TCPXX in their path, general queries
 and malformed third-party packets are not uploaded.
 .Pp
@@ -679,8 +799,10 @@ filter {
 .Pp
 Each rule is
 .Ic block
-and one or more of these, in any order.
-A packet is blocked if it matches all of them in any one rule.
+and what it matches, as in
+.Sx Matching packets ,
+with these differences.
+A packet is blocked if it matches any one rule.
 .Bl -tag -width Ds
 .It Ic from Ar port | Brq Ar port ...
 The packet came from one of these ports.
@@ -700,69 +822,9 @@ The packet is to be sent on one of these ports, which may include
 Without
 .Ic to ,
 the rule covers them all.
-.It Ic type Ar type | Brq Ar type ...
-The packet is one of these:
-.Ic position ,
-.Ic object ,
-.Ic item ,
-.Ic message ,
-.Ic query ,
-.Ic status ,
-.Ic telemetry
-or
-.Ic weather .
-Acknowledgements and bulletins are messages, and a weather station's
-position is both a position and weather.
-A third-party packet has the type and position of the packet it carries.
-.It Ic name Ar name | Brq Ar name ...
-The packet is an object or item with one of these names, in the same case.
-.It Ic source Ar callsign | Brq Ar callsign ...
-The packet is from one of these stations, each a
-.Ar callsign
-with its SSID, or carries a third-party packet from it.
-.It Ic addressee Ar callsign | Brq Ar callsign ...
-The packet is a message to one of these, or an acknowledgement or rejection of
-one.
-Bulletins are addressed to
-.Dq BLN
-and what tells them apart, so
-.Qq BLN*
-matches them all, and
-.Qq BLN?CLUB
-those for the group CLUB.
-.It Ic path Ar callsign | Brq Ar callsign ...
-The path that the packet is about to be sent with includes one of these, used or
-not.
-.It Ic distance over | under Ar number Ns km
-The packet has a position more, or less, than this many kilometres from the one
-in the
-.Ic beacon
-block.
-This does not match a packet with no position of its own, such as a message,
-or any packet while the station's position is not known.
-.It Ic direct
-The packet was heard from its sender, and not through a digipeater.
-.It Ic digipeated
-The packet was heard through a digipeater.
-A rule cannot have both.
 .El
 .Pp
-In a name or callsign,
-.Sq \&?
-matches any one character, and a
-.Sq *
-at the end matches any ending.
-In a name or addressee, a backslash before either of these, or before another
-backslash, makes it an ordinary character:
-.Qq LOST\e?
-only matches
-.Dq LOST? .
-As
-.Sq \e\e
-in quotes is one backslash, a real backslash before one of these is written as
-four.
-.Pp
-There may be 64 rules, each with up to 64 names and callsigns.
+There may be 64 rules.
 A blocked packet is logged, with the line number of a rule that blocks it.
 .Ss Object manager
 Instead of repeating every packet that carries another station's object, a
@@ -812,7 +874,7 @@ The sender asked for it, as described below.
 .Ic distance over | under Ar number Ns km
 .Xc
 As in
-.Sx Filters .
+.Sx Matching packets .
 .El
 .Pp
 The block also takes

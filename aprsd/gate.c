@@ -37,10 +37,12 @@
 static int	 gate_forbidden(const char *, int);
 static int	 gate_check_thirdparty(const char *, size_t);
 static int	 gate_heard(const struct station *, const struct engine_port *,
-		    time_t, time_t *);
+		    int, time_t, time_t *);
+static int	 gate_near(const struct station *, const struct engine_port *,
+		    int, time_t);
 static int	 gate_port_ok(const struct engine_port *,
-		    const struct station *, const struct station *, time_t,
-		    char *, size_t);
+		    const struct gate_rule *, const struct station *,
+		    const struct station *, time_t, char *, size_t);
 
 /*
  * Does a callsign in a packet forbid gating it? Packets from APRS-IS have
@@ -193,6 +195,19 @@ gate_strerror(int r)
 	return "unknown";
 }
 
+/* The line that is for a packet: the first that matches it, or NULL. */
+const struct gate_rule *
+gate_find(const struct gate_rule *rules, int nrules, int from,
+    const struct match_packet *mp)
+{
+	int i;
+
+	for (i = 0; i < nrules; i++)
+		if (match_hit(&rules[i].match, from, 0, mp))
+			return &rules[i];
+	return NULL;
+}
+
 /* A station is local to a port for this many seconds after it is heard. */
 int
 gate_within(const struct engine_port *ep)
@@ -202,17 +217,16 @@ gate_within(const struct engine_port *ep)
 
 /*
  * The fewest digipeaters that a station was heard through on a port lately,
- * or -1 if it was not, or only through more than the hops that a message
- * sent there asks for. Stores when it was last heard through that many.
+ * or -1 if it was not, or only through more than hops, which a message sent
+ * there asks for. Stores when it was last heard through that many.
  */
 static int
-gate_heard(const struct station *st, const struct engine_port *ep, time_t now,
-    time_t *when)
+gate_heard(const struct station *st, const struct engine_port *ep, int hops,
+    time_t now, time_t *when)
 {
 	time_t t;
-	int hops, n;
+	int n;
 
-	hops = net_hops(ep->conf.gate_path, ep->conf.gate_npath);
 	for (n = 0; n <= hops && n <= AX25_MAX_DIGIS; n++) {
 		t = st->rf_heard[ep->conf.id][n];
 		if (t != 0 && now - t <= gate_within(ep)) {
@@ -243,20 +257,29 @@ gate_heard_on(const struct station *st, const struct engine_port *ep,
 }
 
 /*
- * Is a station local to a port: heard on it recently enough, through few
- * enough digipeaters, and not heard via the Internet in that time? It can
+ * Is a station local to a port: heard on it recently enough, through no more
+ * digipeaters than hops, and not heard via the Internet in that time? It can
  * be local to more than one. We are not local to ourselves, though we may
  * hear our own packets.
  */
-int
-gate_local(const struct station *st, const struct engine_port *ep, time_t now)
+static int
+gate_near(const struct station *st, const struct engine_port *ep, int hops,
+    time_t now)
 {
 	time_t when;
 
 	return st->kind == STATION_STATION &&
-	    gate_heard(st, ep, now, &when) != -1 &&
+	    gate_heard(st, ep, hops, now, &when) != -1 &&
 	    (st->is_last == 0 || now - st->is_last > gate_within(ep)) &&
 	    !engine_own_call(st->name);
+}
+
+/* The same for the path that our own messages have on the port. */
+int
+gate_local(const struct station *st, const struct engine_port *ep, time_t now)
+{
+	return gate_near(st, ep, net_hops(ep->conf.gate_path,
+	    ep->conf.gate_npath), now);
 }
 
 /* How many stations are local to a port. */
@@ -273,12 +296,14 @@ gate_count_local(const struct engine_port *ep, time_t now)
 }
 
 /*
- * May a message to dst go out on a port? If not, says why not, for a port
- * that has heard dst. src is NULL if the sender is unknown.
+ * May a message to dst go out on a port? rule is the port's line for it, or
+ * NULL. If not, says why not, for a port that has heard dst. src is NULL if
+ * the sender is unknown.
  */
 static int
-gate_port_ok(const struct engine_port *ep, const struct station *dst,
-    const struct station *src, time_t now, char *why, size_t whylen)
+gate_port_ok(const struct engine_port *ep, const struct gate_rule *rule,
+    const struct station *dst, const struct station *src, time_t now,
+    char *why, size_t whylen)
 {
 	int hops;
 
@@ -286,8 +311,13 @@ gate_port_ok(const struct engine_port *ep, const struct station *dst,
 		strlcpy(why, "no \"gate from aprsis\" for this port", whylen);
 		return 0;
 	}
-	if (!gate_local(dst, ep, now)) {
-		hops = net_hops(ep->conf.gate_path, ep->conf.gate_npath);
+	if (rule == NULL) {
+		strlcpy(why, "no \"gate from aprsis\" line matches it",
+		    whylen);
+		return 0;
+	}
+	hops = net_hops(rule->path, rule->npath);
+	if (!gate_near(dst, ep, hops, now)) {
 		if (now - dst->rf_last > gate_within(ep))
 			snprintf(why, whylen, "%s last heard on RF %lld "
 			    "seconds ago", dst->name,
@@ -332,14 +362,17 @@ gate_port_ok(const struct engine_port *ep, const struct station *dst,
  * Fills eps, which has room for every port, and returns how many there are,
  * the best first. If there are none, why says why, and eps[0] is the port
  * that was the last to hear the addressee, or NULL if the message has
- * nothing to do with RF here.
+ * nothing to do with RF here. mp describes the packet, for the lines of each
+ * port.
  */
 int
 gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
-    time_t now, struct engine_port **eps, char *why, size_t whylen)
+    const struct match_packet *mp, time_t now, struct engine_port **eps,
+    char *why, size_t whylen)
 {
 	struct station *dst, *src;
 	struct engine_port *ep;
+	const struct gate_rule *r;
 	time_t when[APRSD_MAX_PORTS], w;
 	int hops[APRSD_MAX_PORTS], h, i, n = 0;
 
@@ -360,9 +393,10 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 		}
 
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
-		if (!gate_port_ok(ep, dst, src, now, why, whylen))
+		r = gate_find(ep->gates, ep->ngates, MATCH_APRSIS, mp);
+		if (!gate_port_ok(ep, r, dst, src, now, why, whylen))
 			continue;
-		h = gate_heard(dst, ep, now, &w);
+		h = gate_heard(dst, ep, net_hops(r->path, r->npath), now, &w);
 		for (i = n++; i > 0 && (h < hops[i - 1] ||
 		    (h == hops[i - 1] && w > when[i - 1])); i--) {
 			eps[i] = eps[i - 1];
@@ -374,8 +408,9 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 		when[i] = w;
 	}
 	if (n == 0) {
-		if ((eps[0] = engine_port_find(dst->rf_port)) != NULL)
-			gate_port_ok(eps[0], dst, src, now, why, whylen);
+		if ((ep = eps[0] = engine_port_find(dst->rf_port)) != NULL)
+			gate_port_ok(ep, gate_find(ep->gates, ep->ngates,
+			    MATCH_APRSIS, mp), dst, src, now, why, whylen);
 		return 0;
 	}
 	return msg_unanswered(p->src, m) ? n : 1;

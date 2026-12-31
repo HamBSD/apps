@@ -131,7 +131,9 @@ mkport(int id, const char *name, const char *call, const char *path)
 {
 	struct engine_port *ep;
 
-	if ((ep = calloc(1, sizeof(*ep))) == NULL)
+	if ((ep = calloc(1, sizeof(*ep))) == NULL ||
+	    (ep->digi = calloc(2, sizeof(*ep->digi))) == NULL ||
+	    (ep->gates = calloc(2, sizeof(*ep->gates))) == NULL)
 		fatal(NULL);
 	ep->conf.id = id;
 	strlcpy(ep->conf.name, name, sizeof(ep->conf.name));
@@ -140,7 +142,10 @@ mkport(int id, const char *name, const char *call, const char *path)
 		CHECK(ax25_aton(path, &ep->conf.path[0]));
 		ep->conf.gate_path[0] = ep->conf.path[0];
 		ep->conf.npath = ep->conf.gate_npath = 1;
+		ep->gates[0].path[0] = ep->conf.path[0];
+		ep->gates[0].npath = 1;
 	}
+	ep->ngates = 1;
 	ep->conf.net_time = NET_TIME_DEFAULT;
 	ep->conf.batch = PORT_BATCH_DEFAULT;
 	ep->conf.queue = PORT_QUEUE_DEFAULT;
@@ -231,7 +236,7 @@ test_gate_rf(void)
 static void
 test_gate_delay(void)
 {
-	vhf->conf.gate_delay = 10;
+	is_gates[0].delay = 10;
 	rf(vhf, "G4AAA", "WIDE1-1", S(">held"));
 	SENT("");
 	now += 5;
@@ -247,7 +252,57 @@ test_gate_delay(void)
 	engine_held_due(-1, 0, NULL);
 	SENT("aprsis: G4AAA>APRS,qAR,N0CALL-10:>alone\n");
 	CHECK(TAILQ_EMPTY(&held));
-	vhf->conf.gate_delay = 0;
+	is_gates[0].delay = 0;
+}
+
+/* The first gate line that matches a packet is the one that counts. */
+static void
+test_gate_lines(void)
+{
+	struct gate_rule *r = is_gates;
+
+	/* Only status is delayed, and only messages and it are uploaded. */
+	nis_gates = 2;
+	r[0].match.types = MATCH_STATUS;
+	r[0].delay = 10;
+	r[1].match.types = MATCH_STATUS | MATCH_MESSAGE;
+	rf(vhf, "G4AAA", NULL, S(">held"));
+	SENT("");
+	rf(vhf, "G4AAA", NULL, S(":G4ZZZ    :now"));
+	SENT("aprsis: G4AAA>APRS,qAR,N0CALL-10::G4ZZZ    :now\n");
+	rf(vhf, "G4AAA", NULL, S("T#001,1,2,3,4,5,00000000"));
+	SENT("");
+	CHECK(strstr(fake_logged, "no gate line matches it") != NULL);
+	now += 10;
+	engine_held_due(-1, 0, NULL);
+	SENT("aprsis: G4AAA>APRS,qAR,N0CALL-10:>held\n");
+	nis_gates = 1;
+	memset(r, 0, 2 * sizeof(*r));
+
+	/* From APRS-IS, a line may be for some messages, by its own path. */
+	rf(vhf, "G4BBB", NULL, S(">here"));
+	r = vhf->gates;
+	r[1] = r[0];
+	r[1].npath = 0;
+	CHECK(match_pattern(FIELD_SOURCE, "M0AAA",
+	    &r[0].match.patterns[0]) == 0);
+	CHECK(match_pattern(FIELD_PATH, "AA1*",
+	    &r[1].match.patterns[0]) == 0);
+	r[0].match.npatterns = r[1].match.npatterns = 1;
+	vhf->ngates = 2;
+	out[0] = '\0';
+	is("M0AAA>APRS,TCPIP*,qAC,T2::G4BBB    :a");
+	SENT("vhf: N0CALL-10>APBSDD,WIDE1-1:}M0AAA>APRS,TCPIP,N0CALL-10*:"
+	    ":G4BBB    :a\n");
+	is("M0CCC>APRS,AA1A*,qAR,AA1B::G4BBB    :b");
+	SENT("vhf: N0CALL-10>APBSDD:}M0CCC>APRS,TCPIP,N0CALL-10*:"
+	    ":G4BBB    :b\n");
+	is("M0CCC>APRS,TCPIP*,qAC,T2::G4BBB    :c");
+	SENT("");
+	CHECK(strstr(fake_logged, "line matches it") != NULL);
+	vhf->ngates = 1;
+	r[0].match.npatterns = 0;
+	now += GATE_WITHIN_NETS * NET_TIME_DEFAULT + 1;
 }
 
 /* Messages for stations heard here lately go to RF. */
@@ -297,8 +352,7 @@ test_gate_msg(void)
 	now += SENT_WINDOW;
 	rf(vhf, "G4CCC", "DIGI*", S(">both"));
 	rf(lora, "G4CCC", NULL, S(">both"));
-	lora->conf.gate_path[0] = vhf->conf.gate_path[0];
-	lora->conf.gate_npath = 1;
+	lora->gates[0] = vhf->gates[0];
 	out[0] = '\0';
 	is("M0BBB>APRS,TCPIP*,qAC,T2::G4CCC    :hello{1");
 	SENT("lora: N0CALL-10>APBSDD,WIDE1-1:}M0BBB>APRS,TCPIP,N0CALL-10*:"
@@ -309,7 +363,7 @@ test_gate_msg(void)
 	    ":G4CCC    :hello{1\n"
 	    "vhf: N0CALL-10>APBSDD,WIDE1-1:}M0BBB>APRS,TCPIP,N0CALL-10*:"
 	    ":G4CCC    :hello{1\n");
-	lora->conf.gate_npath = 0;
+	lora->gates[0].npath = 0;
 
 	/* No more go out in a minute than GATE_RATE. */
 	now += 60;
@@ -694,13 +748,13 @@ test_queue(void)
 static void
 test_digipeat(void)
 {
-	struct digi_rule *r = &vhf->conf.digi[0];
+	struct digi_rule *r = &vhf->digi[0];
 
 	memset(r, 0, sizeof(*r));
-	r->from = ~0U;
+	r->match.from = ~0U;
 	r->type = DIGI_WIDE;
 	r->max_hops = 2;
-	vhf->conf.ndigi = 1;
+	vhf->ndigi = 1;
 	vhf->conf.gate_rf_to_is = 0;
 	rf(vhf, "G4AAA", "WIDE1-1", S(">digi"));
 	SENT("vhf: G4AAA>APRS,N0CALL-10*:>digi\n");
@@ -711,8 +765,8 @@ test_digipeat(void)
 	SENT("");
 
 	/* Nor is a copy from an IGate, on a port that sent the original. */
-	lora->conf.digi[0] = *r;
-	lora->conf.ndigi = 1;
+	lora->digi[0] = *r;
+	lora->ndigi = 1;
 	now += ECHO_WINDOW - 1;
 	rf(lora, "G4BBB", "WIDE1-1", S("}G4AAA>APRS,TCPIP,G4BBB*:>digi"));
 	SENT("lora: G4BBB>APRS,N0CALL-11*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n");
@@ -720,7 +774,7 @@ test_digipeat(void)
 	rf(lora, "G4BBB", "WIDE1-1", S("}G4AAA>APRS,TCPIP,G4BBB*:>digi"));
 	SENT("vhf: G4BBB>APRS,N0CALL-10*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n"
 	    "lora: G4BBB>APRS,N0CALL-11*:}G4AAA>APRS,TCPIP,G4BBB*:>digi\n");
-	lora->conf.ndigi = 0;
+	lora->ndigi = 0;
 
 	/* Nor is a message to us, but one for another station is. */
 	rf(vhf, "G4AAA", "WIDE1-1", S(":N0CALL-10:hi"));
@@ -730,7 +784,14 @@ test_digipeat(void)
 	SENT("");
 	rf(vhf, "G4AAA", "WIDE1-1", S(":G4CCC    :hi"));
 	SENT("vhf: G4AAA>APRS,N0CALL-10*::G4CCC    :hi\n");
-	vhf->conf.ndigi = 0;
+
+	/* A line may be for some packets only. */
+	r->match.types = MATCH_MESSAGE;
+	rf(vhf, "G4AAA", "WIDE1-1", S(">no"));
+	SENT("");
+	rf(vhf, "G4AAA", "WIDE1-1", S(":G4CCC    :yes"));
+	SENT("vhf: G4AAA>APRS,N0CALL-10*::G4CCC    :yes\n");
+	vhf->ndigi = 0;
 	vhf->conf.gate_rf_to_is = 1;
 }
 
@@ -776,10 +837,10 @@ test_request(void)
 	const char *req = "vhf: G4AAA>AP0C13,N0CALL-10*,WIDE1-1:;VAN";
 
 	memset(&own, 0, sizeof(own));
-	own.from = ~0U;
+	own.match.from = ~0U;
 	own.type = DIGI_OWN;
-	vhf->conf.digi[0] = own;
-	vhf->conf.ndigi = 1;
+	vhf->digi[0] = own;
+	vhf->ndigi = 1;
 	vhf->conf.gate_rf_to_is = 0;
 	memset(&mc, 0, sizeof(mc));
 	mc.noncall = 1;
@@ -811,7 +872,7 @@ test_request(void)
 	    S(VAN("*", "5710.00")));
 	CHECK(strncmp(out, req, strlen(req)) == 0);
 	out[0] = '\0';
-	vhf->conf.ndigi = 0;
+	vhf->ndigi = 0;
 	vhf->conf.gate_rf_to_is = 1;
 }
 
@@ -820,18 +881,18 @@ static void
 test_monitor(void)
 {
 	struct ax25_addr path[1];
-	struct digi_rule *r = &vhf->conf.digi[0];
+	struct digi_rule *r = &vhf->digi[0];
 
 	memset(r, 0, sizeof(*r));
-	r->from = ~0U;
+	r->match.from = ~0U;
 	r->type = DIGI_WIDE;
 	r->max_hops = 2;
-	vhf->conf.ndigi = 1;
+	vhf->ndigi = 1;
 	shown[0] = '\0';
 	rf(vhf, "G4AAA", "WIDE1-1", S(">seen"));
 	CHECK_STR(shown, "vhf: rx G4AAA>APRS,WIDE1-1:>seen\n"
 	    "vhf: tx G4AAA>APRS,N0CALL-10*:>seen\n");
-	vhf->conf.ndigi = 0;
+	vhf->ndigi = 0;
 
 	/* A packet that waits is shown once its turn comes. */
 	vhf->conf.gap = 15;
@@ -871,6 +932,9 @@ main(void)
 	aprsis_up = 1;
 	vhf = mkport(0, "vhf", "N0CALL-10", "WIDE1-1");
 	lora = mkport(1, "lora", "N0CALL-11", NULL);
+	if ((is_gates = calloc(2, sizeof(*is_gates))) == NULL)
+		fatal(NULL);
+	nis_gates = 1;
 	state_init(&mycall, 0);
 	evtimer_set(&ev_held, engine_held_due, NULL);
 	mkbeacon(BEACON_POSITION, "", "here");
@@ -879,6 +943,7 @@ main(void)
 
 	test_gate_rf();
 	test_gate_delay();
+	test_gate_lines();
 	test_gate_msg();
 	test_ack();
 	test_outbox();

@@ -4,6 +4,9 @@
   addressee of a message
 - aprsd: names and callsigns in rules can have "?" for any one character, and
   "path" can list several
+- aprsd: "digipeat" and "gate" lines can choose packets as filters do, such as
+  by type, source or distance; a port or the aprsis block can have several, of
+  which the first that matches a packet is used
 - aprsd: "name", "addressee" and "under" are keywords, so quote them if they are
   used as text
 

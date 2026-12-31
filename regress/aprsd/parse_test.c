@@ -130,6 +130,8 @@ test_options(void)
 	struct aprsd_conf *conf;
 	struct port_conf *pc;
 	struct beacon_conf *bc;
+	struct digi_conf *dc;
+	struct gate_conf *gc;
 
 	/* mycall and the ports that are named may come later. */
 	conf = good("socket \"/var/run/aprsd.rsock\" restricted\n"
@@ -150,11 +152,22 @@ test_options(void)
 	CHECK(!ax25_addr_eq(&pc->callsign, &conf->mycall));
 	CHECK(pc->npath == 2);
 	CHECK(pc->gate_is_to_rf && pc->gate_npath == 0);
-	CHECK(pc->gate_rf_to_is && pc->gate_delay == 10);
-	CHECK(pc->ndigi == 3);
-	CHECK(pc->digi[1].type == DIGI_ALIAS && pc->digi[1].preempt);
-	CHECK(pc->digi[2].type == DIGI_WIDE && pc->digi[2].max_hops == 2);
-	CHECK(pc->digi[2].from == 1);
+	CHECK(pc->gate_rf_to_is);
+	gc = TAILQ_FIRST(&conf->gates);
+	CHECK(gc->to == MATCH_APRSIS && gc->rule.delay == 10);
+	CHECK(gc->rule.match.from == 1);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->to == 0 && gc->rule.npath == 0);
+	CHECK(gc->rule.match.from == 1U << MATCH_APRSIS);
+	CHECK(TAILQ_NEXT(gc, entry) == NULL);
+	dc = TAILQ_FIRST(&conf->digis);
+	CHECK(dc->port == 0 && dc->rule.type == DIGI_OWN);
+	dc = TAILQ_NEXT(dc, entry);
+	CHECK(dc->rule.type == DIGI_ALIAS && dc->rule.preempt);
+	dc = TAILQ_NEXT(dc, entry);
+	CHECK(dc->rule.type == DIGI_WIDE && dc->rule.max_hops == 2);
+	CHECK(dc->rule.match.from == 1);
+	CHECK(TAILQ_NEXT(dc, entry) == NULL);
 	CHECK(conf->aprsis.passcode == 1 && conf->aprsis.net_time == 3600);
 	bc = TAILQ_FIRST(&conf->beacons);
 	CHECK(bc->type == BEACON_OBJECT && bc->ports == 0);
@@ -441,6 +454,64 @@ test_serial(void)
 	unlink(path);
 }
 
+/* Digipeat and gate lines take what a filter rule does, in any order. */
+static void
+test_lines(void)
+{
+	struct aprsd_conf *conf;
+	struct port_conf *pc;
+	struct digi_conf *dc;
+	struct gate_conf *gc;
+
+	conf = good("mycall N0CALL-10\nbeacon {\n" POS "}\n"
+	    PORT("digipeat wide type message max-hops 3 from { self hf }\n"
+	    "digipeat wide\n"
+	    "digipeat wide max-hops 2 from { self hf }\n"
+	    "digipeat alias LORA preempt direct distance under 50km\n"
+	    "digipeat name \"NET*\"\n"
+	    "gate from aprsis source \"M0*\" via \"WIDE1-1\"\n"
+	    "gate addressee G0XYZ from aprsis type message\n"
+	    "gate via none from aprsis path \"T2*\"\n"
+	    "transmit via \"WIDE1-1,WIDE2-1\"")
+	    "port hf {\nprotocol kiss-tcp\nconnect 8002\n"
+	    "callsign N0CALL-11\n}\n"
+	    "aprsis {\npasscode 1\n"
+	    "gate from vhf delay 5s type position direct\n"
+	    "gate digipeated distance over 5km from { vhf hf }\n"
+	    "gate from vhf\n}\n");
+	CHECK(fake_logged[0] == '\0');
+	dc = TAILQ_FIRST(&conf->digis);
+	CHECK(dc->rule.type == DIGI_WIDE && dc->rule.max_hops == 3);
+	CHECK(dc->rule.match.types == MATCH_MESSAGE);
+	CHECK(dc->rule.match.from == 3);
+	CHECK(dc->rule.match.lineno == 8);
+	dc = TAILQ_NEXT(dc, entry);
+	CHECK(dc->rule.max_hops == 1 && dc->rule.match.from == 1);
+	dc = TAILQ_NEXT(TAILQ_NEXT(dc, entry), entry);
+	CHECK(dc->rule.type == DIGI_ALIAS && dc->rule.preempt);
+	CHECK(dc->rule.match.heard == HEARD_DIRECT);
+	CHECK(dc->rule.match.under_km == 50);
+	dc = TAILQ_NEXT(dc, entry);
+	CHECK(dc->rule.type == DIGI_OWN && dc->rule.match.npatterns == 1);
+
+	/* Our own messages have the path of the first line. */
+	pc = TAILQ_FIRST(&conf->ports);
+	CHECK(pc->gate_is_to_rf && pc->gate_npath == 1);
+	CHECK(pc->gate_rf_to_is && TAILQ_NEXT(pc, entry)->gate_rf_to_is);
+	gc = TAILQ_FIRST(&conf->gates);
+	CHECK(gc->to == 0 && gc->rule.npath == 1);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->rule.npath == 2 && gc->rule.match.npatterns == 1);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->rule.npath == 0);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->to == MATCH_APRSIS && gc->rule.delay == 5);
+	CHECK(gc->rule.match.from == 1);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->rule.match.from == 3 && gc->rule.match.over_km == 5);
+	free_config(conf);
+}
+
 static void
 test_patterns(void)
 {
@@ -586,6 +657,16 @@ test_mistakes(void)
 	bad(BASE("port aprsis {\nprotocol kiss-tcp\nconnect 8001\n}\n"),
 	    "syntax error");
 	bad("mycall N0CALL-10\n" PORT("digipeat from hf"), "no port hf");
+	bad("mycall N0CALL-10\n"
+	    PORT("digipeat wide\ndigipeat wide max-hops 2"),
+	    "never used, as line 5 matches first");
+	bad(PORT("digipeat max-hops 2"), "only for digipeat wide");
+	bad(PORT("digipeat wide max-hops 2 max-hops 2"),
+	    "max-hops given twice");
+	bad(PORT("digipeat preempt"), "always answers its own callsign");
+	bad(PORT("digipeat wide preempt"), "for whoever is next");
+	bad(PORT("digipeat to vhf"), "digipeat does not take to");
+	bad(PORT("digipeat type message name x"), "have a name");
 
 	/* Gating. */
 	bad("mycall N0CALL-10\n" PORT("gate from aprsis"),
@@ -604,7 +685,28 @@ test_mistakes(void)
 	bad("mycall N0CALL-10\naprsis {\nno-upload\n}\n"
 	    PORT("gate from aprsis"), "no-upload cannot be used with");
 	bad(BASE("aprsis {\npasscode 1\ngate from vhf\ngate from vhf\n}"),
-	    "listed twice in gate from");
+	    "never used, as line 9 matches first");
+	bad(BASE("aprsis {\npasscode 1\ngate type message\n}"),
+	    "gate needs from");
+	bad(BASE("aprsis {\npasscode 1\ngate from vhf via none\n}"),
+	    "not sent there with via");
+	bad(BASE("aprsis {\npasscode 1\ngate from vhf to vhf\n}"),
+	    "gate does not take to");
+	bad(BASE("aprsis {\npasscode 1\ngate from vhf digipeated delay 5s\n}"),
+	    "only for what is heard direct");
+	bad(BASE("aprsis {\npasscode 1\ngate from aprsis\n}"),
+	    "no port aprsis");
+#define FROMIS(s) "mycall N0CALL-10\naprsis {\npasscode 1\n}\n" \
+	    PORT("gate from aprsis " s)
+	bad(FROMIS("type { message object }"), "only messages are gated");
+	bad(FROMIS("name \"NET\""), "only messages are gated");
+	bad(FROMIS("distance under 5km"), "a message has no distance");
+	bad(FROMIS("direct"), "is not heard direct");
+	bad(FROMIS("delay 5s"), "delay is only for");
+	bad(FROMIS("via none via none"), "via given twice");
+	bad(FROMIS("\ngate from aprsis via none"), "never used");
+	bad("mycall N0CALL-10\n" PORT("gate from vhf"),
+	    "only \"gate from aprsis\"");
 	bad(BASE("aprsis {\nserver a\nserver b\n}"), "server given twice");
 	bad(BASE("aprsis {\npasscode 1\npasscode 1\n}"),
 	    "passcode given twice");
@@ -780,6 +882,7 @@ main(int argc, char *argv[])
 	test_options();
 	test_backslash();
 	test_serial();
+	test_lines();
 	test_patterns();
 	test_manager();
 	test_mistakes();

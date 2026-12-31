@@ -34,8 +34,10 @@
  * taken out, so that the path does not say they were used.
  */
 
+static uint32_t	 digi_lines(const struct digi_rule *, int, int,
+		    const struct match_packet *);
 static int	 digi_match(const struct digi_rule *, const struct ax25_addr *,
-		    int, const struct ax25_addr *, int);
+		    const struct ax25_addr *, int);
 static int	 digi_wide(const struct ax25_addr *, int);
 static void	 digi_mark(struct ax25_addr *, const struct ax25_addr *);
 
@@ -69,13 +71,38 @@ digi_wide(const struct ax25_addr *hop, int max_hops)
 	    ax25_call_is(hop, "TRACE")));
 }
 
+/*
+ * Which lines are for a packet heard on port from? A bit is set for each. Of
+ * those for the same kind of hop, that is only the first that matches it.
+ */
+static uint32_t
+digi_lines(const struct digi_rule *rules, int nrules, int from,
+    const struct match_packet *mp)
+{
+	const struct digi_rule *r;
+	uint32_t lines = 0;
+	int i, j;
+
+	for (i = 0; i < nrules; i++) {
+		r = &rules[i];
+		if (!match_hit(&r->match, from, 0, mp))
+			continue;
+		for (j = 0; j < i; j++)
+			if ((lines & (1U << j)) && rules[j].type == r->type &&
+			    (r->type != DIGI_ALIAS ||
+			    ax25_addr_eq(&rules[j].alias, &r->alias)))
+				break;
+		if (j == i)
+			lines |= 1U << i;
+	}
+	return lines;
+}
+
 /* Does a line answer a hop, which is the next one or else a later one? */
 static int
 digi_match(const struct digi_rule *r, const struct ax25_addr *callsign,
-    int from, const struct ax25_addr *hop, int next)
+    const struct ax25_addr *hop, int next)
 {
-	if (!(r->from & (1U << from)))
-		return 0;
 	switch (r->type) {
 	case DIGI_OWN:
 		return ax25_addr_eq(hop, callsign);
@@ -97,15 +124,18 @@ digi_mark(struct ax25_addr *hop, const struct ax25_addr *callsign)
 
 /*
  * Work out how a port with the given callsign and digipeat lines sends on
- * a frame heard on port from. Returns 1 with the frame to send in out, or
- * 0 if it answers none of the hops or has no room in the path for its
- * callsign. out->info points into the same information field as in->info.
+ * a packet heard on port from, which mp describes. Returns 1 with the frame
+ * to send in out, or 0 if it answers none of the hops or has no room in the
+ * path for its callsign. out->info points into the same information field as
+ * that of the packet.
  */
 int
 digi_path(const struct digi_rule *rules, int nrules,
-    const struct ax25_addr *callsign, int from, const struct ax25_frame *in,
+    const struct ax25_addr *callsign, int from, const struct match_packet *mp,
     struct ax25_frame *out)
 {
+	const struct ax25_frame *in = mp->f;
+	uint32_t lines;
 	struct ax25_addr hop;
 	int first, i, j = 0, left, n;
 
@@ -115,10 +145,11 @@ digi_path(const struct digi_rule *rules, int nrules,
 		if (ax25_digi_used(&in->digis[i]))
 			first = i + 1;
 
+	lines = digi_lines(rules, nrules, from, mp);
 	for (i = first; i < in->ndigis; i++) {
 		for (j = 0; j < nrules; j++)
-			if (digi_match(&rules[j], callsign, from,
-			    &in->digis[i], i == first))
+			if ((lines & (1U << j)) && digi_match(&rules[j],
+			    callsign, &in->digis[i], i == first))
 				break;
 		if (j < nrules)
 			break;

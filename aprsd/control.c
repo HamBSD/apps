@@ -572,7 +572,7 @@ control_port_list(struct ctl_conn *c)
 		cp.down = !ep->up;
 		cp.rxonly = ep->conf.rxonly;
 		cp.gate = ep->conf.gate_rf_to_is;
-		cp.digi = ep->conf.ndigi > 0;
+		cp.digi = ep->ndigi > 0;
 		cp.msgs = ep->conf.gate_is_to_rf;
 		cp.rx = ep->rx_frames;
 		cp.tx = ep->tx_frames;

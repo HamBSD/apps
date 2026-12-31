@@ -19,6 +19,7 @@
 #include <stdio.h>
 #include <string.h>
 
+#include <ham/aprsis.h>
 #include <ham/ax25.h>
 
 #include "match.h"
@@ -35,10 +36,12 @@ static int
 blocks(const struct match *r, enum match_heard heard, const char *src,
     const char *dst, const char *digis, const char *info)
 {
+	struct match_packet mp;
 	struct ax25_frame f;
 
 	mkframe(&f, src, dst, digis, info, strlen(info));
-	return match_first(r, 1, VHF, LORA, heard, &here, &f) != NULL;
+	match_frame(&mp, &f, heard, &here);
+	return match_first(r, 1, VHF, LORA, &mp) != NULL;
 }
 
 static int
@@ -196,10 +199,50 @@ test_patterns(void)
 	CHECK(!match_valid(&r));
 }
 
+/* Does a rule match a line from APRS-IS? */
+static int
+from_is(const struct match *r, const char *line)
+{
+	struct aprsis_packet p;
+	struct match_packet mp;
+
+	CHECK(aprsis_parse(line, strlen(line), &p) == 0);
+	match_aprsis(&mp, &p, &here);
+	return match_hit(r, MATCH_APRSIS, LORA, &mp);
+}
+
+static void
+test_aprsis(void)
+{
+	struct match r;
+
+	memset(&r, 0, sizeof(r));
+	CHECK(match_all(&r));
+	r.from = 1U << VHF;
+	CHECK(match_all(&r));
+	CHECK(!from_is(&r, "M0ABC>APRS,TCPIP*,qAC,T2TEST:>hi"));
+	r.from = 1U << MATCH_APRSIS;
+	CHECK(from_is(&r, "M0ABC>APRS,TCPIP*,qAC,T2TEST:>hi"));
+	add(&r, FIELD_PATH, "TCPIP");
+	CHECK(!match_all(&r));
+	CHECK(from_is(&r, "M0ABC>APRS,TCPIP*,qAC,T2TEST:>hi"));
+	CHECK(!from_is(&r, "M0ABC>APRS,AA1A*,qAR,AA1B:>hi"));
+	/* More hops than a frame has room for. */
+	CHECK(from_is(&r, "M0ABC>APRS,A,B,C,D,E,F,G,H,I,TCPIP*:>hi"));
+	add(&r, FIELD_SOURCE, "M0ABC-1?");
+	r.under_km = 50;
+	CHECK(from_is(&r, "M0ABC-12>APRS,TCPIP*:!5709.00N/00206.00W-"));
+	CHECK(!from_is(&r, "M0ABC-12>APRS,TCPIP*:!5130.00N/00007.00W-"));
+	/* Callsigns there need not be ones that AX.25 can carry. */
+	CHECK(match_pattern(FIELD_SOURCE, "WINLINK-*", &r.patterns[1]) == 0);
+	CHECK(from_is(&r, "WINLINK-1>APRS,TCPIP*:!5709.00N/00206.00W-"));
+}
+
 int
 main(void)
 {
 	struct match r, two[2];
+	struct match_packet mp;
 	struct ax25_frame f;
 
 	/* Types, each by what the packet holds. */
@@ -302,14 +345,15 @@ main(void)
 	two[0].over_km = 50;
 	two[1].types = MATCH_STATUS;
 	mkframe(&f, "M0ABC", "APRS", NULL, S(">hi"));
-	CHECK(match_first(two, 2, VHF, LORA, HEARD_DIRECT, &here, &f) ==
-	    &two[1]);
+	match_frame(&mp, &f, HEARD_DIRECT, &here);
+	CHECK(match_first(two, 2, VHF, LORA, &mp) == &two[1]);
 	mkframe(&f, "M0ABC", "APRS", NULL,
 	    S(";NEAR     *092345z5709.00N/00206.00W>"));
-	CHECK(match_first(two, 2, VHF, LORA, HEARD_DIRECT, &here, &f) ==
-	    NULL);
-	CHECK(match_first(NULL, 0, VHF, LORA, HEARD_DIRECT, &here, &f) ==
-	    NULL);
+	match_frame(&mp, &f, HEARD_DIRECT, &here);
+	CHECK(match_first(two, 2, VHF, LORA, &mp) == NULL);
+	CHECK(match_first(NULL, 0, VHF, LORA, &mp) == NULL);
+
+	test_aprsis();
 
 	TEST_DONE();
 }

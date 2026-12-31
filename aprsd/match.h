@@ -19,6 +19,7 @@
 
 #include <stdint.h>
 
+#include <ham/aprsis.h>
 #include <ham/ax25.h>
 
 #include "aprs.h"
@@ -81,6 +82,20 @@ struct match {
 	int			 under_km;
 };
 
+/* What the rules need to know about a packet, from match_frame() or so. */
+struct match_packet {
+	unsigned int	 types;
+	enum match_heard heard;
+	char		 outer[AX25_ADDRSTRLEN];	/* who sent it */
+	char		 source[APRSIS_CALL_MAX + 1];	/* or who made it */
+	char		 addressee[APRS_ADDRESSEE_LEN + 1]; /* or "" */
+	char		 name[APRS_NAME_MAX + 1];	/* or "" */
+	int		 has_km;
+	double		 km;			/* from this station */
+	const struct ax25_frame *f;		/* for its path, or NULL */
+	const struct aprsis_packet *p;		/* the same */
+};
+
 struct match_here {			/* where this station is */
 	int			 known;
 	long			 lat;		/* microdegrees */
@@ -92,8 +107,16 @@ int			 match_pattern(enum match_field, const char *,
 			    struct match_pattern *);
 int			 match_has(const struct match *, enum match_field);
 int			 match_valid(struct match *);
+int			 match_all(const struct match *);
+void			 match_frame(struct match_packet *,
+			    const struct ax25_frame *, enum match_heard,
+			    const struct match_here *);
+void			 match_aprsis(struct match_packet *,
+			    const struct aprsis_packet *,
+			    const struct match_here *);
+int			 match_hit(const struct match *, int, int,
+			    const struct match_packet *);
 const struct match	*match_first(const struct match *, int, int, int,
-			    enum match_heard, const struct match_here *,
-			    const struct ax25_frame *);
+			    const struct match_packet *);
 
 #endif /* MATCH_H */

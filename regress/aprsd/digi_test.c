@@ -40,20 +40,21 @@ struct tport {
 	int			 nrules;
 };
 
-static struct tport ports[] = {
+static struct tport ports[4] = {
 	{ "N0CALL-10", {
-		{ .type = DIGI_OWN, .from = BIT(VHF) | BIT(HF) | BIT(LORA) },
-		{ .type = DIGI_WIDE, .from = BIT(VHF), .max_hops = 2 },
-		{ .type = DIGI_WIDE, .from = BIT(LORA), .max_hops = 1 },
-		{ .type = DIGI_ALIAS, .from = BIT(HF) }		/* GATE */
+		{ .type = DIGI_OWN,
+		    .match.from = BIT(VHF) | BIT(HF) | BIT(LORA) },
+		{ .type = DIGI_WIDE, .match.from = BIT(VHF), .max_hops = 2 },
+		{ .type = DIGI_WIDE, .match.from = BIT(LORA), .max_hops = 1 },
+		{ .type = DIGI_ALIAS, .match.from = BIT(HF) }	/* GATE */
 	}, 4 },
 	{ "N0CALL-12", {
-		{ .type = DIGI_OWN, .from = BIT(HF) | BIT(VHF) },
-		{ .type = DIGI_ALIAS, .from = BIT(HF) }		/* ECHO */
+		{ .type = DIGI_OWN, .match.from = BIT(HF) | BIT(VHF) },
+		{ .type = DIGI_ALIAS, .match.from = BIT(HF) }	/* ECHO */
 	}, 2 },
 	{ "N0CALL-11", {
-		{ .type = DIGI_OWN, .from = BIT(LORA) | BIT(VHF) },
-		{ .type = DIGI_ALIAS, .from = BIT(VHF), .preempt = 1 }
+		{ .type = DIGI_OWN, .match.from = BIT(LORA) | BIT(VHF) },
+		{ .type = DIGI_ALIAS, .match.from = BIT(VHF), .preempt = 1 }
 								/* LORA */
 	}, 2 }
 };
@@ -69,12 +70,15 @@ digi(int from, int to, const char *path)
 	static char line[TNC2_STRLEN];
 	struct ax25_frame in, out;
 	struct ax25_addr call;
+	struct match_here here = { 0 };
+	struct match_packet mp;
 	ssize_t len;
 
 	mkframe(&in, "N0CALL-7", "APRS", *path != '\0' ? path : NULL,
 	    S(">hi"));
 	CHECK(ax25_aton(ports[to].call, &call));
-	if (!digi_path(ports[to].rules, ports[to].nrules, &call, from, &in,
+	match_frame(&mp, &in, HEARD_DIRECT, &here);
+	if (!digi_path(ports[to].rules, ports[to].nrules, &call, from, &mp,
 	    &out))
 		return "";
 	CHECK(ax25_addr_eq(&out.src, &in.src));
@@ -83,6 +87,37 @@ digi(int from, int to, const char *path)
 	CHECK((len = tnc2_format(&out, line, sizeof(line))) != -1);
 	line[len - 4] = '\0';			/* ":>hi" */
 	return line + strlen("N0CALL-7>APRS,");
+}
+
+/* Of the lines for one kind of hop, the first that matches a packet counts. */
+static void
+test_first(void)
+{
+	struct digi_rule *r = ports[ISS].rules;
+
+	ports[ISS].call = "N0CALL-13";
+	ports[ISS].nrules = 4;
+	r[0].type = r[1].type = DIGI_WIDE;
+	r[2].type = r[3].type = DIGI_ALIAS;
+	r[0].max_hops = 1;
+	r[1].max_hops = 2;
+	r[3].preempt = 1;
+	CHECK(ax25_aton("LORA", &r[2].alias));
+	CHECK(ax25_aton("LORA", &r[3].alias));
+	/* What digi() sends is a status. */
+	CHECK_STR(digi(VHF, ISS, "WIDE1-1"), "N0CALL-13*");
+	CHECK_STR(digi(VHF, ISS, "WIDE2-1"), "");
+	CHECK_STR(digi(VHF, ISS, "DIGI,LORA"), "");
+	r[0].match.types = r[2].match.types = MATCH_MESSAGE;
+	CHECK_STR(digi(VHF, ISS, "WIDE2-1"), "N0CALL-13*");
+	CHECK_STR(digi(VHF, ISS, "DIGI,LORA"), "N0CALL-13*");
+	r[1].match.types = r[3].match.types = MATCH_MESSAGE;
+	CHECK_STR(digi(VHF, ISS, "WIDE1-1"), "");
+	/* Lines for other aliases are apart. */
+	CHECK(ax25_aton("ECHO", &r[2].alias));
+	r[2].match.types = r[3].match.types = 0;
+	CHECK_STR(digi(VHF, ISS, "ECHO"), "N0CALL-13*");
+	CHECK_STR(digi(VHF, ISS, "DIGI,LORA"), "N0CALL-13*");
 }
 
 int
@@ -169,6 +204,8 @@ main(void)
 	CHECK_STR(digi(VHF, VHF, "A*,B*,C*,D*,E*,F*,G*,WIDE2-1"),
 	    "A,B,C,D,E,F,G,N0CALL-10*");
 	CHECK_STR(digi(VHF, VHF, "A*,B*,C*,D*,E*,F*,G*,WIDE2-2"), "");
+
+	test_first();
 
 	TEST_DONE();
 }

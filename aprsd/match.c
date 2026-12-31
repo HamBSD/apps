@@ -34,26 +34,15 @@
  * sender of either packet.
  */
 
-/* What the rules need to know about a packet. */
-struct match_info {
-	unsigned int	 types;
-	char		 outer[AX25_ADDRSTRLEN];	/* of the frame */
-	char		 source[APRSIS_CALL_MAX + 1];	/* or inside it */
-	char		 addressee[APRS_ADDRESSEE_LEN + 1]; /* or "" */
-	char		 name[APRS_NAME_MAX + 1];	/* or "" */
-	int		 has_km;
-	double		 km;			/* from this station */
-};
-
-static void	 match_look(struct match_info *, const struct ax25_frame *,
-		    const struct match_here *);
+static void	 match_look(struct match_packet *, const char *, const char *,
+		    size_t, const struct match_here *);
 static int	 match_escape(const char *);
 static int	 match_eq(const char *, const char *);
-static int	 match_path_has(const char *, const struct ax25_frame *);
+static int	 match_path_has(const char *, const struct match_packet *);
 static int	 match_pattern_hit(const struct match_pattern *,
-		    const struct match_info *, const struct ax25_frame *);
-static int	 match_patterns(const struct match *, const struct match_info *,
-		    const struct ax25_frame *);
+		    const struct match_packet *);
+static int	 match_patterns(const struct match *,
+		    const struct match_packet *);
 
 static const struct {
 	const char	*name;
@@ -174,58 +163,72 @@ match_valid(struct match *r)
 	return 1;
 }
 
+/* Is a rule for every packet, from where it says? */
+int
+match_all(const struct match *r)
+{
+	return r->to == 0 && r->types == 0 && r->npatterns == 0 &&
+	    r->heard == HEARD_NOT && r->over_km == 0 && r->under_km == 0;
+}
+
 /* Is there such a hop in the path, used or not? */
 static int
-match_path_has(const char *pattern, const struct ax25_frame *f)
+match_path_has(const char *pattern, const struct match_packet *mp)
 {
-	char call[AX25_ADDRSTRLEN];
+	char call[APRSIS_CALL_MAX + 1];
 	int i;
 
-	for (i = 0; i < f->ndigis; i++)
-		if (ax25_ntop(&f->digis[i], call, sizeof(call)) != NULL &&
+	for (i = 0; mp->f != NULL && i < mp->f->ndigis; i++)
+		if (ax25_ntop(&mp->f->digis[i], call, sizeof(call)) != NULL &&
 		    match_eq(pattern, call))
 			return 1;
+	for (i = 0; mp->p != NULL && i < mp->p->npath; i++) {
+		strlcpy(call, mp->p->path[i], sizeof(call));
+		call[strcspn(call, "*")] = '\0';
+		if (match_eq(pattern, call))
+			return 1;
+	}
 	return 0;
 }
 
 static int
 match_pattern_hit(const struct match_pattern *p,
-    const struct match_info *fi, const struct ax25_frame *f)
+    const struct match_packet *mp)
 {
 	switch (p->field) {
 	case FIELD_SOURCE:
-		return match_eq(p->s, fi->source) ||
-		    match_eq(p->s, fi->outer);
+		return match_eq(p->s, mp->source) ||
+		    match_eq(p->s, mp->outer);
 	case FIELD_ADDRESSEE:
-		return fi->addressee[0] != '\0' &&
-		    match_eq(p->s, fi->addressee);
+		return mp->addressee[0] != '\0' &&
+		    match_eq(p->s, mp->addressee);
 	case FIELD_NAME:
-		return fi->name[0] != '\0' && match_eq(p->s, fi->name);
+		return mp->name[0] != '\0' && match_eq(p->s, mp->name);
 	case FIELD_PATH:
-		return match_path_has(p->s, f);
+		return match_path_has(p->s, mp);
 	}
 	return 0;
 }
 
 /* Does one pattern match, of each field that a rule has any for? */
 static int
-match_patterns(const struct match *r, const struct match_info *fi,
-    const struct ax25_frame *f)
+match_patterns(const struct match *r, const struct match_packet *mp)
 {
 	unsigned int given = 0, hit = 0;
 	int i;
 
 	for (i = 0; i < r->npatterns; i++) {
 		given |= 1U << r->patterns[i].field;
-		if (match_pattern_hit(&r->patterns[i], fi, f))
+		if (match_pattern_hit(&r->patterns[i], mp))
 			hit |= 1U << r->patterns[i].field;
 	}
 	return given == hit;
 }
 
+/* Note what a packet holds. */
 static void
-match_look(struct match_info *fi, const struct ax25_frame *f,
-    const struct match_here *here)
+match_look(struct match_packet *mp, const char *dst, const char *info,
+    size_t len, const struct match_here *here)
 {
 	static const unsigned int match_types[] = {
 		[APRS_OTHER]		= 0,
@@ -241,73 +244,98 @@ match_look(struct match_info *fi, const struct ax25_frame *f,
 	};
 	struct aprs_packet pkt;
 	struct aprsis_packet p;
-	const char *info = (const char *)f->info;
-	char dst[AX25_ADDRSTRLEN];
 	size_t i;
 
-	memset(fi, 0, sizeof(*fi));
-	if (ax25_ntop(&f->src, fi->outer, sizeof(fi->outer)) == NULL)
-		fi->outer[0] = '\0';
-	memcpy(fi->source, fi->outer, sizeof(fi->outer));
-	if (ax25_ntop(&f->dst, dst, sizeof(dst)) == NULL)
-		dst[0] = '\0';
-
-	aprs_decode(dst, info, f->infolen, &pkt);
+	aprs_decode(dst, info, len, &pkt);
 	if (pkt.type == APRS_THIRDPARTY &&
-	    aprsis_parse(info + 1, f->infolen - 1, &p) == 0) {
-		memcpy(fi->source, p.src, sizeof(fi->source));
+	    aprsis_parse(info + 1, len - 1, &p) == 0) {
+		memcpy(mp->source, p.src, sizeof(mp->source));
 		aprs_decode(p.dst, p.info, p.infolen, &pkt);
 	}
 
-	fi->types = match_types[pkt.type];
-	memcpy(fi->name, pkt.name, sizeof(fi->name));
+	mp->types = match_types[pkt.type];
+	memcpy(mp->name, pkt.name, sizeof(mp->name));
 	if (pkt.has_msg)
 		for (i = 0; pkt.msg.addressee[i] != '\0'; i++)
-			fi->addressee[i] =
+			mp->addressee[i] =
 			    toupper((unsigned char)pkt.msg.addressee[i]);
 	if (!pkt.has_pos)
 		return;
 	if (pkt.pos.symcode == '_')
-		fi->types |= MATCH_WEATHER;
+		mp->types |= MATCH_WEATHER;
 	if (here->known) {
-		fi->has_km = 1;
-		fi->km = aprs_km(here->lat, here->lon, pkt.pos.lat,
+		mp->has_km = 1;
+		mp->km = aprs_km(here->lat, here->lon, pkt.pos.lat,
 		    pkt.pos.lon);
 	}
 }
 
 /*
- * Find the first rule that matches a frame, with the path it was heard with
- * or will have. from and to are port ids, MATCH_APRSIS or MATCH_ENGINE.
- * Returns NULL if there is none.
+ * Get what the rules need to know about a frame, with the path it was heard
+ * with or will have. The frame has to last as long.
  */
+void
+match_frame(struct match_packet *mp, const struct ax25_frame *f,
+    enum match_heard heard, const struct match_here *here)
+{
+	char dst[AX25_ADDRSTRLEN];
+
+	memset(mp, 0, sizeof(*mp));
+	mp->f = f;
+	mp->heard = heard;
+	if (ax25_ntop(&f->src, mp->outer, sizeof(mp->outer)) == NULL)
+		mp->outer[0] = '\0';
+	strlcpy(mp->source, mp->outer, sizeof(mp->source));
+	if (ax25_ntop(&f->dst, dst, sizeof(dst)) == NULL)
+		dst[0] = '\0';
+	match_look(mp, dst, (const char *)f->info, f->infolen, here);
+}
+
+/* The same for a packet from APRS-IS. */
+void
+match_aprsis(struct match_packet *mp, const struct aprsis_packet *p,
+    const struct match_here *here)
+{
+	memset(mp, 0, sizeof(*mp));
+	mp->p = p;
+	mp->heard = HEARD_NOT;
+	strlcpy(mp->outer, p->src, sizeof(mp->outer));
+	strlcpy(mp->source, p->src, sizeof(mp->source));
+	match_look(mp, p->dst, p->info, p->infolen, here);
+}
+
+/*
+ * Does a rule match a packet? from and to are port ids, MATCH_APRSIS or
+ * MATCH_ENGINE.
+ */
+int
+match_hit(const struct match *r, int from, int to,
+    const struct match_packet *mp)
+{
+	if ((r->from != 0 && !(r->from & (1U << from))) ||
+	    (r->to != 0 && !(r->to & (1U << to))))
+		return 0;
+	if (r->types != 0 && !(r->types & mp->types))
+		return 0;
+	if (r->heard != HEARD_NOT && r->heard != mp->heard)
+		return 0;
+	/* When the distance is not known, neither matches. */
+	if (r->over_km != 0 && !(mp->has_km && mp->km > r->over_km))
+		return 0;
+	if (r->under_km != 0 && !(mp->has_km && mp->km < r->under_km))
+		return 0;
+	return match_patterns(r, mp);
+}
+
+/* Find the first rule that matches a packet. Returns NULL if none does. */
 const struct match *
 match_first(const struct match *rules, int nrules, int from, int to,
-    enum match_heard heard, const struct match_here *here,
-    const struct ax25_frame *f)
+    const struct match_packet *mp)
 {
-	const struct match *r;
-	struct match_info fi;
+	int i;
 
-	if (nrules == 0)
-		return NULL;
-	match_look(&fi, f, here);
-	for (r = rules; r < rules + nrules; r++) {
-		if ((r->from != 0 && !(r->from & (1U << from))) ||
-		    (r->to != 0 && !(r->to & (1U << to))))
-			continue;
-		if (r->types != 0 && !(r->types & fi.types))
-			continue;
-		if (r->heard != HEARD_NOT && r->heard != heard)
-			continue;
-		if (!match_patterns(r, &fi, f))
-			continue;
-		/* When the distance is not known, neither matches. */
-		if (r->over_km != 0 && !(fi.has_km && fi.km > r->over_km))
-			continue;
-		if (r->under_km != 0 && !(fi.has_km && fi.km < r->under_km))
-			continue;
-		return r;
-	}
+	for (i = 0; i < nrules; i++)
+		if (match_hit(&rules[i], from, to, mp))
+			return &rules[i];
 	return NULL;
 }

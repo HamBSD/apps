@@ -33,6 +33,7 @@
 
 #include "beacon.h"
 #include "digi.h"
+#include "gate.h"
 #include "manager.h"
 #include "match.h"
 #include "nettime.h"
@@ -82,7 +83,6 @@ struct port_conf {
 	struct ax25_addr	 callsign;	/* mycall unless set */
 	int			 rxonly;
 	int			 gate_rf_to_is;	/* upload what it hears */
-	int			 gate_delay;	/* seconds, if heard direct */
 	int			 gate_is_to_rf;	/* send messages for locals */
 	int			 batch;		/* packets */
 	int			 gap;		/* seconds, 0 for none */
@@ -91,12 +91,25 @@ struct port_conf {
 	struct ax25_addr	 path[AX25_MAX_DIGIS];	/* of our reports */
 	int			 npath;
 	int			 reports;	/* by default, sent here */
-	struct ax25_addr	 gate_path[AX25_MAX_DIGIS]; /* of messages */
+	struct ax25_addr	 gate_path[AX25_MAX_DIGIS]; /* of our
+						   messages and acks */
 	int			 gate_npath;
-	struct digi_rule	 digi[DIGI_RULES_MAX];	/* its digipeat lines */
-	int			 ndigi;
 };
 TAILQ_HEAD(port_conf_head, port_conf);
+
+struct digi_conf {			/* a digipeat line */
+	TAILQ_ENTRY(digi_conf)	 entry;
+	int			 port;		/* that it sends on */
+	struct digi_rule	 rule;
+};
+TAILQ_HEAD(digi_conf_head, digi_conf);
+
+struct gate_conf {			/* a gate line */
+	TAILQ_ENTRY(gate_conf)	 entry;
+	int			 to;		/* a port, or MATCH_APRSIS */
+	struct gate_rule	 rule;
+};
+TAILQ_HEAD(gate_conf_head, gate_conf);
 
 /*
  * Gating from APRS-IS to RF: a message may be sent on a port if its
@@ -134,6 +147,8 @@ struct aprsd_conf {
 	char			 rsock[CONTROL_PATH_MAX]; /* or "" */
 	struct port_conf_head	 ports;
 	int			 nports;
+	struct digi_conf_head	 digis;		/* in order for each port */
+	struct gate_conf_head	 gates;
 	int			 aprsis_set;
 	struct aprsis_conf	 aprsis;
 	struct beacon_conf_head	 beacons;
@@ -154,6 +169,10 @@ enum imsg_type {
 				   int net time */
 	IMSG_CONF_MYCALL,	/* parent -> engine: struct ax25_addr */
 	IMSG_CONF_PORT,		/* parent -> engine: struct port_conf */
+	IMSG_CONF_DIGI,		/* parent -> engine: struct digi_rule, id is
+				   the port */
+	IMSG_CONF_GATE,		/* parent -> engine: struct gate_rule, id is
+				   the port or MATCH_APRSIS */
 	IMSG_CONF_APRSIS,	/* parent -> APRS-IS: struct aprsis_conf */
 	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
 				   it is the restricted one */
@@ -182,6 +201,10 @@ struct engine_txq;
 struct engine_port {
 	TAILQ_ENTRY(engine_port) entry;
 	struct port_conf	 conf;
+	struct digi_rule	*digi;		/* its digipeat lines */
+	int			 ndigi;
+	struct gate_rule	*gates;		/* its gate lines */
+	int			 ngates;
 	int			 up;		/* can send and hear */
 	TAILQ_HEAD(, engine_txq) txq;		/* waiting to be sent */
 	int			 txqlen;

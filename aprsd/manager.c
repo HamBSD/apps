@@ -170,6 +170,7 @@ manager_heard(const struct engine_port *ep, const struct ax25_frame *f,
 	struct aprs_packet pkt;
 	struct beacon_conf bc;
 	struct beacon_other o;
+	struct match_packet mp;
 	struct request req;
 	const struct beacon *b;
 	char dst[AX25_ADDRSTRLEN], err[128], src[AX25_ADDRSTRLEN];
@@ -189,11 +190,12 @@ manager_heard(const struct engine_port *ep, const struct ax25_frame *f,
 	if ((request = manager_request(ep, f, dst, heard, &req)) == -1)
 		return 0;
 	asked = request;
+	match_frame(&mp, f, heard, here);
 	if (asked && match_first(mconf.oncall, mconf.noncall, ep->conf.id, 0,
-	    heard, here, f) == NULL)
+	    &mp) == NULL)
 		asked = 0;
 	if (!asked && match_first(mconf.rules, mconf.nrules, ep->conf.id, 0,
-	    heard, here, f) == NULL)
+	    &mp) == NULL)
 		return 0;
 
 	b = beacon_find(BEACON_OBJECT, pkt.name);

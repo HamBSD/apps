@@ -17,9 +17,9 @@
 #ifndef DIGI_H
 #define DIGI_H
 
-#include <stdint.h>
-
 #include <ham/ax25.h>
+
+#include "match.h"
 
 #define DIGI_RULES_MAX	32	/* on each port */
 
@@ -32,7 +32,7 @@ enum digi_type {
 /* A digipeat line: a hop that a port answers. */
 struct digi_rule {
 	enum digi_type		 type;
-	uint32_t		 from;		/* ports heard on, by id */
+	struct match		 match;
 	struct ax25_addr	 alias;
 	int			 preempt;	/* alias: a later hop too */
 	int			 max_hops;	/* wide: the largest n */
@@ -40,6 +40,6 @@ struct digi_rule {
 
 int	 digi_is_wide(const struct ax25_addr *, int *, int *);
 int	 digi_path(const struct digi_rule *, int, const struct ax25_addr *,
-	    int, const struct ax25_frame *, struct ax25_frame *);
+	    int, const struct match_packet *, struct ax25_frame *);
 
 #endif /* DIGI_H */

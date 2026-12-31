@@ -57,6 +57,8 @@ static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
 static struct event		 ev_expire;
 static struct match		 filters[FILTER_MAX];
 static int			 nfilters;
+static struct gate_rule	*is_gates;	/* the gate lines for APRS-IS */
+static int			 nis_gates;
 
 /* A frame that waits for its port. */
 struct engine_txq {
@@ -79,16 +81,18 @@ static int			 nheld;
 static struct event		 ev_held;
 
 static void	 engine_sig_handler(int, short, void *);
+static void	 engine_conf_digi(struct imsg *);
+static void	 engine_conf_gate(struct imsg *);
 static void	 engine_dispatch_parent(int, short, void *);
 static void	 engine_dispatch_port(int, short, void *);
 static void	 engine_dispatch_aprsis(int, short, void *);
 static void	 engine_digipeat(struct engine_port *, int,
-		    const struct ax25_frame *, time_t);
+		    const struct match_packet *, time_t);
 static void	 engine_gate_rf(struct engine_port *,
-		    const struct ax25_frame *);
+		    const struct match_packet *);
 static struct engine_held *engine_held_find(const struct ax25_frame *);
-static int	 engine_hold(const struct engine_port *,
-		    const struct ax25_frame *, const char *, size_t);
+static int	 engine_hold(int, const struct ax25_frame *, const char *,
+		    size_t);
 static void	 engine_held_drop(struct engine_held *);
 static void	 engine_held_due(int, short, void *);
 static void	 engine_query(struct engine_port *,
@@ -122,8 +126,9 @@ static void	 engine_rx_frame(struct engine_port *, const uint8_t *, size_t);
 static void	 engine_is_rx(const char *, size_t);
 static void	 engine_is_tx(int, const char *, size_t);
 static void	 engine_gate_is(const struct aprsis_packet *, time_t);
-static int	 engine_gate_send(struct engine_port *, const char *,
-		    const char *, const char *, size_t, time_t);
+static int	 engine_gate_send(struct engine_port *,
+		    const struct gate_rule *, const char *, const char *,
+		    const char *, size_t, time_t);
 static int	 engine_rate(struct engine_port *, time_t);
 static int	 engine_tx_to(struct engine_port *, const struct ax25_addr *,
 		    int, const char *, size_t);
@@ -224,6 +229,52 @@ engine_own_call(const char *call)
 	return ax25_aton(call, &a) && engine_own(&a);
 }
 
+/* Add a digipeat line to its port. */
+static void
+engine_conf_digi(struct imsg *imsg)
+{
+	struct engine_port *ep;
+	struct digi_rule *r;
+
+	if ((ep = engine_port_find(imsg_get_id(imsg))) == NULL ||
+	    ep->ndigi == DIGI_RULES_MAX)
+		fatalx("engine: bad IMSG_CONF_DIGI");
+	if ((r = reallocarray(ep->digi, ep->ndigi + 1, sizeof(*r))) == NULL)
+		fatal(NULL);
+	ep->digi = r;
+	r += ep->ndigi++;
+	if (imsg_get_data(imsg, r, sizeof(*r)) == -1 ||
+	    !match_valid(&r->match))
+		fatalx("engine: bad IMSG_CONF_DIGI");
+}
+
+/* Add a gate line to its port, or to those for APRS-IS. */
+static void
+engine_conf_gate(struct imsg *imsg)
+{
+	struct engine_port *ep;
+	struct gate_rule *r, **rules = &is_gates;
+	int *nrules = &nis_gates;
+
+	if (imsg_get_id(imsg) != MATCH_APRSIS) {
+		if ((ep = engine_port_find(imsg_get_id(imsg))) == NULL)
+			fatalx("engine: bad IMSG_CONF_GATE");
+		rules = &ep->gates;
+		nrules = &ep->ngates;
+	}
+	if (*nrules == GATE_RULES_MAX)
+		fatalx("engine: bad IMSG_CONF_GATE");
+	if ((r = reallocarray(*rules, *nrules + 1, sizeof(*r))) == NULL)
+		fatal(NULL);
+	*rules = r;
+	r += (*nrules)++;
+	if (imsg_get_data(imsg, r, sizeof(*r)) == -1 ||
+	    !match_valid(&r->match) || r->npath < 0 ||
+	    r->npath > AX25_MAX_DIGIS || r->delay < 0 ||
+	    r->delay > GATE_DELAY_MAX)
+		fatalx("engine: bad IMSG_CONF_GATE");
+}
+
 static void
 engine_dispatch_parent(int fd, short event, void *arg)
 {
@@ -262,9 +313,7 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    ep->conf.npath < 0 ||
 			    ep->conf.npath > AX25_MAX_DIGIS ||
 			    ep->conf.gate_npath < 0 ||
-			    ep->conf.gate_npath > AX25_MAX_DIGIS ||
-			    ep->conf.ndigi < 0 ||
-			    ep->conf.ndigi > DIGI_RULES_MAX)
+			    ep->conf.gate_npath > AX25_MAX_DIGIS)
 				fatalx("engine: bad IMSG_CONF_PORT");
 			ep->conf.name[sizeof(ep->conf.name) - 1] = '\0';
 			TAILQ_INIT(&ep->txq);
@@ -272,6 +321,12 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			/* One with a TNC is down until that is ready. */
 			ep->up = ep->conf.tnc.type == PORT_KISS_TCP_LISTEN;
 			TAILQ_INSERT_TAIL(&eports, ep, entry);
+			break;
+		case IMSG_CONF_DIGI:
+			engine_conf_digi(&imsg);
+			break;
+		case IMSG_CONF_GATE:
+			engine_conf_gate(&imsg);
 			break;
 		case IMSG_SOCKET_APRSIS:
 			if (iev_aprsis != NULL ||
@@ -497,6 +552,7 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 {
 	struct ax25_frame f;
 	struct match_here here;
+	struct match_packet mp;
 	char line[TNC2_STRLEN], vline[UTIL_VIS_SIZE(TNC2_STRLEN)];
 	ssize_t linelen;
 	time_t now;
@@ -527,12 +583,13 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 	now = getmonotime();
 	state_heard(ep->conf.id, &f, now);
 	engine_here(&here);
+	match_frame(&mp, &f, engine_heard(&f), &here);
 	adopted = manager_heard(ep, &f, engine_heard(&f), &here, now);
 	engine_query(ep, &f);
-	engine_digipeat(ep, adopted, &f, now);
+	engine_digipeat(ep, adopted, &mp, now);
 
 	if (ep->conf.gate_rf_to_is && iev_aprsis != NULL)
-		engine_gate_rf(ep, &f);
+		engine_gate_rf(ep, &mp);
 }
 
 /*
@@ -568,8 +625,9 @@ engine_unwrap(const struct ax25_frame *f, struct aprsis_packet *p,
  */
 static void
 engine_digipeat(struct engine_port *from, int adopted,
-    const struct ax25_frame *f, time_t now)
+    const struct match_packet *mp, time_t now)
 {
+	const struct ax25_frame *f = mp->f;
 	struct aprsis_packet p;
 	struct aprs_message m;
 	struct engine_port *ep;
@@ -588,8 +646,8 @@ engine_digipeat(struct engine_port *from, int adopted,
 		/* What it asks for goes out there anyway. */
 		if (adopted && ep == from)
 			continue;
-		if (!digi_path(ep->conf.digi, ep->conf.ndigi,
-		    &ep->conf.callsign, from->conf.id, f, &out))
+		if (!digi_path(ep->digi, ep->ndigi, &ep->conf.callsign,
+		    from->conf.id, mp, &out))
 			continue;
 		if (engine_sent(ep, &out, now) || (pkt == &orig &&
 		    (engine_tx_queued(ep, &orig) ||
@@ -599,7 +657,7 @@ engine_digipeat(struct engine_port *from, int adopted,
 			    from->conf.name);
 			continue;
 		}
-		engine_send(ep, from->conf.id, engine_heard(f), &out);
+		engine_send(ep, from->conf.id, mp->heard, &out);
 	}
 }
 
@@ -633,21 +691,28 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 {
 	struct aprs_message m;
 	struct engine_port *eps[APRSD_MAX_PORTS];
+	struct match_here here;
+	struct match_packet mp;
 	struct station *src;
+	const struct gate_rule *r;
 	char why[128];
 	int i, n;
 
 	if (p->infolen == 0 || p->info[0] != ':' ||
 	    aprs_parse_message(p->info, p->infolen, &m) == -1)
 		return;
-	n = gate_to_rf(p, &m, now, eps, why, sizeof(why));
+	engine_here(&here);
+	match_aprsis(&mp, p, &here);
+	n = gate_to_rf(p, &m, &mp, now, eps, why, sizeof(why));
 	if (n == 0 && eps[0] != NULL)
 		log_info("port %s: message from %s to %s not gated: %s",
 		    eps[0]->conf.name, p->src, m.addressee, why);
 
 	src = station_find(STATION_STATION, p->src);
 	for (i = 0; i < n; i++) {
-		if (engine_gate_send(eps[i], p->src, p->dst, p->info,
+		r = gate_find(eps[i]->gates, eps[i]->ngates, MATCH_APRSIS,
+		    &mp);
+		if (engine_gate_send(eps[i], r, p->src, p->dst, p->info,
 		    p->infolen, now) == -1)
 			continue;
 		eps[i]->gated_msgs++;
@@ -657,7 +722,7 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 		if (src == NULL || src->pos_infolen == 0 ||
 		    (src->posit_gated != 0 &&
 		    now - src->posit_gated < GATE_POSIT_EVERY) ||
-		    engine_gate_send(eps[i], p->src, src->pos_dst,
+		    engine_gate_send(eps[i], r, p->src, src->pos_dst,
 		    src->pos_info, src->pos_infolen, now) == -1)
 			continue;
 		src->posit_gated = now;
@@ -667,13 +732,14 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 }
 
 /*
- * Send a packet from APRS-IS on a port as third-party traffic, unless it
- * was sent lately or the port has had its share this minute. Returns 0 if it
- * was sent or queued, or -1.
+ * Send a packet from APRS-IS on a port as third-party traffic, with the path
+ * of the gate line that it goes by, unless it was sent lately or the port has
+ * had its share this minute. Returns 0 if it was sent or queued, or -1.
  */
 static int
-engine_gate_send(struct engine_port *ep, const char *src, const char *dst,
-    const char *info, size_t len, time_t now)
+engine_gate_send(struct engine_port *ep, const struct gate_rule *r,
+    const char *src, const char *dst, const char *info, size_t len,
+    time_t now)
 {
 	char buf[AX25_MAX_INFO + 1], call[AX25_ADDRSTRLEN];
 	struct ax25_frame f;
@@ -688,8 +754,8 @@ engine_gate_send(struct engine_port *ep, const char *src, const char *dst,
 		    ep->conf.name, src);
 		return -1;
 	}
-	if (engine_frame(&f, &mycall, APRSD_TOCALL, ep->conf.gate_path,
-	    ep->conf.gate_npath, buf, n) == -1)
+	if (engine_frame(&f, &mycall, APRSD_TOCALL, r->path, r->npath, buf,
+	    n) == -1)
 		return -1;
 	if (engine_sent(ep, &f, now)) {
 		log_debug("port %s: packet from %s sent lately, not gated "
@@ -837,19 +903,19 @@ engine_ack(const struct route *r, const char *src,
 /*
  * Pass a frame heard on RF to APRS-IS, if the IGate rules allow it.
  *
- * With a delay on the port, one heard directly is held, to see if a
+ * If the gate line has a delay, one heard directly is held, to see if a
  * digipeater repeats it. Whichever copy is uploaded first replaces it.
  */
 static void
-engine_gate_rf(struct engine_port *ep, const struct ax25_frame *f)
+engine_gate_rf(struct engine_port *ep, const struct match_packet *mp)
 {
+	const struct ax25_frame *f = mp->f;
+	const struct gate_rule *rule;
 	struct engine_held *h;
 	char line[APRSIS_MAXLINE + 1];
 	size_t len;
-	enum match_heard heard;
 	int r;
 
-	heard = engine_heard(f);
 	r = gate_from_rf(f, &mycall, ep->conf.gate_is_to_rf, line,
 	    sizeof(line), &len);
 	if (r != GATE_OK) {
@@ -857,11 +923,17 @@ engine_gate_rf(struct engine_port *ep, const struct ax25_frame *f)
 		    gate_strerror(r));
 		return;
 	}
-	if (engine_blocked(ep->conf.id, MATCH_APRSIS, heard, f))
+	if ((rule = gate_find(is_gates, nis_gates, ep->conf.id, mp)) ==
+	    NULL) {
+		log_info("port %s: not gated: no gate line matches it",
+		    ep->conf.name);
+		return;
+	}
+	if (engine_blocked(ep->conf.id, MATCH_APRSIS, mp->heard, f))
 		return;
 	h = engine_held_find(f);
-	if (ep->conf.gate_delay != 0 && heard == HEARD_DIRECT &&
-	    (h != NULL || engine_hold(ep, f, line, len) == 0))
+	if (rule->delay != 0 && mp->heard == HEARD_DIRECT &&
+	    (h != NULL || engine_hold(rule->delay, f, line, len) == 0))
 		return;
 	if (h != NULL)
 		engine_held_drop(h);
@@ -883,15 +955,15 @@ engine_held_find(const struct ax25_frame *f)
 }
 
 /*
- * Hold the upload of a line for the delay of its port. Returns -1 if it
+ * Hold the upload of a line for some seconds. Returns -1 if it
  * cannot be held, and should go now.
  */
 static int
-engine_hold(const struct engine_port *ep, const struct ax25_frame *f,
-    const char *line, size_t len)
+engine_hold(int delay, const struct ax25_frame *f, const char *line,
+    size_t len)
 {
 	struct engine_held *h, *o;
-	struct timeval tv = { ep->conf.gate_delay, 0 };
+	struct timeval tv = { delay, 0 };
 	ssize_t n;
 
 	if (nheld >= GATE_HELD_MAX || len > sizeof(h->line) ||
@@ -904,9 +976,9 @@ engine_hold(const struct engine_port *ep, const struct ax25_frame *f,
 	h->framelen = n;
 	memcpy(h->line, line, len);
 	h->linelen = len;
-	h->due = getmonotime() + ep->conf.gate_delay;
+	h->due = getmonotime() + delay;
 
-	/* Ports may have different delays. */
+	/* Lines may have different delays. */
 	TAILQ_FOREACH_REVERSE(o, &held, held_head, entry)
 		if (o->due <= h->due)
 			break;
@@ -1186,14 +1258,15 @@ engine_blocked(int from, int to, enum match_heard heard,
 {
 	const struct match *r;
 	struct match_here here;
+	struct match_packet mp;
 	struct engine_port *ep;
 	char call[AX25_ADDRSTRLEN];
 
 	if (nfilters == 0)
 		return 0;
 	engine_here(&here);
-	if ((r = match_first(filters, nfilters, from, to, heard, &here,
-	    f)) == NULL)
+	match_frame(&mp, f, heard, &here);
+	if ((r = match_first(filters, nfilters, from, to, &mp)) == NULL)
 		return 0;
 	if (ax25_ntop(&f->src, call, sizeof(call)) == NULL)
 		strlcpy(call, "?", sizeof(call));

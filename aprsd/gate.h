@@ -23,9 +23,22 @@
 #include <ham/aprsis.h>
 #include <ham/ax25.h>
 
+#include "match.h"
+
 struct aprs_message;
 struct engine_port;
 struct station;
+
+#define GATE_RULES_MAX	32	/* on each port, and to APRS-IS */
+
+/* A gate line: what is sent on, and how. */
+struct gate_rule {
+	struct match		 match;
+	struct ax25_addr	 path[AX25_MAX_DIGIS];	/* on a port */
+	int			 npath;
+	int			 delay;		/* to APRS-IS: seconds, for what
+						   is heard direct */
+};
 
 enum gate_result {
 	GATE_OK = 0,
@@ -41,8 +54,11 @@ enum gate_result {
 int		 gate_from_rf(const struct ax25_frame *,
 		    const struct ax25_addr *, int, char *, size_t, size_t *);
 const char	*gate_strerror(int);
+const struct gate_rule *gate_find(const struct gate_rule *, int, int,
+		    const struct match_packet *);
 int		 gate_to_rf(const struct aprsis_packet *,
-		    const struct aprs_message *, time_t, struct engine_port **,
+		    const struct aprs_message *,
+		    const struct match_packet *, time_t, struct engine_port **,
 		    char *, size_t);
 int		 gate_within(const struct engine_port *);
 int		 gate_heard_on(const struct station *,
