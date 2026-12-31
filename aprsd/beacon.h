@@ -49,6 +49,8 @@ struct port_conf;
 #define BEACON_EVERY_MAX	86400	/* seconds */
 #define BEACON_LEAVE		1.1	/* times the distance, to leave */
 #define BEACON_KILLS		3	/* packets, for an object with every */
+#define BEACON_SATELLITE_TIME	10	/* seconds between looks at them */
+#define BEACON_BACK_MAX		86400	/* seconds; how far to look ahead */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
 /* What to send, as set in aprsd.conf or with aprsctl. */
@@ -64,6 +66,8 @@ struct beacon_conf {
 	long			 lon;		/* microdegrees */
 	int			 has_alt;
 	long			 alt;		/* millimetres */
+	char			 satellite[SATELLITE_NAME_MAX]; /* that an
+						   object follows, or "" */
 	char			 sensor[GPS_NAME_MAX]; /* or "" */
 	int			 fallback;	/* use lat and lon if the
 						   sensor has no fix */
@@ -198,6 +202,7 @@ int			 beacon_net_fits(const struct port_conf *, int, char *,
 void			 beacon_link(int);
 void			 beacon_fix(void);
 void			 beacon_moved(void);
+void			 beacon_satellites(void);
 int			 beacon_where(const struct beacon *,
 			    struct aprs_position *);
 void			 beacon_run(void);
@@ -210,6 +215,7 @@ int			 beacon_move(struct beacon *,
 			    const struct beacon_conf *, char *, size_t);
 int			 beacon_limit(const struct beacon_conf *);
 enum beacon_hold	 beacon_held(const struct beacon *, double *);
+int			 beacon_back(const struct beacon *);
 int			 beacon_kill(const char *);
 void			 beacon_forget(struct beacon *);
 void			 beacon_heard(struct beacon_other *, const char *,

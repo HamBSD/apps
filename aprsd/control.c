@@ -39,6 +39,7 @@
 #include "log.h"
 #include "object.h"
 #include "outbox.h"
+#include "satellite.h"
 #include "state.h"
 #include "util.h"
 
@@ -721,6 +722,7 @@ control_beacon_list(struct ctl_conn *c)
 	struct beacon *b;
 	struct aprs_position p;
 	double km;
+	int back;
 
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
 		/* Nobody asked for these: the station list has them. */
@@ -759,8 +761,14 @@ control_beacon_list(struct ctl_conn *c)
 		    sizeof(cb.path));
 		cb.last = wall_time(b->last);
 		cb.limit_km = beacon_limit(&b->conf);
-		if ((cb.hold = beacon_held(b, &km)) == HOLD_FAR)
+		strlcpy(cb.satellite, b->conf.satellite, sizeof(cb.satellite));
+		if ((cb.hold = beacon_held(b, &km)) == HOLD_FAR) {
 			cb.km = whole_km(b, km);
+			if ((back = beacon_back(b)) != 0)
+				cb.back = time(NULL) + back;
+		} else if (cb.hold == HOLD_ELEMENTS_OLD)
+			cb.days = satellite_days(b->conf.satellite,
+			    time(NULL));
 		/* What is left to send of one that is held back is a kill. */
 		cb.next = cb.hold == HOLD_NONE ? wall_time(b->next) : 0;
 		cb.killed = b->killed;
@@ -884,6 +892,12 @@ control_held(struct ctl_conn *c, const char *name)
 		snprintf(msg, sizeof(msg), "%s is out of range (%dkm, limit "
 		    "%dkm), so it is not sent", name, whole_km(b, km),
 		    beacon_limit(&b->conf));
+		break;
+	case HOLD_ELEMENTS:
+	case HOLD_ELEMENTS_OLD:
+		snprintf(msg, sizeof(msg), "%s is not sent until there are "
+		    "new elements for satellite %s", name,
+		    b->conf.satellite);
 		break;
 	case HOLD_UNKNOWN:
 		snprintf(msg, sizeof(msg), "%s is not sent until the "

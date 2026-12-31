@@ -37,6 +37,7 @@
 #include "aprsd.h"
 #include "gate.h"
 #include "log.h"
+#include "satellite.h"
 #include "sent.h"
 #include "state.h"
 #include "util.h"
@@ -87,6 +88,7 @@ static struct event		 ev_held;
 static void	 engine_sig_handler(int, short, void *);
 static void	 engine_conf_digi(struct imsg *);
 static void	 engine_conf_gate(struct imsg *);
+static void	 engine_elements(struct imsg *);
 static void	 engine_dispatch_parent(int, short, void *);
 static void	 engine_dispatch_port(int, short, void *);
 static void	 engine_dispatch_aprsis(int, short, void *);
@@ -287,6 +289,21 @@ engine_conf_gate(struct imsg *imsg)
 		fatalx("engine: bad IMSG_CONF_GATE");
 }
 
+/* Read a file with the orbits of satellites, which the parent has opened. */
+static void
+engine_elements(struct imsg *imsg)
+{
+	FILE *f;
+	int fd;
+
+	if ((fd = imsg_get_fd(imsg)) == -1)
+		fatalx("engine: bad IMSG_ELEMENTS");
+	if ((f = fdopen(fd, "r")) == NULL)
+		fatal("fdopen");
+	satellite_load(f);
+	fclose(f);
+}
+
 static void
 engine_dispatch_parent(int fd, short event, void *arg)
 {
@@ -367,6 +384,16 @@ engine_dispatch_parent(int fd, short event, void *arg)
 				fatalx("engine: bad IMSG_CONF_CONTROL");
 			control_init(sfd, imsg_get_id(&imsg) != 0);
 			break;
+		case IMSG_ELEMENTS_START:
+			satellite_start();
+			break;
+		case IMSG_ELEMENTS:
+			engine_elements(&imsg);
+			break;
+		case IMSG_ELEMENTS_END:
+			satellite_done();
+			beacon_satellites();
+			break;
 		case IMSG_CONF_FILTER:
 			if (nfilters == FILTER_MAX ||
 			    imsg_get_data(&imsg, &filters[nfilters],
@@ -406,7 +433,8 @@ engine_dispatch_parent(int fd, short event, void *arg)
 				fatalx("engine: beacon: %s", err);
 			break;
 		case IMSG_CONF_END:
-			if (pledge("stdio unix", NULL) == -1)
+			if (pledge(satellite_used() ? "stdio unix recvfd" :
+			    "stdio unix", NULL) == -1)
 				fatal("pledge");
 			if (ax25_ntop(&mycall, call, sizeof(call)) == NULL)
 				fatalx("engine: invalid mycall");

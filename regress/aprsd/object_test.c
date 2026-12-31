@@ -218,6 +218,15 @@ test_move(void)
 	CHECK(fake_ntx == 1 && b->conf.every == 60);
 	b->conf.every = 0;
 
+	/* What follows a satellite can be nowhere else, until it is set. */
+	strlcpy(b->conf.satellite, "ISS", sizeof(b->conf.satellite));
+	CHECK(object_move(&req, err, sizeof(err)) == -1);
+	CHECK_STR(err, "RALLY follows satellite ISS");
+	CHECK(object_give(&req, err, sizeof(err)) == -1);
+	CHECK(object_msg(&req, err, sizeof(err)) == -1);
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	CHECK(b->conf.satellite[0] == '\0');
+
 	req.lat = 91000000;
 	CHECK(object_move(&req, err, sizeof(err)) == -1);
 	CHECK(conf_of("RALLY")->lat == 3000000);
@@ -341,6 +350,16 @@ test_adopt(void)
 	/* The one that we send now is not theirs. */
 	hear("N0CALL-10", ";FETE     *291200z5709.00N/00205.00Wn");
 	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+
+	/* One of ours that follows a satellite. */
+	req = mkreq("ISS", 1000000, "ours");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "ISS");
+	strlcpy(b->conf.satellite, "ISS", sizeof(b->conf.satellite));
+	hear("G4AAA", THEIRS("ISS      ", "*", "291200z"));
+	CHECK(object_adopt(&req, err, sizeof(err)) == -1);
+	CHECK_STR(err, "ISS follows satellite ISS");
+	beacon_forget(b);
 
 	/* Ours keeps its kind, ports and path. */
 	req = mkreq("BIKE", 1000000, "ours");

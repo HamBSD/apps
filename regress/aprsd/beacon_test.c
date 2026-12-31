@@ -29,6 +29,7 @@
 #include "aprs.h"
 #include "aprsd.h"
 #include "fake.h"
+#include "satellite.h"
 #include "test.h"
 
 /*
@@ -918,6 +919,97 @@ test_under(void)
 	beacon_forget(b);
 }
 
+/* An object that follows a satellite, as another station's may too. */
+static void
+test_satellite(void)
+{
+	struct beacon *b;
+	struct beacon_conf bc;
+	double km;
+	char err[128];
+	int n;
+
+	beacon_find(BEACON_POSITION, "")->conf.sensor[0] = '\0';
+	CHECK(beacon_set_position(51500000, 0, 0, 0, err, sizeof(err)) == 0);
+	bc = mkconf(BEACON_OBJECT, "ISS", 1);
+	bc.kind = OBJECT_MOBILE;
+	bc.every = 60;
+	bc.under_km = 1000;
+	strlcpy(bc.satellite, "ISS", sizeof(bc.satellite));
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	b = beacon_find(BEACON_OBJECT, "ISS");
+
+	/* Until it has elements, there is nothing to send. */
+	CHECK(beacon_held(b, &km) == HOLD_ELEMENTS);
+	sends();
+	CHECK(b->next == 0);
+	fake_satellite = SATELLITE_OLD;
+	beacon_satellites();
+	CHECK(beacon_held(b, &km) == HOLD_ELEMENTS_OLD);
+	CHECK(b->next == 0);
+
+	/* Out of range, and what others say of it then does not matter. */
+	fake_satellite = SATELLITE_OK;
+	fake_satellite_lat = 0;
+	beacon_satellites();
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	CHECK(beacon_back(b) == 0);
+	fake_satellite_speed = 60000;
+	/* From 51.5 to 9 degrees away, at 0.06 a second. */
+	CHECK(beacon_back(b) > 690 && beacon_back(b) < 750);
+	fake_satellite_speed = 0;
+	taken("G4AAA", "ISS", 1);
+	CHECK(!b->replaced);
+
+	/* It is where it is when it is sent. */
+	fake_satellite_lat = 45000000;
+	beacon_satellites();
+	CHECK(sends() == 1);
+	CHECK(strstr(fake_last, "4500.00N/00007.20W") != NULL);
+	fake_satellite_lat = 50000000;
+	beacon_satellites();
+	fake_now += 60;
+	CHECK(sends() == 1);
+	CHECK(strstr(fake_last, "5000.00N") != NULL);
+
+	/* Another station has it for the rest of this pass only. */
+	taken("G4AAA", "ISS", 1);
+	CHECK(b->replaced);
+	beacon_satellites();
+	fake_now += 60;
+	CHECK(b->replaced && sends() == 0);
+	fake_satellite_lat = 80000000;
+	beacon_satellites();
+	CHECK(!b->replaced && beacon_held(b, &km) == HOLD_FAR);
+	CHECK(sends() == 0);
+	fake_satellite_lat = 50000000;
+	beacon_satellites();
+	CHECK(sends() == 1);
+
+	/* At the end of ours it is killed, whatever becomes of the elements. */
+	fake_satellite_lat = 80000000;
+	beacon_satellites();
+	fake_satellite = SATELLITE_OLD;
+	beacon_satellites();
+	for (n = 0; n < 3; n++) {
+		CHECK(sends() == 1);
+		CHECK(strncmp(fake_last, ";ISS      _", 11) == 0);
+		fake_now += 60;
+	}
+	CHECK(sends() == 0);
+
+	/* One that has no elements is only forgotten. */
+	fake_satellite = SATELLITE_NONE;
+	CHECK(beacon_kill("ISS") == 0);
+	CHECK(beacon_find(BEACON_OBJECT, "ISS") == NULL);
+
+	bc.kind = OBJECT_PERMANENT;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc = mkconf(BEACON_POSITION, "", 1);
+	strlcpy(bc.satellite, "ISS", sizeof(bc.satellite));
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+}
+
 int
 main(void)
 {
@@ -946,6 +1038,7 @@ main(void)
 	test_net_time();
 	test_every();
 	test_under();
+	test_satellite();
 	test_room();
 
 	TEST_DONE();

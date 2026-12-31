@@ -25,6 +25,7 @@
 #include "aprsd.h"
 #include "fake.h"
 #include "outbox.h"
+#include "satellite.h"
 
 struct engine_port	 fake_ports[APRSD_MAX_PORTS];
 int			 fake_nports;
@@ -35,6 +36,9 @@ int			 fake_aprsis_up;
 int			 fake_busy;
 int			 fake_ntx;
 int			 fake_nuploads;
+int			 fake_satellite = SATELLITE_NONE;
+long			 fake_satellite_lat;
+long			 fake_satellite_speed;
 int			 fake_fix;
 long			 fake_lat = 51500000;
 int			 fake_speed;
@@ -187,6 +191,21 @@ control_msg(const struct msg_entry *e, enum msg_event event)
 void
 gps_init(const char *name)
 {
+}
+
+void
+satellite_use(const char *name)
+{
+}
+
+enum satellite_state
+satellite_where(const char *name, time_t when, long *lat, long *lon)
+{
+	if (fake_satellite == SATELLITE_NONE)
+		return SATELLITE_NONE;
+	*lat = fake_satellite_lat + (when - time(NULL)) * fake_satellite_speed;
+	*lon = -120000;
+	return fake_satellite;
 }
 
 int

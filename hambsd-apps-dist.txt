@@ -39,6 +39,8 @@
 /aprsd/outbox.c
 /aprsd/outbox.h
 /aprsd/parse.y
+/aprsd/satellite.c
+/aprsd/satellite.h
 /aprsd/sent.c
 /aprsd/sent.h
 /aprsd/shared.h
@@ -154,6 +156,7 @@
 /regress/aprsd/nettime_test.c
 /regress/aprsd/object_test.c
 /regress/aprsd/parse_test.c
+/regress/aprsd/satellite_test.c
 /regress/aprsd/sent_test.c
 /regress/aprsd/state_test.c
 /regress/aprsd/ucom_test.c

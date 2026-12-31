@@ -3,8 +3,8 @@
 
 PROGS =		beacon_test chat_test clients_test digi_test engine_test \
 		gate_test gate_vectors_test gps_test login_test manager_test \
-		match_test nettime_test object_test parse_test sent_test \
-		state_test ucom_test
+		match_test nettime_test object_test parse_test satellite_test \
+		sent_test state_test ucom_test
 
 .if exists(${.CURDIR}/../../lib/libham/obj)
 LIBHAM =	${.CURDIR}/../../lib/libham/obj
@@ -26,8 +26,8 @@ SRCS_clients_test =	clients_test.c fake_log.c login.c match.c \
 SRCS_digi_test =		digi_test.c digi.c match.c aprs_decode.c
 # engine_test.c includes engine.c and outbox.c.
 SRCS_engine_test =	engine_test.c fake_log.c beacon.c digi.c gate.c \
-			manager.c match.c nettime.c object.c sent.c \
-			state.c aprs.c aprs_decode.c util.c
+			manager.c match.c nettime.c object.c satellite.c \
+			sent.c orbit.c sgp4.c state.c aprs.c aprs_decode.c util.c
 SRCS_gate_test =		gate_test.c fake_engine.c fake_log.c gate.c \
 			match.c beacon.c nettime.c state.c aprs.c aprs_decode.c
 SRCS_gate_vectors_test =	gate_vectors_test.c \
@@ -46,6 +46,8 @@ SRCS_parse_test =	parse_test.c fake_engine.c fake_log.c parse.y \
 			beacon.c chat.c digi.c login.c match.c nettime.c \
 			ucom.c aprs.c aprs_decode.c
 ARGS_parse_test =	${.CURDIR}/../../etc/aprsd.conf
+SRCS_satellite_test =	satellite_test.c fake_log.c satellite.c orbit.c \
+			sgp4.c
 SRCS_sent_test =		sent_test.c sent.c
 SRCS_state_test =	state_test.c fake_engine.c fake_log.c state.c \
 			aprs_decode.c

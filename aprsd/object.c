@@ -48,6 +48,7 @@ static void		 object_set(struct beacon_conf *,
 			    const struct object_req *);
 static int		 object_name_free(const struct beacon_conf *, int,
 			    char *, size_t);
+static int		 object_follows(const struct beacon *, char *, size_t);
 static int		 object_can_give(const struct beacon_conf *, char *,
 			    size_t);
 static int		 object_theirs(const char *, int, struct beacon_other *);
@@ -60,6 +61,17 @@ object_ours(const char *name)
 
 	b = beacon_find(BEACON_OBJECT, name);
 	return (b != NULL && !b->killed) ? b : NULL;
+}
+
+/* An object that follows a satellite can be nowhere else. */
+static int
+object_follows(const struct beacon *b, char *err, size_t errlen)
+{
+	if (b->conf.satellite[0] == '\0')
+		return 0;
+	snprintf(err, errlen, "%s follows satellite %s", b->conf.name,
+	    b->conf.satellite);
+	return 1;
 }
 
 /* What the operator changes is not the object manager's any more. */
@@ -259,6 +271,7 @@ object_add(const struct object_req *req, char *err, size_t errlen)
 	} else if (bc.expires <= getmonotime() ||
 	    !object_can_give(&bc, why, sizeof(why)))
 		object_not_given(&bc);
+	bc.satellite[0] = '\0';
 	bc.lat = req->lat;
 	bc.lon = req->lon;
 	bc.symtable = req->symtable;
@@ -290,6 +303,8 @@ object_move(const struct object_req *req, char *err, size_t errlen)
 		snprintf(err, errlen, "no such object");
 		return -1;
 	}
+	if (object_follows(b, err, errlen))
+		return -1;
 	if (b->replaced && !b->other.alive) {
 		snprintf(err, errlen, "%s was killed by %s: restore it first",
 		    req->name, b->other.owner);
@@ -417,6 +432,7 @@ object_theirs(const char *name, int any, struct beacon_other *o)
 int
 object_adopt(const struct object_req *req, char *err, size_t errlen)
 {
+	const struct beacon *b;
 	struct beacon_conf bc;
 	struct beacon_other o;
 	const char *owner;
@@ -436,6 +452,9 @@ object_adopt(const struct object_req *req, char *err, size_t errlen)
 		    req->name);
 		return -1;
 	}
+	if ((b = object_ours(req->name)) != NULL &&
+	    object_follows(b, err, errlen))
+		return -1;
 	object_default(&bc, req->name);
 	object_set(&bc, req);
 	object_not_given(&bc);
@@ -489,6 +508,8 @@ object_give(const struct object_req *req, char *err, size_t errlen)
 		snprintf(err, errlen, "no such object");
 		return -1;
 	}
+	if (object_follows(b, err, errlen))
+		return -1;
 	if (b->replaced && !beacon_adopted(b)) {
 		snprintf(err, errlen, "%s was %s by %s: restore or adopt it "
 		    "first", req->name, b->other.alive ? "replaced" : "killed",
@@ -522,7 +543,11 @@ object_msg(const struct object_req *req, char *err, size_t errlen)
 	size_t i;
 
 	if ((b = object_ours(req->name)) != NULL && !b->replaced) {
-		beacon_where(b, &p);
+		if (!beacon_where(b, &p)) {
+			snprintf(err, errlen, "the position of %s is not known",
+			    req->name);
+			return -1;
+		}
 		p.symtable = b->conf.symtable;
 		p.symcode = b->conf.symcode;
 		strlcpy(o.text, b->conf.text, sizeof(o.text));

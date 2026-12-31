@@ -32,6 +32,7 @@
 #include "log.h"
 #include "manager.h"
 #include "match.h"
+#include "satellite.h"
 #include "state.h"
 
 /*
@@ -58,6 +59,11 @@
  * or far from it.
  * When it goes out of range it is killed for others, but not here.
  *
+ * An object may follow a satellite. Many stations may then send one of the same
+ * name, each while the satellite passes. So another station takes over such an
+ * object only until the satellite is out of our range, and what others send
+ * after that is no concern of ours.
+ *
  * While a port or APRS-IS is down, what is due there waits until it is
  * back, so a change or a kill is not missed. So does our position while it
  * is not known.
@@ -77,8 +83,10 @@ static int			 started;
 static time_t			 start;		/* of sending */
 static struct net		 nets[BEACON_NSLOTS];
 static struct event		 ev_sched;
+static struct event		 ev_satellites;
 
 static void	 beacon_tick(int, short, void *);
+static void	 beacon_satellites_tick(int, short, void *);
 static int	 beacon_own_time(const struct beacon_conf *);
 static struct net beacon_net(const struct beacon *, int);
 static int	 beacon_load(const struct beacon *,
@@ -225,6 +233,18 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 	    beacon_limit(bc) != 0)) {
 		snprintf(err, errlen, "only objects have a time or a distance "
 		    "of their own");
+		return -1;
+	}
+	if (memchr(bc->satellite, '\0', sizeof(bc->satellite)) == NULL ||
+	    !aprs_text_valid(bc->satellite, sizeof(bc->satellite) - 1)) {
+		snprintf(err, errlen, "satellite must be a name or a catalogue "
+		    "number");
+		return -1;
+	}
+	if (bc->satellite[0] != '\0' && (bc->type != BEACON_OBJECT ||
+	    bc->kind == OBJECT_PERMANENT)) {
+		snprintf(err, errlen, "only temporary and mobile objects can "
+		    "follow a satellite");
 		return -1;
 	}
 	if (beacon_own_time(bc) && (bc->every < BEACON_EVERY_MIN ||
@@ -421,6 +441,12 @@ beacon_init(void)
 	}
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		beacon_spread(i);
+	evtimer_set(&ev_satellites, beacon_satellites_tick, NULL);
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->conf.satellite[0] != '\0') {
+			beacon_satellites_tick(-1, 0, NULL);
+			break;
+		}
 	TAILQ_FOREACH(b, &beacons, entry)
 		beacon_earliest(b);
 	beacon_rearm(0);
@@ -578,6 +604,19 @@ beacon_fixed(const struct beacon_conf *bc, struct aprs_position *p)
 int
 beacon_where(const struct beacon *b, struct aprs_position *p)
 {
+	if (b->conf.satellite[0] != '\0') {
+		beacon_fixed(&b->conf, p);
+		switch (satellite_where(b->conf.satellite, time(NULL), &p->lat,
+		    &p->lon)) {
+		case SATELLITE_OK:
+			return 1;
+		case SATELLITE_OLD:
+			/* It does not matter where something is killed. */
+			return b->killed || b->away;
+		case SATELLITE_NONE:
+			return 0;
+		}
+	}
 	if (b->conf.sensor[0] != '\0') {
 		if (gps_get_position(p)) {
 			if (b->conf.no_alt)
@@ -618,7 +657,21 @@ beacon_limit(const struct beacon_conf *bc)
 enum beacon_hold
 beacon_held(const struct beacon *b, double *km)
 {
-	if (beacon_limit(&b->conf) == 0 || b->killed || b->replaced)
+	struct aprs_position p;
+
+	if (b->killed || b->replaced)
+		return HOLD_NONE;
+	if (b->conf.satellite[0] != '\0')
+		switch (satellite_where(b->conf.satellite, time(NULL), &p.lat,
+		    &p.lon)) {
+		case SATELLITE_OK:
+			break;
+		case SATELLITE_OLD:
+			return HOLD_ELEMENTS_OLD;
+		case SATELLITE_NONE:
+			return HOLD_ELEMENTS;
+		}
+	if (beacon_limit(&b->conf) == 0)
 		return HOLD_NONE;
 	if (!beacon_km(b, km))
 		return HOLD_UNKNOWN;
@@ -629,6 +682,8 @@ beacon_held(const struct beacon *b, double *km)
  * Has an object gone out of range, or come back? One that others have goes a
  * little beyond it first, or it could come and go at the edge. Until our own
  * position is known, nothing changes. Returns 1 if it did.
+ *
+ * If another station took over a satellite, it is ours again for the next pass.
  */
 static int
 beacon_range(struct beacon *b)
@@ -636,7 +691,8 @@ beacon_range(struct beacon *b)
 	double km, leave;
 	int in;
 
-	if (beacon_limit(&b->conf) == 0 || b->killed || b->replaced ||
+	if (beacon_limit(&b->conf) == 0 || b->killed ||
+	    (b->replaced && b->conf.satellite[0] == '\0') ||
 	    !beacon_km(b, &km))
 		return 0;
 	leave = b->shown && !b->away ? BEACON_LEAVE : 1;
@@ -644,6 +700,9 @@ beacon_range(struct beacon *b)
 		in = km >= b->conf.over_km / leave;
 	else
 		in = km < b->conf.under_km * leave;
+	if (b->replaced && in)
+		return 0;
+	b->replaced = 0;
 	if (!b->away && !in) {
 		log_info("object %s is out of range, not sent", b->conf.name);
 		b->away = 1;
@@ -676,6 +735,62 @@ beacon_ranges(void)
 			beacon_earliest(b);
 		}
 	return n;
+}
+
+/* Satellites have moved, or the elements of their orbits are new. */
+void
+beacon_satellites(void)
+{
+	struct beacon *b;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (b->conf.satellite[0] != '\0') {
+			beacon_range(b);
+			if (!b->replaced)
+				beacon_earliest(b);
+		}
+	beacon_rearm(0);
+}
+
+static void
+beacon_satellites_tick(int fd, short event, void *arg)
+{
+	struct timeval tv = { BEACON_SATELLITE_TIME, 0 };
+
+	beacon_satellites();
+	evtimer_add(&ev_satellites, &tv);
+}
+
+/*
+ * When a satellite that is out of range next meets the limit of its object, in
+ * seconds from now. This takes the station to stay where it is. Returns 0 if it
+ * is not within a day.
+ */
+int
+beacon_back(const struct beacon *b)
+{
+	const struct beacon *us;
+	struct aprs_position here;
+	double km;
+	long lat, lon;
+	time_t now;
+	int t;
+
+	if (b->conf.satellite[0] == '\0' ||
+	    (us = beacon_find(BEACON_POSITION, "")) == NULL ||
+	    !beacon_where(us, &here))
+		return 0;
+	now = time(NULL);
+	for (t = 30; t <= BEACON_BACK_MAX; t += 30) {
+		if (satellite_where(b->conf.satellite, now + t, &lat, &lon) !=
+		    SATELLITE_OK)
+			return 0;
+		km = aprs_km(here.lat, here.lon, lat, lon);
+		if (b->conf.over_km != 0 ? km >= b->conf.over_km :
+		    km < b->conf.under_km)
+			return t;
+	}
+	return 0;
 }
 
 static int
@@ -870,6 +985,8 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	}
 	b->other_was[0] = '\0';
 	b->conf = *bc;
+	if (bc->satellite[0] != '\0')
+		satellite_use(bc->satellite);
 	if (b->conf.set == 0)
 		b->conf.set = time(NULL);
 	b->killed = b->replaced = b->away = 0;
@@ -1048,6 +1165,7 @@ beacon_end(struct beacon *b)
 int
 beacon_kill(const char *name)
 {
+	struct aprs_position p;
 	struct beacon *b;
 	int i, left = 0;
 
@@ -1061,7 +1179,8 @@ beacon_kill(const char *name)
 	b->killed = 1;
 	/* One that is out of range may have been sent as killed already. */
 	beacon_end(b);
-	for (i = 0; i < BEACON_NSLOTS; i++)
+	/* Nor was a satellite that has no elements ever sent. */
+	for (i = 0; i < BEACON_NSLOTS && beacon_where(b, &p); i++)
 		if (b->slots[i].active)
 			left = 1;
 	if (!left)
@@ -1234,9 +1353,12 @@ beacon_taken(const char *src, const struct aprs_packet *pkt)
 {
 	struct beacon *b;
 	struct beacon_other o;
+	double km;
 
 	if ((b = beacon_find(BEACON_OBJECT, pkt->name)) == NULL ||
 	    b->conf.kind == OBJECT_PERMANENT || engine_own_call(src))
+		return;
+	if (b->conf.satellite[0] != '\0' && beacon_held(b, &km) != HOLD_NONE)
 		return;
 	beacon_heard(&o, src, pkt, getmonotime());
 	if (!b->replaced && !b->killed &&
@@ -1244,9 +1366,11 @@ beacon_taken(const char *src, const struct aprs_packet *pkt)
 	    beacon_not_yet(b, &o)))
 		return;
 	if (!b->replaced)
-		log_info("object %s %s by %s, not sent any more", pkt->name,
+		log_info("object %s %s by %s, not sent any more%s", pkt->name,
 		    !pkt->alive ? "killed" : !pkt->permanent &&
-		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src);
+		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src,
+		    b->conf.satellite[0] != '\0' && beacon_limit(&b->conf) !=
+		    0 ? " on this pass" : "");
 	if (b->killed || (b->conf.managed && !pkt->alive))
 		beacon_forget(b);
 	else {
@@ -1329,7 +1453,7 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 			when = APRS_TIME_PERM;
 		else if (b->killed || b->away)
 			when = b->killed_time;
-		else if (bc->kind == OBJECT_MOBILE)
+		else if (bc->kind == OBJECT_MOBILE && bc->satellite[0] == '\0')
 			when = bc->set;
 		else
 			when = time(NULL);

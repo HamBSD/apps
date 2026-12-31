@@ -1162,9 +1162,24 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		snprintf(buf, sizeof(buf), "adopted from %s", cb->from);
 		add_note(note, sizeof(note), buf);
 	}
+	if (cb->satellite[0] != '\0') {
+		snprintf(buf, sizeof(buf), "satellite %s", cb->satellite);
+		add_note(note, sizeof(note), buf);
+	}
 	if (cb->hold == HOLD_FAR) {
 		snprintf(buf, sizeof(buf), "out of range: %dkm, limit %dkm",
 		    cb->km, cb->limit_km);
+		add_note(note, sizeof(note), buf);
+		if (cb->back != 0) {
+			snprintf(buf, sizeof(buf), "back in %s", fmt_age(now,
+			    cb->back > now ? cb->back : now));
+			add_note(note, sizeof(note), buf);
+		}
+	} else if (cb->hold == HOLD_ELEMENTS)
+		add_note(note, sizeof(note), "no elements for it");
+	else if (cb->hold == HOLD_ELEMENTS_OLD) {
+		snprintf(buf, sizeof(buf), "elements are %d days old",
+		    cb->days);
 		add_note(note, sizeof(note), buf);
 	} else if (cb->hold == HOLD_UNKNOWN)
 		add_note(note, sizeof(note), "our own position is not known");

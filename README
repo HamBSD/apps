@@ -6,8 +6,8 @@ Amateur packet radio for OpenBSD:
  - aprsd, an APRS station, digipeater and IGate. See aprsd(8), aprsd.conf(5) and
    aprsctl(8).
 
- - satpredict, which lists the passes of satellites, and shows their orbits. See
-   satpredict(1).
+ - satpredict, which predicts the passes of satellites, and downloads the orbits
+   that aprsd uses. See satpredict(1).
 
  - ipaxd, which carries IPv4 over AX.25. See ipaxd(8), ipaxd.conf(5) and
    ipaxctl(8).
@@ -61,6 +61,7 @@ The rest is part of the engine:
 	gate.c		what is gated, each way
 	beacon.c	our own position, status and objects
 	object.c	changes to our objects, from aprsctl
+	satellite.c	predicted positions of satellites, for objects
 	manager.c	which objects of other stations are adopted
 	match.c		which packets a line of aprsd.conf is for
 	gps.c		our position, from a GPS receiver
@@ -158,9 +159,10 @@ if they are running, and then:
 	# make install
 	# install -m 555 etc/rc.d/aprsd etc/rc.d/ipaxd /etc/rc.d/
 
-make install does not install a configuration. etc/aprsd.conf and etc/ipaxd.conf
-are ones to start from. The scripts in chat/ are installed in
-/usr/local/share/ham.
+make install does not install a configuration. etc/aprsd.conf, etc/ipaxd.conf
+and etc/satpredict.conf are ones to start from. The scripts in chat/ are
+installed in /usr/local/share/ham. The orbits that satpredict downloads go in
+/var/db/satpredict, which is made too.
 
 Making changes
 --------------

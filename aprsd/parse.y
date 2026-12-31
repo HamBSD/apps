@@ -296,7 +296,7 @@ typedef struct {
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
 %token	OBJECTMANAGER ADOPT ONCALL DISABLE
-%token	POSITION NMEA SENSOR COMMENT STATUS
+%token	POSITION NMEA SENSOR SATELLITE COMMENT STATUS
 %token	ALTITUDE NOALTITUDE SMARTBEACONING FAST EVERY TURN
 %token	MAXERROR
 %token	ERROR
@@ -932,6 +932,15 @@ blockopt	: POSITION STRING STRING {
 				YYERROR;
 			pb->bc.fallback = 1;
 		} optaltitude optsymbol
+		| POSITION SATELLITE STRING {
+			int r;
+
+			r = block_text(B_POSITION, "position", $3,
+			    pb->bc.satellite, sizeof(pb->bc.satellite));
+			free($3);
+			if (r == -1)
+				YYERROR;
+		} optsymbol
 		| POSITION SENSOR STRING {
 			int r;
 
@@ -1407,6 +1416,7 @@ lookup(char *s)
 		{ "queue",		QUEUE },
 		{ "receive-only",	RECEIVEONLY },
 		{ "restricted",		RESTRICTED },
+		{ "satellite",		SATELLITE },
 		{ "sensor",		SENSOR },
 		{ "server",		SERVER },
 		{ "smartbeaconing",	SMARTBEACONING },
@@ -2759,6 +2769,10 @@ block_end(void)
 	}
 	switch (pb->kind) {
 	case BLK_BEACON:
+		if (pb->bc.satellite[0] != '\0') {
+			yyerror("only objects follow a satellite");
+			return -1;
+		}
 		if (!has_pos && !(pb->set & B_STATUS)) {
 			yyerror("beacon needs a position or a status");
 			return -1;

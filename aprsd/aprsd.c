@@ -19,11 +19,15 @@
 
 #include <sys/types.h>
 #include <sys/socket.h>
+#include <sys/stat.h>
+#include <sys/time.h>
 #include <sys/wait.h>
 
+#include <dirent.h>
 #include <err.h>
 #include <errno.h>
 #include <event.h>
+#include <fcntl.h>
 #include <grp.h>
 #include <imsg.h>
 #include <pwd.h>
@@ -37,7 +41,10 @@
 #include "aprsd.h"
 #include "control.h"
 #include "log.h"
+#include "orbit.h"
 #include "ucom.h"
+
+#define ELEMENTS_TIME	60	/* seconds between looks for a new file */
 
 static __dead void	 usage(void);
 static void		 parent_sig_handler(int, short, void *);
@@ -45,7 +52,9 @@ static void		 parent_dispatch(int, short, void *);
 static pid_t		 start_child(void (*)(int, int, struct passwd *),
 			    int, int, struct passwd *, int, int);
 static void		 send_config(struct aprsd_conf *);
-static void	 attach_gps(struct aprsd_conf *);
+static void		 attach_gps(struct aprsd_conf *);
+static int		 follows_satellites(const struct aprsd_conf *);
+static void		 send_elements(int, short, void *);
 static __dead void	 parent_shutdown(void);
 
 static struct imsgev	*iev_port;
@@ -60,6 +69,7 @@ static const char	*sockname = APRSD_SOCKET;
 static int		 ctl_fd = -1;
 static char		 rsockname[CONTROL_PATH_MAX];	/* or "" */
 static int		 rctl_fd = -1;
+static struct event	 ev_elements;
 
 static int		 pipe_parent_port[2] = { -1, -1 };
 static int		 pipe_parent_engine[2] = { -1, -1 };
@@ -87,8 +97,8 @@ usage(void)
  * aprsd: an APRS station and IGate. The parent reads the configuration, opens
  * the listening sockets, starts the port, engine, APRS-IS and clients
  * processes, and attaches the GPS receiver.
- * Then it opens ttys when the port process asks, until there is a signal or
- * one of them exits.
+ * Then it opens ttys when the port process asks, and new elements of satellites
+ * for the engine, until there is a signal or one of them exits.
  */
 int
 main(int argc, char *argv[])
@@ -98,7 +108,7 @@ main(int argc, char *argv[])
 	struct group		*gr;
 	struct passwd		*pw;
 	const char		*conffile = APRSD_CONF;
-	int			 ch, debug = 0, noaction = 0, ttys;
+	int			 ch, debug = 0, noaction = 0, satellites, ttys;
 	int			 verbose = 0;
 
 	log_init(1, LOG_DAEMON);	/* log to stderr until daemonized */
@@ -255,12 +265,23 @@ main(int argc, char *argv[])
 
 	attach_gps(conf);
 	send_config(conf);
+	satellites = follows_satellites(conf);
 	free_config(conf);
+	/* If this is made later, unveil(2) hides the files in it. */
+	if (satellites && access(ELEMENTS_DIR, R_OK | X_OK) == -1) {
+		log_warn("satellites are not sent: run \"satpredict update\" "
+		    "and restart aprsd: %s", ELEMENTS_DIR);
+		satellites = 0;
+	}
+	if (satellites) {
+		evtimer_set(&ev_elements, send_elements, NULL);
+		send_elements(-1, 0, NULL);
+	}
 
 	/*
 	 * Send the configuration, and the listening sockets with it, before
 	 * dropping sendfd. From here on the parent only waits for its
-	 * children, and opens ttys for the port process.
+	 * children, and opens ttys and elements for them.
 	 */
 	if (imsgbuf_flush(&iev_port->ibuf) == -1 ||
 	    imsgbuf_flush(&iev_engine->ibuf) == -1 ||
@@ -270,12 +291,15 @@ main(int argc, char *argv[])
 	ttys = tnc_pin_ttys();
 	/* The only files the parent touches again. */
 	tnc_unveil();
+	if (satellites && unveil(ELEMENTS_DIR, "r") == -1)
+		fatal("unveil %s", ELEMENTS_DIR);
 	if (rsockname[0] != '\0' && unveil(rsockname, "c") == -1)
 		fatal("unveil %s", rsockname);
 	if (unveil(sockname, "c") == -1 || unveil(NULL, NULL) == -1)
 		fatal("unveil");
 	if (pledge(ttys ? "stdio rpath wpath cpath proc sendfd tty" :
-	    "stdio proc cpath", NULL) == -1)
+	    satellites ? "stdio rpath cpath proc sendfd" : "stdio cpath proc",
+	    NULL) == -1)
 		fatal("pledge");
 
 	event_dispatch();
@@ -421,6 +445,67 @@ attach_gps(struct aprsd_conf *conf)
 		return;
 	}
 	log_info("%s: attached to %s", bc->sensor, path);
+}
+
+static int
+follows_satellites(const struct aprsd_conf *conf)
+{
+	const struct beacon_conf *bc;
+
+	TAILQ_FOREACH(bc, &conf->beacons, entry)
+		if (bc->satellite[0] != '\0')
+			return 1;
+	return 0;
+}
+
+/* Give the engine the elements of satellites, if any file is new. */
+static void
+send_elements(int unused, short event, void *arg)
+{
+	static unsigned long long last;
+	static int first = 1, gone;
+	struct timeval tv = { ELEMENTS_TIME, 0 };
+	struct stat sb;
+	unsigned long long sum = 0;
+	const char *name;
+	DIR *d;
+	int fd, i, n = 0, fds[ELEMENTS_MAX_FILES];
+
+	evtimer_add(&ev_elements, &tv);
+	if ((d = opendir(ELEMENTS_DIR)) == NULL) {
+		if (!gone)
+			log_warn("%s", ELEMENTS_DIR);
+		gone = 1;
+		return;
+	}
+	gone = 0;
+	while (n < ELEMENTS_MAX_FILES && (name = orbit_file(d)) != NULL) {
+		if ((fd = openat(dirfd(d), name, O_RDONLY | O_NONBLOCK |
+		    O_CLOEXEC)) == -1)
+			continue;
+		if (fstat(fd, &sb) == -1 || !S_ISREG(sb.st_mode) ||
+		    sb.st_size > ELEMENTS_MAX_SIZE) {
+			close(fd);
+			continue;
+		}
+		/* Whatever order they come in, this changes if any does. */
+		sum += (sb.st_ino * 31 + sb.st_mtim.tv_sec) * 1000003ULL +
+		    sb.st_mtim.tv_nsec + sb.st_size;
+		fds[n++] = fd;
+	}
+	closedir(d);
+	if (!first && sum == last) {
+		for (i = 0; i < n; i++)
+			close(fds[i]);
+		return;
+	}
+	first = 0;
+	last = sum;
+	imsg_compose_event(iev_engine, IMSG_ELEMENTS_START, 0, 0, -1, NULL, 0);
+	for (i = 0; i < n; i++)
+		imsg_compose_event(iev_engine, IMSG_ELEMENTS, 0, 0, fds[i],
+		    NULL, 0);
+	imsg_compose_event(iev_engine, IMSG_ELEMENTS_END, 0, 0, -1, NULL, 0);
 }
 
 static void

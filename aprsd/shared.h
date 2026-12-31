@@ -69,8 +69,12 @@ enum object_kind {
 enum beacon_hold {
 	HOLD_NONE,
 	HOLD_FAR,			/* it is out of range */
-	HOLD_UNKNOWN			/* or may be: we are not placed */
+	HOLD_UNKNOWN,			/* or may be: we are not placed */
+	HOLD_ELEMENTS,			/* its satellite has no elements */
+	HOLD_ELEMENTS_OLD
 };
+
+#define SATELLITE_NAME_MAX	32	/* with the NUL */
 
 /* The longest to give an object to another station for, and the default. */
 #define OBJECT_GIVE_HOURS	9

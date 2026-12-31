@@ -203,6 +203,9 @@ enum imsg_type {
 	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
 				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
+	IMSG_ELEMENTS_START,	/* parent -> engine: files follow, or none */
+	IMSG_ELEMENTS,		/* parent -> engine: fd of a file */
+	IMSG_ELEMENTS_END,	/* parent -> engine: those were all */
 	IMSG_CONF_FILTER,	/* parent -> engine: struct match */
 	IMSG_CONF_ADOPT,	/* parent -> engine: struct match, id = 1
 				   if it is for what we are asked to adopt */

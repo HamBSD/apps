@@ -47,6 +47,8 @@
 predicts when satellites pass over a location, and shows their orbits.
 It works these out from files containing SGP4 orbital elements, which it can
 also download and refresh from a remote server.
+.Xr aprsd 8
+can use the same files.
 .Pp
 The options are as follows:
 .Bl -tag -width Ds
@@ -98,9 +100,9 @@ when it is highest (EL).
 A pass that is under way is included.
 Hills, buildings and refraction are not accounted for.
 .It Cm show Ar satellite
-Show the elements of a satellite, and the point on the ground that it is over
-now.
-If the location of the station is known, also show where the satellite is from
+Show the elements of a satellite, and the point on the ground that it is
+predicted to be over now.
+If the location of the station is known, also show its predicted position from
 there, and the next pass within 10 days.
 .It Cm update Op Fl f Ar file
 Download new elements with
@@ -160,7 +162,7 @@ If a satellite is in several files, the newest elements are used.
 Downloads removed from the configuration will not delete the latest download, so
 this will need to be removed manually to remove the stale data.
 .Pp
-Positions are worked out with the SGP4 model.
+Positions are predicted with the SGP4 model.
 Orbits of 225 minutes or more are listed, but passes cannot be worked out for
 them as they require additional calculations to account for the gravity of the
 sun and moon.
@@ -198,7 +200,9 @@ List the good passes of two satellites in the next two days:
 $ satpredict -l IO87we passes -h 48 -m 20 ISS SO-50
 .Ed
 .Sh SEE ALSO
-.Xr ftp 1
+.Xr ftp 1 ,
+.Xr aprsd.conf 5 ,
+.Xr aprsd 8
 .Sh STANDARDS
 .Rs
 .%T Orbit Data Messages

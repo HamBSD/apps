@@ -206,6 +206,17 @@ test_options(void)
 	CHECK(bc->under_km == 0 && bc->over_km == 9);
 	free_config(conf);
 
+	/* Satellites. */
+	conf = good(BASE("object mobile \"SO-50\" {\nposition satellite "
+	    "\"SO-50\" symbol \"\\S\"\ntransmit every 1m\n}\n"
+	    "object \"A\" {\nposition satellite \"25544\"\nsymbol \"\\S\"\n}"));
+	bc = TAILQ_FIRST(&conf->beacons);
+	CHECK_STR(bc->satellite, "SO-50");
+	CHECK(bc->symtable == '\\' && bc->symcode == 'S');
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK_STR(bc->satellite, "25544");
+	free_config(conf);
+
 	/* The kind of an object, which its name may look like. */
 	conf = good(BASE("object permanent \"GB3AA\" {\n" POS "}\n"
 	    "object temporary \"mobile\" {\n" POS "}\n"
@@ -998,6 +1009,12 @@ test_mistakes(void)
 	    "transmit every given twice");
 	bad(BASE("beacon {\n" POS "transmit every 1m\n}"),
 	    "only objects take transmit every");
+	bad(BASE("beacon {\nposition satellite \"ISS\" symbol \"/>\"\n}"),
+	    "only objects follow a satellite");
+	bad(BASE("object permanent \"ISS\" {\nposition satellite \"ISS\" "
+	    "symbol \"/>\"\n}"), "only temporary and mobile objects");
+	bad(BASE("object \"ISS\" {\n" POS "position satellite \"ISS\"\n}"),
+	    "position given twice");
 	bad(BASE("transmit distance under 100km"), "syntax error");
 	bad(BASE("beacon {\n" POS "transmit distance over 1km\n}"),
 	    "only objects take transmit distance");

@@ -1171,8 +1171,8 @@ As above, for this block only.
 An object, named with 1 to 9 printable characters, the last of which is not a
 space.
 It needs a
-.Ic position
-and takes a
+.Ic position ,
+which may be that of a satellite, and takes a
 .Ic comment ,
 .Ic transmit on ,
 .Ic transmit via ,
@@ -1215,9 +1215,11 @@ block.
 Either may move.
 When the object is a tenth beyond that, it is sent as killed so that others
 take it off their maps, but this station keeps it, and sends it again once it
-is back in range.
+meets the limit itself.
 Both go out at once, even with
 .Ic transmit every .
+See also
+.Sx Satellites .
 It is not sent while the station's own position is not known, as when a GPS
 receiver has no fix.
 Both can be on one line:
@@ -1390,12 +1392,63 @@ if that is longer.
 Positions, courses and speeds are rounded when they are sent, so a small
 distance causes extra reports even on a straight road.
 500m suits a car, and 100m a bicycle or a walker.
+.Ss Satellites
+In the block of a temporary or mobile object,
+.Pp
+.Dl position satellite Ar name Op Ic symbol Ar symbol
+.Pp
+puts the object at the point on the ground that a satellite is predicted to be
+above, each time that the object is sent.
+With
+.Ic transmit distance under ,
+others nearby are told of the satellite while it passes, and its comment can say
+how to work it:
+.Bd -literal -offset indent
+object mobile "ISS" {
+	position satellite "ISS" symbol "\eS"
+	comment "APRS 437.825MHz via ARISS"
+	transmit via "RFONLY"
+	transmit distance under 1400km every 1m
+}
+.Ed
+.Pp
+A satellite 400km up rises for a station when it is about 2200km away, and is
+10 degrees above the horizon at about 1400km.
+For one 700km up these are 2900km and 1900km.
+.Pp
+.Ar name
+is that of the satellite in
+.Pa /var/db/satpredict ,
+in any case, or its catalogue number in quotes.
+The files there have the elements of orbits.
+.Xr satpredict 1
+downloads them, and says how to keep them up to date.
+It also lists the names, and the passes to expect.
+.Xr aprsd 8
+notices new files within a minute, but the directory has to be there when it
+starts.
+The satellite is not sent if it is not in any of them, or if its elements are
+more than 14 days old.
+Satellites that take 225 minutes or more for an orbit are not supported.
+This is only a prediction, and requires an accurate clock, which may be achieved
+using
+.Xr ntpd 8 .
+.Pp
+Other stations may send an object of the same name.
+If one is heard while the satellite is in range, this station leaves the object
+to it for the rest of that pass, and sends it again on the next.
+At other times it is ignored.
+An object with no
+.Ic transmit distance
+stays with the other station, as any object does.
 .Sh FILES
 .Bl -tag -width "/usr/local/share/ham" -compact
 .It Pa /etc/aprsd.conf
 Default configuration file.
 .It Pa /usr/local/share/ham
 Chat scripts for some TNCs.
+.It Pa /var/db/satpredict/*.kvn
+Elements of satellites.
 .El
 .Sh EXAMPLES
 A simulated channel for programs on the same machine, with no radio:
@@ -1497,6 +1550,7 @@ object "NET" {
 .Ed
 .Sh SEE ALSO
 .Xr cu 1 ,
+.Xr satpredict 1 ,
 .Xr cua 4 ,
 .Xr nmea 4 ,
 .Xr tty 4 ,

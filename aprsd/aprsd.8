@@ -185,11 +185,16 @@ Both use the port's path for messages from APRS-IS, which is described in
 .Bl -tag -width "/var/run/aprsd.sock" -compact
 .It Pa /etc/aprsd.conf
 Default configuration file.
+.It Pa /var/db/satpredict/*.kvn
+Elements of satellites, for objects that follow one.
+.Xr satpredict 1
+downloads them.
 .It Pa /var/run/aprsd.sock
 Default control socket, for
 .Xr aprsctl 8 .
 .El
 .Sh SEE ALSO
+.Xr satpredict 1 ,
 .Xr aprsd.conf 5 ,
 .Xr aprsctl 8 ,
 .Xr syslogd 8

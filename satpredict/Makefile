@@ -13,5 +13,9 @@ DPADD +=	${LIBM}
 
 BINDIR ?=	/usr/local/bin
 MANDIR ?=	/usr/local/man/man
+ELEMENTSDIR ?=	/var/db/satpredict
+
+afterinstall:
+	${INSTALL} -d -o ${BINOWN} -g ${BINGRP} -m 755 ${DESTDIR}${ELEMENTSDIR}
 
 .include <bsd.prog.mk>

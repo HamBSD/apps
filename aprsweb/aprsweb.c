@@ -363,6 +363,14 @@ page_beacons(void)
 			snprintf(buf, sizeof(buf), "out of range: %d km, "
 			    "limit %d km", cb->km, cb->limit_km);
 			cell(buf);
+			if (cb->back != 0)
+				printf(", back in %s", fmt_span(now, cb->back));
+		} else if (cb->hold == HOLD_ELEMENTS)
+			cell("no elements for its satellite");
+		else if (cb->hold == HOLD_ELEMENTS_OLD) {
+			snprintf(buf, sizeof(buf), "elements are %d days old",
+			    cb->days);
+			cell(buf);
 		} else if (cb->hold == HOLD_UNKNOWN)
 			cell("not until our own position is known");
 		else if (cb->next != 0)

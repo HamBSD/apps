@@ -284,6 +284,12 @@ One that is out of the range set with
 in
 .Xr aprsd.conf 5
 is shown with its distance, and has no next time.
+If it follows a satellite,
+.Dq back in
+is a prediction of how long it is until the satellite next meets that limit, not
+until it rises, if that is within a day.
+If the position of the satellite cannot be predicted, the reason is shown, such
+as elements that are too old.
 .It Xo
 .Cm object add
 .Op Fl f
@@ -364,6 +370,7 @@ in
 .Xr aprsd.conf 5 ,
 at its next turn.
 If it is now out of range, that is printed, and it is not sent.
+An object that follows a satellite cannot be moved, given away or adopted.
 If another station has changed the object since, its symbol and comment are kept
 as that station has them, and this station sends the object from now on.
 If another station has adopted it, this station sends the change until that has
