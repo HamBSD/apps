@@ -24,8 +24,8 @@
 reads its configuration from
 .Nm .
 The file sets the station's callsign and has a block for each port, and
-optional blocks for the connection to APRS-IS, for filters, and for what the
-station sends about itself.
+optional blocks for the connection to APRS-IS, for programs that connect to this
+station, for filters, and for what the station sends about itself.
 The order of these does not matter, except that a macro must be defined before
 it is used.
 .Pp
@@ -61,7 +61,9 @@ and
 .Ic gate from
 in the
 .Ic aprsis
-block, which may have several lines.
+and
+.Ic clients
+blocks, which may have several lines.
 .Ss Macros
 A macro is defined as
 .Ar name No = Ar value
@@ -98,9 +100,10 @@ A port, with a unique
 .Ar name
 shorter than 16 characters, other than
 .Dq self ,
-.Dq engine
+.Dq engine ,
+.Dq aprsis
 or
-.Dq aprsis .
+.Dq clients .
 .El
 .Bd -literal -offset indent
 port vhf0 {
@@ -781,11 +784,116 @@ dropped, so APRS-IS shows that the digipeater was heard.
 This suits a port that listens to a digipeater such as the one on the
 International Space Station.
 .El
+.Ss Clients
+A
+.Ic clients
+block makes
+.Xr aprsd 8
+an APRS-IS server for programs such as Xastir, so that they show what this
+station hears and what it gets from APRS-IS, over one connection.
+They can only listen for now: a packet that a client sends is ignored, and this
+is logged.
+.Pp
+That includes the acknowledgements that a program sends for the messages it
+shows, so the sender keeps trying.
+Turn transmitting off in the program, which in Xastir is
+.Dq Allow Transmitting
+in the settings of the interface, of the type
+.Dq Internet Server .
+.Bd -literal -offset indent
+clients {
+	listen 192.0.2.1 14580
+	passcode "$2b$10$abcdefghijklmnopqrstuv..."
+	allow "N0CALL*"
+	gate from { vhf0, engine }
+	gate from aprsis type { message, object }
+}
+.Ed
+.Pp
+The options are:
+.Bl -tag -width Ds
+.It Ic listen Oo Ar address Oc Ar port
+Accept connections to
+.Ar address
+and TCP
+.Ar port .
+The
+.Ar address
+is a numeric IPv4 or IPv6 address, and defaults to 127.0.0.1.
+APRS-IS servers use port 14580.
+This is required.
+.It Ic passcode Ar hash | Ic aprsis
+What a client has to log in with, which is required.
+.Ar hash
+is a bcrypt hash of a passcode of your own, of up to 72 characters without
+spaces, made with:
+.Bd -literal -offset indent
+$ encrypt -b a -p
+.Ed
+.Pp
+Some programs limit its length: Xastir takes no more than 20 characters.
+.Pp
+With
+.Ic aprsis
+instead, it is the APRS-IS passcode for the client's callsign, for programs that
+accept no other.
+Anyone can work that out, so
+.Ic allow
+is then required.
+.Pp
+APRS-IS has no encryption, so the passcode can be read on the network.
+Do not use it for anything else, and do not let an untrusted network reach the
+.Ar port .
+.It Ic allow Ar callsign | Brq Ar callsign ...
+The callsigns that clients may log in with, which are patterns like those of
+.Ic source
+in
+.Sx Matching packets .
+By default a client may use any.
+None can use
+.Ic mycall
+or the
+.Ic callsign
+of a port.
+Give each program an SSID of its own.
+.It Xo
+.Ic gate from Ar port | Brq Ar port ...
+.Op Ar match ...
+.Xc
+Send clients the packets from these ports, which may include
+.Ic aprsis ,
+and
+.Ic engine
+for those that this station sends itself, such as its beacons and messages.
+There may be up to 32 of these lines, and what they match is described in
+.Sx Matching packets .
+A packet that matches any of them is sent, and without one clients see nothing.
+.El
+.Pp
+All clients see the same.
+A server-side filter that a program asks for is ignored.
+.Pp
+Packets are sent as they came, with the path that they were heard with.
+One that is heard again from a digipeater is sent again.
+NOGATE and RFONLY only keep a packet off APRS-IS, so clients see those that have
+them.
+One of the station's own that is sent on several ports and to APRS-IS at about
+the same time is sent to clients once.
+Without
+.Ic engine ,
+the station appears on their maps only if a port hears it from a digipeater.
+.Pp
+A client that does not log in within 30 seconds, or is refused, is disconnected,
+and so is one that stops reading what it is sent.
+At most 32 may be connected.
+.Pp
+Turn off any IGate that the program has, and its own connection to APRS-IS, or
+packets take two routes.
 .Ss Filters
 Rules in a
 .Ic filter
-block stop packets from being sent on a port or to APRS-IS, whether they are
-digipeated, gated or the station's own.
+block stop packets from being sent on a port, to APRS-IS or to clients, whether
+they are digipeated, gated or the station's own.
 .Bd -literal -offset indent
 filter {
 	# Keep VHF objects, and anything far away, off a slow channel.
@@ -821,7 +929,9 @@ Without
 the rule covers packets from anywhere, including the station's own.
 .It Ic to Ar port | Brq Ar port ...
 The packet is to be sent on one of these ports, which may include
-.Ic aprsis .
+.Ic aprsis
+and
+.Ic clients .
 Without
 .Ic to ,
 the rule covers them all.

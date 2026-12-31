@@ -29,6 +29,7 @@
 #define MATCH_KM_MAX		20000	/* about half way round the Earth */
 
 /* What is not a port but may be named like one; ports have lower ids. */
+#define MATCH_CLIENTS		29
 #define MATCH_APRSIS		30
 #define MATCH_ENGINE		31	/* our own packets */
 

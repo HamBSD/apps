@@ -83,6 +83,8 @@ static char	*symget(const char *);
 static int	 set_socket(const char *);
 static int	 port_begin(const char *);
 static int	 port_opt(int, const char *);
+static int	 parse_addr(const char *, long long, int,
+		    struct sockaddr_storage *);
 static int	 port_addr(enum port_type, const char *, long long);
 static int	 port_device(const char *);
 static int	 port_init(const char *);
@@ -90,7 +92,7 @@ static int	 port_end(void);
 static void	 line_begin(void);
 static int	 digi_alias(const char *);
 static int	 digi_end(void);
-static int	 gate_end(struct port_conf *);
+static int	 gate_end(int);
 static void	 finish_ports(void);
 static int	 finish_digis(void);
 struct pline_head;
@@ -114,6 +116,10 @@ static int	 parse_unit(const char *, const char *, long long, long long,
 static int	 check_text(const char *, const char *, size_t);
 static int	 aprsis_opt(int, const char *);
 static int	 finish_aprsis(void);
+static int	 clients_begin(void);
+static int	 clients_opt(int, const char *);
+static int	 clients_end(void);
+static void	 finish_clients(void);
 static void	 block_begin(int, const char *);
 static void	 block_copy(char *, const char *, size_t);
 static int	 block_opt(int, const char *);
@@ -129,7 +135,6 @@ static int	 resolve_ports(const struct plist *, int, int,
 struct pblock;
 static struct beacon_conf block_conf(const struct pblock *, enum beacon_type);
 static int	 add_beacon(struct pblock *, enum beacon_type, int *);
-static int	 aprsis_passcode(const struct ax25_addr *);
 
 /* The port block being parsed, and what it has given so far. */
 #define P_PROTOCOL	0x01
@@ -154,7 +159,8 @@ static int		 port_set;
 static int		 port_serial;	/* its protocol is kiss-serial */
 
 /* A list of port names, resolved once all ports are known. */
-#define PLIST_MAX	(APRSD_MAX_PORTS + 2)	/* and aprsis and engine */
+#define PLIST_MAX	(APRSD_MAX_PORTS + 3)	/* and aprsis, clients
+						   and engine */
 struct plist {
 	char			 names[PLIST_MAX][APRSD_PORT_NAME_MAX];
 	int			 n;
@@ -179,12 +185,13 @@ static const char	*field_names[] = {
 };
 
 /*
- * The digipeat and gate lines of all ports and of the aprsis block. Their
- * ports are worked out in the same way.
+ * The digipeat and gate lines of all ports, and the gate lines of the aprsis
+ * and clients blocks. Their ports are worked out in the same way.
  */
 struct pline {
 	TAILQ_ENTRY(pline)	 entry;
-	struct port_conf	*port;		/* NULL in the aprsis block */
+	struct port_conf	*port;		/* or NULL */
+	int			 to;		/* by id, for a gate line */
 	struct pmatch		 pm;
 	struct digi_rule	 digi;
 	struct gate_rule	 gate;
@@ -197,6 +204,7 @@ static struct pline	 pl;			/* being parsed */
 static int		 port_ndigi;		/* in the port block */
 static int		 port_ngates;
 static int		 aprsis_ngates;
+static int		 clients_ngates;
 
 /* The object-manager block: its rules are parsed like those of a filter. */
 static struct padopt {
@@ -213,6 +221,7 @@ static int		 manager_via;
 #define PL_TX		0x01		/* only ports we can send on */
 #define PL_APRSIS	0x02		/* also aprsis */
 #define PL_ENGINE	0x04		/* also engine */
+#define PL_CLIENTS	0x08		/* also clients */
 
 static int		 passcode_please;
 
@@ -223,6 +232,12 @@ static int		 passcode_please;
 #define I_NETTIME	0x08
 #define I_NOUPLOAD	0x10
 static int		 aprsis_opts;
+
+/* What the clients block has given so far. */
+#define C_LISTEN	0x01
+#define C_PASSCODE	0x02
+#define C_ALLOW		0x04
+static int		 clients_opts;
 
 /*
  * Beacon blocks as parsed: port names are resolved, and the ports of the
@@ -277,6 +292,7 @@ typedef struct {
 %token	BLOCK TO TYPE NAME SOURCE ADDRESSEE PATH DISTANCE OVER UNDER
 %token	DIRECT DIGIPEATED DELAY
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
+%token	CLIENTS ALLOW
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
 %token	OBJECTMANAGER ADOPT ONCALL DISABLE
@@ -376,6 +392,13 @@ main		: MYCALL STRING {
 			conf->aprsis.passcode = -1;
 			conf->aprsis.net_time = NET_TIME_DEFAULT;
 		} '{' optnl aprsisopts_l '}'
+		| CLIENTS {
+			if (clients_begin() == -1)
+				YYERROR;
+		} '{' optnl clientsopts_l '}' {
+			if (clients_end() == -1)
+				YYERROR;
+		}
 		| FILTER '{' optnl filterrules_l '}'
 		| TRANSMIT {
 			block_begin(BLK_TRANSMIT, NULL);
@@ -605,7 +628,7 @@ portopt		: PROTOCOL KISSTCP {
 			curport->npath = via_npath;
 		}
 		| GATE { line_begin(); } gateopts {
-			if (gate_end(curport) == -1)
+			if (gate_end(curport->id) == -1)
 				YYERROR;
 		}
 		| DIGIPEAT { line_begin(); } digihop digiopts {
@@ -1178,7 +1201,61 @@ aprsisopt	: SERVER STRING optisport {
 			conf->aprsis.no_upload = 1;
 		}
 		| GATE { line_begin(); } gateopts {
-			if (gate_end(NULL) == -1)
+			if (gate_end(MATCH_APRSIS) == -1)
+				YYERROR;
+		}
+		;
+
+clientsopts_l	: clientsopts_l clientsopt nl
+		| clientsopt optnl
+		;
+
+clientsopt	: LISTEN optaddr NUMBER {
+			int r;
+
+			r = clients_opt(C_LISTEN, "listen");
+			if (r == 0)
+				r = parse_addr($2, $3, 1,
+				    &conf->clients.listen);
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| PASSCODE STRING {
+			int r;
+
+			r = clients_opt(C_PASSCODE, "passcode");
+			if (r == 0 && !login_hash_valid($2)) {
+				yyerror("passcode must be aprsis, or a hash "
+				    "from encrypt -b a");
+				r = -1;
+			}
+			if (r == 0)
+				strlcpy(conf->clients.hash, $2,
+				    sizeof(conf->clients.hash));
+			free($2);
+			if (r == -1)
+				YYERROR;
+		}
+		| PASSCODE NUMBER {
+			yyerror("passcode must be aprsis, or a hash from "
+			    "encrypt -b a");
+			YYERROR;
+		}
+		| PASSCODE APRSIS {
+			if (clients_opt(C_PASSCODE, "passcode") == -1)
+				YYERROR;
+		}
+		| ALLOW {
+			if (clients_opt(C_ALLOW, "allow") == -1)
+				YYERROR;
+			line_begin();
+			pm_field = FIELD_SOURCE;
+		} patterns {
+			conf->clients.allow = pm.rule;
+		}
+		| GATE { line_begin(); } gateopts {
+			if (gate_end(MATCH_CLIENTS) == -1)
 				YYERROR;
 		}
 		;
@@ -1218,6 +1295,10 @@ portname	: STRING {
 		}
 		| APRSIS {
 			if (add_port("aprsis") == -1)
+				YYERROR;
+		}
+		| CLIENTS {
+			if (add_port("clients") == -1)
 				YYERROR;
 		}
 		;
@@ -1270,12 +1351,14 @@ lookup(char *s)
 		{ "addressee",		ADDRESSEE },
 		{ "adopt",		ADOPT },
 		{ "alias",		ALIAS },
+		{ "allow",		ALLOW },
 		{ "altitude",		ALTITUDE },
 		{ "aprsis",		APRSIS },
 		{ "batch",		BATCH },
 		{ "beacon",		BEACON },
 		{ "block",		BLOCK },
 		{ "callsign",		CALLSIGN },
+		{ "clients",		CLIENTS },
 		{ "comment",		COMMENT },
 		{ "connect",		CONNECT },
 		{ "delay",		DELAY },
@@ -1637,7 +1720,7 @@ port_begin(const char *name)
 		return -1;
 	}
 	if (strcmp(name, "self") == 0 || strcmp(name, "engine") == 0 ||
-	    strcmp(name, "aprsis") == 0) {
+	    strcmp(name, "aprsis") == 0 || strcmp(name, "clients") == 0) {
 		yyerror("a port cannot be named %s", name);
 		return -1;
 	}
@@ -1679,15 +1762,15 @@ port_opt(int opt, const char *what)
 	return 0;
 }
 
+/* Get a socket address, by default on this machine. */
 static int
-port_addr(enum port_type type, const char *addr, long long portnum)
+parse_addr(const char *addr, long long portnum, int listening,
+    struct sockaddr_storage *ss)
 {
 	struct addrinfo hints, *res;
 	char serv[16];
 	int error;
 
-	if (port_opt(P_ADDR, "connect or listen") == -1)
-		return -1;
 	if (portnum < 1 || portnum > 65535) {
 		yyerror("invalid TCP port %lld", portnum);
 		return -1;
@@ -1697,20 +1780,30 @@ port_addr(enum port_type type, const char *addr, long long portnum)
 	hints.ai_family = AF_UNSPEC;
 	hints.ai_socktype = SOCK_STREAM;
 	hints.ai_flags = AI_NUMERICHOST | AI_NUMERICSERV;
-	if (type == PORT_KISS_TCP_LISTEN)
+	if (listening)
 		hints.ai_flags |= AI_PASSIVE;
 	snprintf(serv, sizeof(serv), "%lld", portnum);
 	if (addr == NULL)
 		addr = "127.0.0.1";
 	if ((error = getaddrinfo(addr, serv, &hints, &res)) != 0) {
 		yyerror("invalid %s address %s: %s",
-		    type == PORT_KISS_TCP_LISTEN ? "listen" : "connect",
-		    addr, gai_strerror(error));
+		    listening ? "listen" : "connect", addr,
+		    gai_strerror(error));
 		return -1;
 	}
-	curport->tnc.type = type;
-	memcpy(&curport->tnc.ss, res->ai_addr, res->ai_addrlen);
+	memcpy(ss, res->ai_addr, res->ai_addrlen);
 	freeaddrinfo(res);
+	return 0;
+}
+
+static int
+port_addr(enum port_type type, const char *addr, long long portnum)
+{
+	if (port_opt(P_ADDR, "connect or listen") == -1 ||
+	    parse_addr(addr, portnum, type == PORT_KISS_TCP_LISTEN,
+	    &curport->tnc.ss) == -1)
+		return -1;
+	curport->tnc.type = type;
 	return 0;
 }
 
@@ -1834,17 +1927,39 @@ digi_end(void)
 	    DIGI_RULES_MAX);
 }
 
-/* The end of a gate line, in a port or, without one, the aprsis block. */
+/* The end of a gate line. to is the port, MATCH_APRSIS or MATCH_CLIENTS. */
 static int
-gate_end(struct port_conf *port)
+gate_end(int to)
 {
 	const struct match *r = &pm.rule;
+	struct port_conf *port = curport;
+	int i, only_is;
 
 	if (pm.from.n == 0) {
 		yyerror("gate needs from");
 		return -1;
 	}
-	if (port == NULL) {
+	pl.to = to;
+	only_is = pm.from.n == 1 && strcmp(pm.from.names[0], "aprsis") == 0;
+	for (i = 0; i < pm.from.n; i++)
+		if (strcmp(pm.from.names[i], "aprsis") != 0 &&
+		    strcmp(pm.from.names[i], "engine") != 0)
+			break;
+	if (i == pm.from.n && r->heard != HEARD_NOT) {
+		yyerror("what is from %s is not heard direct or digipeated",
+		    pm.from.names[0]);
+		return -1;
+	}
+	if (to == MATCH_CLIENTS) {
+		if (pl.has_path || pl.gate.delay != 0) {
+			yyerror("clients: gate does not take via or delay "
+			    "here");
+			return -1;
+		}
+		return line_end(&pgates, NULL, "gate", &clients_ngates,
+		    GATE_RULES_MAX);
+	}
+	if (to == MATCH_APRSIS) {
 		if (pl.has_path) {
 			yyerror("aprsis: a packet is not sent there with via");
 			return -1;
@@ -1857,7 +1972,7 @@ gate_end(struct port_conf *port)
 		    GATE_RULES_MAX);
 	}
 
-	if (pm.from.n != 1 || strcmp(pm.from.names[0], "aprsis") != 0) {
+	if (!only_is) {
 		yyerror("port %s: only \"gate from aprsis\" is possible",
 		    port->name);
 		return -1;
@@ -1872,11 +1987,6 @@ gate_end(struct port_conf *port)
 	}
 	if (r->over_km != 0 || r->under_km != 0) {
 		yyerror("a message has no distance");
-		return -1;
-	}
-	if (r->heard != HEARD_NOT) {
-		yyerror("what is from aprsis is not heard direct or "
-		    "digipeated");
 		return -1;
 	}
 	port->gate_is_to_rf = 1;
@@ -1977,7 +2087,8 @@ line_before(const struct pline_head *head, const struct pline *l)
 	TAILQ_FOREACH(o, head, entry) {
 		if (o == l)
 			break;
-		if (o->port != l->port || !match_all(&o->pm.rule) ||
+		if (o->port != l->port || o->to != l->to ||
+		    !match_all(&o->pm.rule) ||
 		    o->digi.type != l->digi.type ||
 		    !ax25_addr_eq(&o->digi.alias, &l->digi.alias))
 			continue;
@@ -2045,12 +2156,17 @@ finish_gates(uint32_t *from)
 	struct gate_conf *gc;
 	const struct pline *b;
 	struct pline *l;
+	int from_flags;
 
 	*from = 0;
 	TAILQ_FOREACH(l, &pgates, entry) {
 		pc = l->port;
-		if (finish_rule(&l->pm, pc != NULL ? PL_APRSIS : PL_ANY,
-		    NULL) == -1)
+		from_flags = PL_APRSIS;
+		if (l->to == MATCH_APRSIS)
+			from_flags = PL_ANY;
+		else if (l->to == MATCH_CLIENTS)
+			from_flags |= PL_ENGINE;
+		if (finish_rule(&l->pm, from_flags, NULL) == -1)
 			return -1;
 		if ((b = line_before(&pgates, l)) != NULL) {
 			log_warnx("%s:%d: gate from: never used, as line %d "
@@ -2058,15 +2174,15 @@ finish_gates(uint32_t *from)
 			    b->pm.rule.lineno);
 			return -1;
 		}
-		if (pc == NULL)
+		if (l->to == MATCH_APRSIS)
 			*from |= l->pm.rule.from;
-		else if (!l->has_path) {
+		else if (pc != NULL && !l->has_path) {
 			memcpy(l->gate.path, pc->path, sizeof(l->gate.path));
 			l->gate.npath = pc->npath;
 		}
 		if ((gc = calloc(1, sizeof(*gc))) == NULL)
 			fatal("finish_gates");
-		gc->to = pc != NULL ? pc->id : MATCH_APRSIS;
+		gc->to = l->to;
 		gc->rule = l->gate;
 		gc->rule.match = l->pm.rule;
 		TAILQ_INSERT_TAIL(&conf->gates, gc, entry);
@@ -2119,7 +2235,12 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 			*ports |= 1U << self->id;
 			continue;
 		}
-		if ((flags & PL_ENGINE) && strcmp(l->names[i], "engine") == 0) {
+		if (strcmp(l->names[i], "engine") == 0) {
+			if (!(flags & PL_ENGINE)) {
+				log_warnx("%s:%d: engine is not possible "
+				    "here", file_name, lineno);
+				return -1;
+			}
 			*ports |= 1U << MATCH_ENGINE;
 			continue;
 		}
@@ -2130,6 +2251,20 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 				return -1;
 			}
 			*ports |= 1U << MATCH_APRSIS;
+			continue;
+		}
+		if (strcmp(l->names[i], "clients") == 0) {
+			if (!(flags & PL_CLIENTS)) {
+				log_warnx("%s:%d: clients is not possible "
+				    "here", file_name, lineno);
+				return -1;
+			}
+			if (!conf->clients_set) {
+				log_warnx("%s:%d: no clients block", file_name,
+				    lineno);
+				return -1;
+			}
+			*ports |= 1U << MATCH_CLIENTS;
 			continue;
 		}
 		TAILQ_FOREACH(pc, &conf->ports, entry)
@@ -2244,8 +2379,8 @@ finish_rule(struct pmatch *p, int from, const struct port_conf *self)
 	struct match *r = &p->rule;
 
 	if (resolve_ports(&p->from, r->lineno, from, self, &r->from) == -1 ||
-	    resolve_ports(&p->to, r->lineno, PL_APRSIS | PL_TX, NULL,
-	    &r->to) == -1)
+	    resolve_ports(&p->to, r->lineno, PL_APRSIS | PL_CLIENTS | PL_TX,
+	    NULL, &r->to) == -1)
 		return -1;
 	if (r->over_km == 0 && r->under_km == 0)
 		return 0;
@@ -2419,17 +2554,16 @@ finish_aprsis(void)
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		if (pc->gate_is_to_rf)
 			to = 1;
-	if (!conf->aprsis_set) {
-		if (to) {
-			log_warnx("%s: gate from aprsis needs an aprsis block",
-			    file_name);
-			return -1;
-		}
-		return 0;
+	if (!conf->aprsis_set && to) {
+		log_warnx("%s: gate from aprsis needs an aprsis block",
+		    file_name);
+		return -1;
 	}
 
 	if (finish_gates(&from) == -1)
 		return -1;
+	if (!conf->aprsis_set)
+		return 0;
 	if (conf->aprsis.no_upload) {
 		if (from != 0 || to ||
 		    (aprsis_opts & (I_PASSCODE | I_NETTIME))) {
@@ -2450,8 +2584,67 @@ finish_aprsis(void)
 	    sizeof(conf->aprsis.login)) == NULL)
 		fatalx("finish_aprsis: mycall");
 	if (passcode_please)
-		conf->aprsis.passcode = aprsis_passcode(&conf->mycall);
+		conf->aprsis.passcode = login_passcode(conf->aprsis.login);
 	return 0;
+}
+
+static int
+clients_begin(void)
+{
+	if (conf->clients_set) {
+		yyerror("clients block already defined");
+		return -1;
+	}
+	conf->clients_set = 1;
+	return 0;
+}
+
+/* Note an option of the clients block, which may be given once. */
+static int
+clients_opt(int opt, const char *what)
+{
+	if (clients_opts & opt) {
+		yyerror("clients: %s given twice", what);
+		return -1;
+	}
+	clients_opts |= opt;
+	return 0;
+}
+
+static int
+clients_end(void)
+{
+	const char *what = NULL;
+
+	if (!(clients_opts & C_LISTEN))
+		what = "listen";
+	else if (!(clients_opts & C_PASSCODE))
+		what = "a passcode";
+	else if (!(clients_opts & C_ALLOW) && conf->clients.hash[0] == '\0')
+		/* Anyone can work out the passcode of a callsign. */
+		what = "allow with passcode aprsis";
+	if (what != NULL) {
+		yyerror("clients needs %s", what);
+		return -1;
+	}
+	return 0;
+}
+
+/* Note the callsigns that a client may not have. The first is mycall. */
+static void
+finish_clients(void)
+{
+	struct clients_conf *cc = &conf->clients;
+	struct port_conf *pc;
+
+	if (!conf->clients_set)
+		return;
+	cc->own[cc->nown++] = conf->mycall;
+	TAILQ_FOREACH(pc, &conf->ports, entry)
+		cc->own[cc->nown++] = pc->callsign;
+	if (clients_ngates == 0)
+		log_warnx("%s: warning: clients see nothing without gate from",
+		    file_name);
 }
 
 /*
@@ -2745,26 +2938,6 @@ finish_net_times(void)
 	return 0;
 }
 
-/* The APRS-IS passcode: a hash of the callsign without its SSID. */
-static int
-aprsis_passcode(const struct ax25_addr *a)
-{
-	char call[AX25_ADDRSTRLEN], *p;
-	unsigned int hash = 0x73e2;
-
-	if (ax25_ntop(a, call, sizeof(call)) == NULL)
-		fatalx("aprsis_passcode");
-	if ((p = strchr(call, '-')) != NULL)
-		*p = '\0';
-	for (p = call; *p != '\0'; p += 2) {
-		hash ^= toupper((unsigned char)p[0]) << 8;
-		if (p[1] == '\0')
-			break;
-		hash ^= toupper((unsigned char)p[1]);
-	}
-	return hash & 0x7fff;
-}
-
 struct aprsd_conf *
 parse_config(const char *filename)
 {
@@ -2778,7 +2951,7 @@ parse_config(const char *filename)
 	TAILQ_INIT(&conf->digis);
 	TAILQ_INIT(&conf->gates);
 	TAILQ_INIT(&conf->beacons);
-	aprsis_ngates = 0;
+	aprsis_ngates = clients_ngates = clients_opts = 0;
 	npfilters = 0;
 	npadopts = manager_set = manager_via = 0;
 	/* Without a block for it, adopt what we are asked to on any port. */
@@ -2823,8 +2996,10 @@ parse_config(const char *filename)
 		log_warnx("%s: no ports or aprsis block defined", filename);
 		errors++;
 	}
-	if (errors == 0)
+	if (errors == 0) {
 		finish_ports();
+		finish_clients();
+	}
 	if (errors == 0 && finish_digis() == -1)
 		errors++;
 	if (errors == 0 && finish_aprsis() == -1)

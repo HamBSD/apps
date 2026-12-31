@@ -42,11 +42,14 @@ daemons in OpenBSD (e.g. OpenBGPD):
 	port		see below
 	engine		engine.c	all state and all decisions
 	aprsis		aprsis.c	the connection to APRS-IS
+	clients		clients.c	connections from LAN users
+			login.c		their logins and passcodes
 
 	 KISS <--> port <--> engine <--> aprsis <--> APRS-IS
-	                       ^
-	                       |
-	                aprsctl, aprsweb
+	                      ^  ^
+	                      |  +--> clients <--> Xastir
+	                      |
+	               aprsctl, aprsweb
 
 The rest is part of the engine:
 

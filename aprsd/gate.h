@@ -29,7 +29,7 @@ struct aprs_message;
 struct engine_port;
 struct station;
 
-#define GATE_RULES_MAX	32	/* on each port, and to APRS-IS */
+#define GATE_RULES_MAX	32	/* in each block */
 
 /* A gate line: what is sent on, and how. */
 struct gate_rule {

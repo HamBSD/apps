@@ -31,7 +31,7 @@
 static time_t		 now = 1000;	/* the clock, moved by the tests */
 static char		 out[8192];	/* packets sent, one on each line */
 static char		 shown[8192];	/* and shown to aprsctl monitor */
-static struct imsgev	 to_port, to_aprsis;
+static struct imsgev	 to_port, to_aprsis, to_clients;
 static struct engine_port *vhf, *lora;
 static int		 fix;
 static int		 last_event;	/* enum msg_event */
@@ -58,7 +58,7 @@ gps_get_position(struct aprs_position *p)
 	return fix;
 }
 
-/* Note what is sent, as "port: packet" or "aprsis: packet". */
+/* Note what is sent, as "port: packet", "aprsis: packet" and so on. */
 int
 imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
     int fd, const void *data, size_t len)
@@ -73,6 +73,10 @@ imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
 		    tnc2_format(&f, line, sizeof(line)) != -1);
 		snprintf(out + used, sizeof(out) - used, "%s: %s\n",
 		    engine_port_find(id)->conf.name, line);
+	} else if (type == IMSG_CLIENTS_LINE) {
+		CHECK(iev == &to_clients);
+		snprintf(out + used, sizeof(out) - used, "clients: %.*s\n",
+		    (int)len, (const char *)data);
 	} else {
 		CHECK(iev == &to_aprsis);
 		CHECK(type == IMSG_RF_HEARD || type == IMSG_OWN_TX);
@@ -963,6 +967,95 @@ test_monitor(void)
 	out[0] = '\0';
 }
 
+/* What clients see is what their gate lines match, as it came. */
+static void
+test_clients(void)
+{
+	struct gate_rule *r = client_gates;
+	char line[APRSIS_MAXLINE + 2];
+
+	lora->conf.gate_rf_to_is = vhf->conf.gate_rf_to_is = 0;
+	iev_clients = &to_clients;
+	rf(vhf, "G4AAA", NULL, S(">no line"));
+	is("G0XYZ>APRS,TCPIP*,qAC,T2TEST:>no line");
+	SENT("");
+
+	nclient_gates = 2;
+	r[0].match.from = 1 << vhf->conf.id;
+	r[1].match.from = 1 << lora->conf.id | 1U << MATCH_APRSIS;
+	r[1].match.types = MATCH_STATUS | MATCH_MESSAGE;
+	rf(vhf, "G4AAA", "DIGI*,NOGATE", S("hello"));
+	SENT("clients: G4AAA>APRS,DIGI*,NOGATE:hello\n");
+	rf(vhf, "G4AAA", "RFONLY", S("}G0XYZ>APRS,TCPIP,G4AAA*:>third"));
+	SENT("clients: G4AAA>APRS,RFONLY:}G0XYZ>APRS,TCPIP,G4AAA*:>third\n");
+	rf(lora, "G4AAA", NULL, S("hello"));
+	SENT("");
+	rf(lora, "G4AAA", NULL, S(">hello"));
+	SENT("clients: G4AAA>APRS:>hello\n");
+	is("G0XYZ>APRS,TCPIP*,qAC,T2TEST:>hello");
+	SENT("clients: G0XYZ>APRS,TCPIP*,qAC,T2TEST:>hello\n");
+	is("G0XYZ>APRS,TCPIP*,qAC,T2TEST:!5709.00N/00206.00W-");
+	is("# a comment: >hello");
+	SENT("");
+
+	/* Nothing can add a line of its own. */
+	rf(vhf, "G4AAA", NULL, S(">a\r\nG0XYZ>APRS:>b"));
+	SENT("clients: G4AAA>APRS:>a\n");
+	rf(vhf, "G4AAA", NULL, S("\r>b"));
+	rf(vhf, "G4AAA", NULL, S(""));
+	SENT("");
+	memset(line, 'x', sizeof(line));
+	memcpy(line, "G0XYZ>APRS:>", 12);
+	engine_is_rx(line, APRSIS_MAXLINE + 1);
+	SENT("");
+
+	/* Our own packets are seen once, wherever they are sent. */
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, NULL, 0, S(">own0")) == 0);
+	SENT("vhf: N0CALL-10>" APRSD_TOCALL ":>own0\n");
+	r[1].match.from |= 1U << MATCH_ENGINE;
+	CHECK(engine_tx(vhf, &mycall, APRSD_TOCALL, NULL, 0, S(">own1")) == 0);
+	CHECK(engine_tx(lora, &mycall, APRSD_TOCALL, NULL, 0, S(">own1")) == 0);
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S(">own1")) == 0);
+	SENT("vhf: N0CALL-10>" APRSD_TOCALL ":>own1\n"
+	    "clients: N0CALL-10>" APRSD_TOCALL ":>own1\n"
+	    "lora: N0CALL-10>" APRSD_TOCALL ":>own1\n"
+	    "aprsis: N0CALL-10>" APRSD_TOCALL ",TCPIP*:>own1\n");
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S(">own2")) == 0);
+	SENT("aprsis: N0CALL-10>" APRSD_TOCALL ",TCPIP*:>own2\n"
+	    "clients: N0CALL-10>" APRSD_TOCALL ",TCPIP*:>own2\n");
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S("typeless")) == 0);
+	SENT("aprsis: N0CALL-10>" APRSD_TOCALL ",TCPIP*:typeless\n");
+	/* One that is not sent anywhere is not seen. */
+	aprsis_up = 0;
+	CHECK(engine_upload(&mycall, APRSD_TOCALL, S(">own3")) == -1);
+	aprsis_up = 1;
+	SENT("");
+	/* It is seen again if a digipeater repeats it. */
+	rf(vhf, "N0CALL-10", "DIGI*", S(">own1"));
+	SENT("clients: N0CALL-10>APRS,DIGI*:>own1\n");
+
+	/* A filter covers clients if it does not say where. */
+	nfilters = 1;
+	memset(&filters[0], 0, sizeof(filters[0]));
+	CHECK(match_pattern(FIELD_SOURCE, "G4*", &filters[0].patterns[0]) == 0);
+	filters[0].npatterns = 1;
+	rf(vhf, "G4AAA", NULL, S(">filtered"));
+	SENT("");
+	CHECK_STR(fake_logged, "clients: packet from G4AAA blocked by the "
+	    "filter on line 0");
+	filters[0].to = 1 << vhf->conf.id;
+	rf(vhf, "G4AAA", NULL, S(">not here"));
+	SENT("clients: G4AAA>APRS:>not here\n");
+	filters[0].to = 1U << MATCH_CLIENTS;
+	rf(vhf, "G4AAA", NULL, S(">here"));
+	SENT("");
+	nfilters = 0;
+
+	nclient_gates = 0;
+	iev_clients = NULL;
+	lora->conf.gate_rf_to_is = vhf->conf.gate_rf_to_is = 1;
+}
+
 int
 main(void)
 {
@@ -977,6 +1070,8 @@ main(void)
 	if ((is_gates = calloc(2, sizeof(*is_gates))) == NULL)
 		fatal(NULL);
 	nis_gates = 1;
+	if ((client_gates = calloc(2, sizeof(*client_gates))) == NULL)
+		fatal(NULL);
 	state_init(&mycall, 0);
 	evtimer_set(&ev_held, engine_held_due, NULL);
 	mkbeacon(BEACON_POSITION, "", "here");
@@ -996,6 +1091,7 @@ main(void)
 	test_manager();
 	test_request();
 	test_monitor();
+	test_clients();
 
 	TEST_DONE();
 }

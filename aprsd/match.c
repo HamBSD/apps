@@ -305,8 +305,8 @@ match_aprsis(struct match_packet *mp, const struct aprsis_packet *p,
 }
 
 /*
- * Does a rule match a packet? from and to are port ids, MATCH_APRSIS or
- * MATCH_ENGINE.
+ * Does a rule match a packet? from and to are port ids, or MATCH_APRSIS and
+ * so on.
  */
 int
 match_hit(const struct match *r, int from, int to,

@@ -52,6 +52,7 @@ static struct ax25_addr		 mycall;
 static struct imsgev		*iev_parent;
 static struct imsgev		*iev_port;
 static struct imsgev		*iev_aprsis;
+static struct imsgev		*iev_clients;
 static int			 aprsis_up;	/* logged in */
 static int			 aprsis_net_time; /* 0 for no uploads */
 static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
@@ -60,6 +61,8 @@ static struct match		 filters[FILTER_MAX];
 static int			 nfilters;
 static struct gate_rule	*is_gates;	/* the gate lines for APRS-IS */
 static int			 nis_gates;
+static struct gate_rule	*client_gates;	/* and for clients */
+static int			 nclient_gates;
 
 /* A frame that waits for its port. */
 struct engine_txq {
@@ -87,10 +90,14 @@ static void	 engine_conf_gate(struct imsg *);
 static void	 engine_dispatch_parent(int, short, void *);
 static void	 engine_dispatch_port(int, short, void *);
 static void	 engine_dispatch_aprsis(int, short, void *);
+static void	 engine_dispatch_clients(int, short, void *);
 static void	 engine_digipeat(struct engine_port *, int,
 		    const struct match_packet *, time_t);
 static void	 engine_gate_rf(struct engine_port *,
 		    const struct match_packet *);
+static void	 engine_gate_clients(int, const struct match_packet *,
+		    const char *, size_t);
+static void	 engine_own_clients(const struct ax25_frame *);
 static struct engine_held *engine_held_find(const struct ax25_frame *);
 static int	 engine_hold(int, const struct ax25_frame *, const char *,
 		    size_t);
@@ -114,6 +121,7 @@ static enum match_heard engine_heard(const struct ax25_frame *);
 static void	 engine_here(struct match_here *);
 static int	 engine_blocked(int, int, enum match_heard,
 		    const struct ax25_frame *);
+static int	 engine_filtered(int, int, const struct match_packet *);
 static int	 engine_send(struct engine_port *, int, enum match_heard,
 		    const struct ax25_frame *);
 static int	 engine_tx_queued(struct engine_port *,
@@ -249,7 +257,7 @@ engine_conf_digi(struct imsg *imsg)
 		fatalx("engine: bad IMSG_CONF_DIGI");
 }
 
-/* Add a gate line to its port, or to those for APRS-IS. */
+/* Add a gate line to its port, or to those for APRS-IS or clients. */
 static void
 engine_conf_gate(struct imsg *imsg)
 {
@@ -257,7 +265,10 @@ engine_conf_gate(struct imsg *imsg)
 	struct gate_rule *r, **rules = &is_gates;
 	int *nrules = &nis_gates;
 
-	if (imsg_get_id(imsg) != MATCH_APRSIS) {
+	if (imsg_get_id(imsg) == MATCH_CLIENTS) {
+		rules = &client_gates;
+		nrules = &nclient_gates;
+	} else if (imsg_get_id(imsg) != MATCH_APRSIS) {
 		if ((ep = engine_port_find(imsg_get_id(imsg))) == NULL)
 			fatalx("engine: bad IMSG_CONF_GATE");
 		rules = &ep->gates;
@@ -341,6 +352,15 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    NULL)
 				fatal(NULL);
 			imsgev_init(iev_aprsis, sfd, engine_dispatch_aprsis);
+			break;
+		case IMSG_SOCKET_CLIENTS:
+			if (iev_clients != NULL ||
+			    (sfd = imsg_get_fd(&imsg)) == -1)
+				fatalx("engine: bad IMSG_SOCKET_CLIENTS");
+			if ((iev_clients = calloc(1, sizeof(*iev_clients))) ==
+			    NULL)
+				fatal(NULL);
+			imsgev_init(iev_clients, sfd, engine_dispatch_clients);
 			break;
 		case IMSG_CONF_CONTROL:
 			if ((sfd = imsg_get_fd(&imsg)) == -1)
@@ -547,6 +567,35 @@ engine_dispatch_aprsis(int fd, short event, void *arg)
 	imsg_event_add(iev);
 }
 
+static void
+engine_dispatch_clients(int fd, short event, void *arg)
+{
+	struct imsgev *iev = arg;
+	struct imsg imsg;
+	int n;
+
+	if (imsgev_read(iev, event, "engine") == -1) {
+		/* The parent will see this and stop all processes. */
+		event_del(&iev->ev);
+		imsgbuf_clear(&iev->ibuf);
+		close(iev->ibuf.fd);
+		free(iev);
+		iev_clients = NULL;
+		return;
+	}
+
+	for (;;) {
+		if ((n = imsgbuf_get(&iev->ibuf, &imsg)) == -1)
+			fatal("engine: imsgbuf_get");
+		if (n == 0)
+			break;
+		log_debug("engine: unexpected imsg %u from clients",
+		    imsg_get_type(&imsg));
+		imsg_free(&imsg);
+	}
+	imsg_event_add(iev);
+}
+
 /* Forget stations not heard for a while, once a minute. */
 static void
 engine_expire(int fd, short event, void *arg)
@@ -596,6 +645,7 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 	state_heard(ep->conf.id, &f, now);
 	engine_here(&here);
 	match_frame(&mp, &f, engine_heard(&f), &here);
+	engine_gate_clients(ep->conf.id, &mp, line, linelen);
 	adopted = manager_heard(ep, &f, engine_heard(&f), &here, now);
 	engine_query(ep, &f);
 	engine_digipeat(ep, adopted, &mp, now);
@@ -673,11 +723,13 @@ engine_digipeat(struct engine_port *from, int adopted,
 	}
 }
 
-/* A line from APRS-IS: note what was heard, and gate any message in it. */
+/* A line from APRS-IS: note what was heard, and gate it if a line says so. */
 static void
 engine_is_rx(const char *line, size_t len)
 {
 	struct aprsis_packet p;
+	struct match_here here;
+	struct match_packet mp;
 	time_t now;
 
 	is_rx++;
@@ -685,6 +737,11 @@ engine_is_rx(const char *line, size_t len)
 	if (aprsis_parse(line, len, &p) == -1)
 		return;
 	state_heard_is(&p, now);
+	if (iev_clients != NULL) {
+		engine_here(&here);
+		match_aprsis(&mp, &p, &here);
+		engine_gate_clients(MATCH_APRSIS, &mp, line, len);
+	}
 	engine_gate_is(&p, now);
 }
 
@@ -954,6 +1011,56 @@ engine_gate_rf(struct engine_port *ep, const struct match_packet *mp)
 	engine_is_tx(IMSG_RF_HEARD, line, len);
 }
 
+/*
+ * Pass a packet to clients as it came, with the path it was heard with, if one
+ * of their gate lines matches it. NOGATE and RFONLY are only about APRS-IS.
+ */
+static void
+engine_gate_clients(int from, const struct match_packet *mp, const char *line,
+    size_t len)
+{
+	const char *info;
+	size_t i;
+
+	if (iev_clients == NULL ||
+	    gate_find(client_gates, nclient_gates, from, mp) == NULL)
+		return;
+	/* The rest after a CR or LF would be taken as a new line. */
+	for (i = 0; i < len; i++)
+		if (line[i] == '\r' || line[i] == '\n')
+			break;
+	len = i;
+	if ((info = memchr(line, ':', len)) == NULL ||
+	    info == line + len - 1 || len > APRSIS_MAXLINE ||
+	    engine_filtered(from, MATCH_CLIENTS, mp))
+		return;
+	imsg_compose_event(iev_clients, IMSG_CLIENTS_LINE, 0, 0, -1, line,
+	    len);
+}
+
+/*
+ * Pass a packet of our own to clients. It may go out on several ports and to
+ * APRS-IS, but clients need only one copy.
+ */
+static void
+engine_own_clients(const struct ax25_frame *f)
+{
+	struct match_here here;
+	struct match_packet mp;
+	char line[TNC2_STRLEN];
+	ssize_t len;
+	time_t now;
+
+	now = getmonotime();
+	if (iev_clients == NULL || sent_lately(f, MATCH_CLIENTS, now) ||
+	    (len = tnc2_format(f, line, sizeof(line))) == -1)
+		return;
+	sent_note(f, MATCH_CLIENTS, now);
+	engine_here(&here);
+	match_frame(&mp, f, HEARD_NOT, &here);
+	engine_gate_clients(MATCH_ENGINE, &mp, line, len);
+}
+
 /* Find a held copy of a packet. */
 static struct engine_held *
 engine_held_find(const struct ax25_frame *f)
@@ -1207,9 +1314,11 @@ engine_tx(struct engine_port *ep, const struct ax25_addr *src,
 {
 	struct ax25_frame f;
 
-	if (engine_frame(&f, src, dst, path, npath, info, len) == -1)
+	if (engine_frame(&f, src, dst, path, npath, info, len) == -1 ||
+	    engine_send(ep, MATCH_ENGINE, HEARD_NOT, &f) == -1)
 		return -1;
-	return engine_send(ep, MATCH_ENGINE, HEARD_NOT, &f);
+	engine_own_clients(&f);
+	return 0;
 }
 
 /* Is a copy of a packet waiting to be sent on a port? */
@@ -1270,24 +1379,33 @@ static int
 engine_blocked(int from, int to, enum match_heard heard,
     const struct ax25_frame *f)
 {
-	const struct match *r;
 	struct match_here here;
 	struct match_packet mp;
-	struct engine_port *ep;
-	char call[AX25_ADDRSTRLEN];
 
 	if (nfilters == 0)
 		return 0;
 	engine_here(&here);
 	match_frame(&mp, f, heard, &here);
-	if ((r = match_first(filters, nfilters, from, to, &mp)) == NULL)
+	return engine_filtered(from, to, &mp);
+}
+
+static int
+engine_filtered(int from, int to, const struct match_packet *mp)
+{
+	const struct match *r;
+	struct engine_port *ep;
+	const char *name;
+
+	if ((r = match_first(filters, nfilters, from, to, mp)) == NULL)
 		return 0;
-	if (ax25_ntop(&f->src, call, sizeof(call)) == NULL)
-		strlcpy(call, "?", sizeof(call));
-	ep = engine_port_find(to);
+	if (to == MATCH_CLIENTS)
+		name = "clients";
+	else if ((ep = engine_port_find(to)) != NULL)
+		name = ep->conf.name;
+	else
+		name = "aprsis";
 	log_info("%s%s: packet from %s blocked by the filter on line %d",
-	    ep != NULL ? "port " : "", ep != NULL ? ep->conf.name : "aprsis",
-	    call, r->lineno);
+	    to < APRSD_MAX_PORTS ? "port " : "", name, mp->outer, r->lineno);
 	return 1;
 }
 
@@ -1457,6 +1575,7 @@ engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
 	    (n = tnc2_format(&f, line, sizeof(line))) == -1)
 		return -1;
 	engine_is_tx(IMSG_OWN_TX, line, n);
+	engine_own_clients(&f);
 	return 0;
 }
 

@@ -16,6 +16,7 @@
 /aprsd/aprsis.c
 /aprsd/beacon.c
 /aprsd/beacon.h
+/aprsd/clients.c
 /aprsd/control.c
 /aprsd/control.h
 /aprsd/digi.c
@@ -25,6 +26,8 @@
 /aprsd/gate.h
 /aprsd/gps.c
 /aprsd/gps.h
+/aprsd/login.c
+/aprsd/login.h
 /aprsd/manager.c
 /aprsd/manager.h
 /aprsd/match.c
@@ -132,6 +135,7 @@
 /regress/aprsd/Makefile
 /regress/aprsd/beacon_test.c
 /regress/aprsd/chat_test.c
+/regress/aprsd/clients_test.c
 /regress/aprsd/digi_test.c
 /regress/aprsd/engine_test.c
 /regress/aprsd/fake.h
@@ -139,6 +143,7 @@
 /regress/aprsd/gate_test.c
 /regress/aprsd/gate_vectors_test.c
 /regress/aprsd/gps_test.c
+/regress/aprsd/login_test.c
 /regress/aprsd/manager_test.c
 /regress/aprsd/match_test.c
 /regress/aprsd/nettime_test.c

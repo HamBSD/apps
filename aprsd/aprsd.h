@@ -34,6 +34,7 @@
 #include "beacon.h"
 #include "digi.h"
 #include "gate.h"
+#include "login.h"
 #include "manager.h"
 #include "match.h"
 #include "nettime.h"
@@ -106,7 +107,8 @@ TAILQ_HEAD(digi_conf_head, digi_conf);
 
 struct gate_conf {			/* a gate line */
 	TAILQ_ENTRY(gate_conf)	 entry;
-	int			 to;		/* a port, or MATCH_APRSIS */
+	int			 to;		/* a port, MATCH_APRSIS or
+						   MATCH_CLIENTS */
 	struct gate_rule	 rule;
 };
 TAILQ_HEAD(gate_conf_head, gate_conf);
@@ -142,6 +144,23 @@ struct aprsis_conf {
 	int			 no_upload;
 };
 
+/* Programs such as Xastir, to which aprsd is an APRS-IS server. */
+#define CLIENTS_MAX		32	/* connected at once */
+#define CLIENTS_LOGIN_TIME	30	/* seconds to log in */
+#define CLIENTS_KEEPALIVE	20	/* seconds between comments */
+#define CLIENTS_BUFMAX		(64 * 1024)	/* output queued for each */
+#define CLIENTS_OWN_MAX		(APRSD_MAX_PORTS + 1)
+
+struct clients_conf {
+	struct sockaddr_storage	 listen;
+	char			 hash[LOGIN_HASH_MAX]; /* of the passcode, or
+						   "" for that of APRS-IS */
+	struct match		 allow;		/* patterns of callsigns */
+	struct ax25_addr	 own[CLIENTS_OWN_MAX];	/* mycall, and those
+						   of the ports */
+	int			 nown;
+};
+
 struct aprsd_conf {
 	struct ax25_addr	 mycall;
 	int			 mycall_set;
@@ -152,6 +171,8 @@ struct aprsd_conf {
 	struct gate_conf_head	 gates;
 	int			 aprsis_set;
 	struct aprsis_conf	 aprsis;
+	int			 clients_set;
+	struct clients_conf	 clients;
 	struct beacon_conf_head	 beacons;
 	struct tty_conf		 gps;	/* to attach; device may be "" */
 	struct match		 filters[FILTER_MAX];
@@ -168,13 +189,17 @@ enum imsg_type {
 	IMSG_NONE,
 	IMSG_SOCKET_APRSIS,	/* parent -> engine: fd to the APRS-IS process,
 				   int net time */
+	IMSG_SOCKET_CLIENTS,	/* parent -> engine: fd to the clients
+				   process */
 	IMSG_CONF_MYCALL,	/* parent -> engine: struct ax25_addr */
 	IMSG_CONF_PORT,		/* parent -> engine: struct port_conf */
 	IMSG_CONF_DIGI,		/* parent -> engine: struct digi_rule, id is
 				   the port */
 	IMSG_CONF_GATE,		/* parent -> engine: struct gate_rule, id is
-				   the port or MATCH_APRSIS */
+				   what it is to */
 	IMSG_CONF_APRSIS,	/* parent -> APRS-IS: struct aprsis_conf */
+	IMSG_CONF_CLIENTS,	/* parent -> clients: struct clients_conf, and
+				   the listening socket */
 	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
 				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
@@ -187,7 +212,8 @@ enum imsg_type {
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */
 	IMSG_IS_LINE,		/* APRS-IS -> engine: a line, no CR/LF */
-	IMSG_IS_DROPPED		/* APRS-IS -> engine: a line was not sent */
+	IMSG_IS_DROPPED,	/* APRS-IS -> engine: a line was not sent */
+	IMSG_CLIENTS_LINE	/* engine -> clients: a line, no CR/LF */
 };
 
 /* parse.y */
@@ -257,5 +283,8 @@ void	 control_msg(const struct msg_entry *, enum msg_event);
 
 /* aprsis.c */
 __dead void	 aprsis_main(int, int, struct passwd *);
+
+/* clients.c */
+__dead void	 clients_main(int, int, struct passwd *);
 
 #endif /* APRSD_H */

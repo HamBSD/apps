@@ -124,6 +124,32 @@ control_open(const char *path, gid_t gid, int restricted)
 	return fd;
 }
 
+/* Listen on a TCP port. who is named in what is logged. */
+int
+tcp_listen(const struct sockaddr_storage *ss, const char *who)
+{
+	int fd, on = 1;
+
+	if ((fd = socket(ss->ss_family,
+	    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) == -1) {
+		log_warn("%s: socket", who);
+		return -1;
+	}
+	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1)
+		log_warn("%s: SO_REUSEADDR", who);
+	if (bind(fd, (const struct sockaddr *)ss, ss->ss_len) == -1) {
+		log_warn("%s: bind", who);
+		close(fd);
+		return -1;
+	}
+	if (listen(fd, 5) == -1) {
+		log_warn("%s: listen", who);
+		close(fd);
+		return -1;
+	}
+	return fd;
+}
+
 /*
  * imsg helpers, based on those in ospfd and the
  * other OpenBSD daemons.

@@ -28,6 +28,7 @@
 #include <time.h>
 
 struct passwd;
+struct sockaddr_storage;
 
 /* What the processes of a privilege separated daemon have in common. */
 
@@ -50,5 +51,6 @@ int	 imsgev_read(struct imsgev *, short, const char *);
 time_t	 getmonotime(void);
 void	 drop_privs(struct passwd *, const char *, int);
 int	 control_open(const char *, gid_t, int);
+int	 tcp_listen(const struct sockaddr_storage *, const char *);
 
 #endif /* PROC_H */

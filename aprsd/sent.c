@@ -27,7 +27,7 @@
  * What this station has sent on any port lately, so that copies of a
  * packet heard again are not sent again. There is one record for all
  * ports, which says where each packet went, as one sent on a port may still
- * have to go out on another.
+ * have to go out on another. For our own packets, clients count as a port.
  *
  * Copies differ in their paths, so a packet is known by its source,
  * destination and contents.

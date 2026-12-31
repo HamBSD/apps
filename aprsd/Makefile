@@ -1,8 +1,8 @@
 PROG =		aprsd
-SRCS =		aprsd.c aprsis.c beacon.c chat.c control.c digi.c engine.c
-SRCS +=		gate.c gps.c manager.c match.c nettime.c object.c outbox.c
-SRCS +=		port.c proc.c sent.c state.c parse.y tnc.c ucom.c log.c aprs.c
-SRCS +=		aprs_decode.c util.c
+SRCS =		aprsd.c aprsis.c beacon.c chat.c clients.c control.c digi.c
+SRCS +=		engine.c gate.c gps.c login.c manager.c match.c nettime.c
+SRCS +=		object.c outbox.c port.c proc.c sent.c state.c parse.y tnc.c
+SRCS +=		ucom.c log.c aprs.c aprs_decode.c util.c
 MAN =		aprsd.8 aprsd.conf.5
 
 .PATH:		${.CURDIR}/../common
@@ -30,5 +30,5 @@ MANDIR ?=	/usr/local/man/man
 
 .include <bsd.prog.mk>
 
-# aprsis.c sends the version to the APRS-IS server.
-aprsis.o: ${.CURDIR}/../hambsd-apps-version.mk
+# These send the version to the APRS-IS server and to clients.
+aprsis.o clients.o: ${.CURDIR}/../hambsd-apps-version.mk

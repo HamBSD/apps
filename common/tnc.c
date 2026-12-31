@@ -52,7 +52,6 @@ struct serial_port {
 static TAILQ_HEAD(, serial_port) serial_ports =
 			    TAILQ_HEAD_INITIALIZER(serial_ports);
 
-static int	 open_listener(const struct kissport_conf *);
 static void	 pin_usb_tty(struct serial_port *);
 static int	 tty_setup(int, const struct tty_conf *, char *, size_t);
 
@@ -64,14 +63,16 @@ void
 tnc_config(struct imsgev *iev, const struct kissport_conf *pc)
 {
 	struct serial_port *sp;
+	char who[sizeof(pc->name) + 5];
 	int fd;
 
 	imsg_compose_event(iev, IMSG_CONF_KISSPORT, pc->id, 0, -1, pc,
 	    sizeof(*pc));
 	switch (pc->tnc.type) {
 	case PORT_KISS_TCP_LISTEN:
-		if ((fd = open_listener(pc)) == -1)
-			fatalx("port %s: cannot listen", pc->name);
+		snprintf(who, sizeof(who), "port %s", pc->name);
+		if ((fd = tcp_listen(&pc->tnc.ss, who)) == -1)
+			fatalx("%s: cannot listen", who);
 		imsg_compose_event(iev, IMSG_CONF_LISTEN, pc->id, 0, fd,
 		    NULL, 0);
 		break;
@@ -116,31 +117,6 @@ tnc_unveil(void)
 		    unveil(sp->conf.tnc.tty.init, "r") == -1)
 			fatal("unveil %s", sp->conf.tnc.tty.init);
 	}
-}
-
-static int
-open_listener(const struct kissport_conf *pc)
-{
-	int fd, on = 1;
-
-	if ((fd = socket(pc->tnc.ss.ss_family,
-	    SOCK_STREAM | SOCK_NONBLOCK | SOCK_CLOEXEC, 0)) == -1) {
-		log_warn("port %s: socket", pc->name);
-		return -1;
-	}
-	if (setsockopt(fd, SOL_SOCKET, SO_REUSEADDR, &on, sizeof(on)) == -1)
-		log_warn("port %s: SO_REUSEADDR", pc->name);
-	if (bind(fd, (struct sockaddr *)&pc->tnc.ss, pc->tnc.ss.ss_len) == -1) {
-		log_warn("port %s: bind", pc->name);
-		close(fd);
-		return -1;
-	}
-	if (listen(fd, 5) == -1) {
-		log_warn("port %s: listen", pc->name);
-		close(fd);
-		return -1;
-	}
-	return fd;
 }
 
 /*

@@ -51,9 +51,11 @@ static __dead void	 parent_shutdown(void);
 static struct imsgev	*iev_port;
 static struct imsgev	*iev_engine;
 static struct imsgev	*iev_aprsis;
+static struct imsgev	*iev_clients;
 static pid_t		 port_pid;
 static pid_t		 engine_pid;
 static pid_t		 aprsis_pid;
+static pid_t		 clients_pid;
 static const char	*sockname = APRSD_SOCKET;
 static int		 ctl_fd = -1;
 static char		 rsockname[CONTROL_PATH_MAX];	/* or "" */
@@ -62,11 +64,14 @@ static int		 rctl_fd = -1;
 static int		 pipe_parent_port[2] = { -1, -1 };
 static int		 pipe_parent_engine[2] = { -1, -1 };
 static int		 pipe_parent_aprsis[2] = { -1, -1 };
+static int		 pipe_parent_clients[2] = { -1, -1 };
 static int		 pipe_port_engine[2] = { -1, -1 };
 static int		 pipe_aprsis_engine[2] = { -1, -1 };
+static int		 pipe_clients_engine[2] = { -1, -1 };
 static int		*pipes[] = { pipe_parent_port, pipe_parent_engine,
-			    pipe_parent_aprsis, pipe_port_engine,
-			    pipe_aprsis_engine };
+			    pipe_parent_aprsis, pipe_parent_clients,
+			    pipe_port_engine, pipe_aprsis_engine,
+			    pipe_clients_engine };
 
 static __dead void
 usage(void)
@@ -80,8 +85,8 @@ usage(void)
 
 /*
  * aprsd: an APRS station and IGate. The parent reads the configuration, opens
- * the listening sockets, starts the port, engine and APRS-IS processes, and
- * attaches the GPS receiver.
+ * the listening sockets, starts the port, engine, APRS-IS and clients
+ * processes, and attaches the GPS receiver.
  * Then it opens ttys when the port process asks, until there is a signal or
  * one of them exits.
  */
@@ -168,6 +173,12 @@ main(int argc, char *argv[])
 	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
 	    PF_UNSPEC, pipe_aprsis_engine) == -1))
 		fatal("socketpair");
+	if (conf->clients_set &&
+	    (socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    PF_UNSPEC, pipe_parent_clients) == -1 ||
+	    socketpair(AF_UNIX, SOCK_STREAM | SOCK_CLOEXEC | SOCK_NONBLOCK,
+	    PF_UNSPEC, pipe_clients_engine) == -1))
+		fatal("socketpair");
 
 	port_pid = start_child(port_main, pipe_parent_port[1],
 	    pipe_port_engine[0], pw, debug, verbose);
@@ -176,6 +187,9 @@ main(int argc, char *argv[])
 	if (conf->aprsis_set)
 		aprsis_pid = start_child(aprsis_main, pipe_parent_aprsis[1],
 		    pipe_aprsis_engine[0], pw, debug, verbose);
+	if (conf->clients_set)
+		clients_pid = start_child(clients_main, pipe_parent_clients[1],
+		    pipe_clients_engine[0], pw, debug, verbose);
 
 	close(pipe_parent_port[1]);
 	close(pipe_parent_engine[1]);
@@ -184,6 +198,10 @@ main(int argc, char *argv[])
 	if (conf->aprsis_set) {
 		close(pipe_parent_aprsis[1]);
 		close(pipe_aprsis_engine[0]);
+	}
+	if (conf->clients_set) {
+		close(pipe_parent_clients[1]);
+		close(pipe_clients_engine[0]);
 	}
 
 	log_procinit("parent");
@@ -217,6 +235,16 @@ main(int argc, char *argv[])
 		    pipe_aprsis_engine[1], &conf->aprsis.net_time,
 		    sizeof(conf->aprsis.net_time));
 	}
+	if (conf->clients_set) {
+		if ((iev_clients = calloc(1, sizeof(*iev_clients))) == NULL)
+			fatal(NULL);
+		imsgev_init(iev_clients, pipe_parent_clients[0],
+		    parent_dispatch);
+		imsgbuf_allow_fdpass(&iev_clients->ibuf);
+		/* The engine's end of its link to the clients process. */
+		imsg_compose_event(iev_engine, IMSG_SOCKET_CLIENTS, 0, 0,
+		    pipe_clients_engine[1], NULL, 0);
+	}
 
 	/* The engine serves the control sockets. */
 	imsg_compose_event(iev_engine, IMSG_CONF_CONTROL, 0, 0, ctl_fd,
@@ -236,7 +264,8 @@ main(int argc, char *argv[])
 	 */
 	if (imsgbuf_flush(&iev_port->ibuf) == -1 ||
 	    imsgbuf_flush(&iev_engine->ibuf) == -1 ||
-	    (iev_aprsis != NULL && imsgbuf_flush(&iev_aprsis->ibuf) == -1))
+	    (iev_aprsis != NULL && imsgbuf_flush(&iev_aprsis->ibuf) == -1) ||
+	    (iev_clients != NULL && imsgbuf_flush(&iev_clients->ibuf) == -1))
 		fatal("imsgbuf_flush");
 	ttys = tnc_pin_ttys();
 	/* The only files the parent touches again. */
@@ -302,7 +331,7 @@ send_config(struct aprsd_conf *conf)
 	struct beacon_conf *bc;
 	struct kissport_conf kc;
 	const struct manager_conf *mc = &conf->manager;
-	int i;
+	int fd, i;
 
 	imsg_compose_event(iev_engine, IMSG_CONF_MYCALL, 0, 0, -1,
 	    &conf->mycall, sizeof(conf->mycall));
@@ -347,6 +376,14 @@ send_config(struct aprsd_conf *conf)
 		imsg_compose_event(iev_aprsis, IMSG_CONF_APRSIS, 0, 0, -1,
 		    &conf->aprsis, sizeof(conf->aprsis));
 		imsg_compose_event(iev_aprsis, IMSG_CONF_END, 0, 0, -1,
+		    NULL, 0);
+	}
+	if (conf->clients_set) {
+		if ((fd = tcp_listen(&conf->clients.listen, "clients")) == -1)
+			fatalx("clients: cannot listen");
+		imsg_compose_event(iev_clients, IMSG_CONF_CLIENTS, 0, 0, fd,
+		    &conf->clients, sizeof(conf->clients));
+		imsg_compose_event(iev_clients, IMSG_CONF_END, 0, 0, -1,
 		    NULL, 0);
 	}
 	imsg_compose_event(iev_port, IMSG_CONF_END, 0, 0, -1, NULL, 0);
@@ -404,6 +441,8 @@ parent_sig_handler(int sig, short event, void *arg)
 				engine_pid = 0;
 			else if (pid == aprsis_pid)
 				aprsis_pid = 0;
+			else if (pid == clients_pid)
+				clients_pid = 0;
 			if (WIFSIGNALED(status))
 				log_warnx("child %d terminated by signal %d",
 				    pid, WTERMSIG(status));
@@ -457,6 +496,8 @@ parent_shutdown(void)
 		kill(engine_pid, SIGTERM);
 	if (aprsis_pid != 0)
 		kill(aprsis_pid, SIGTERM);
+	if (clients_pid != 0)
+		kill(clients_pid, SIGTERM);
 	while (waitpid(-1, NULL, 0) != -1 || errno == EINTR)
 		;
 	unlink(sockname);

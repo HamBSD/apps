@@ -636,6 +636,109 @@ test_manager(void)
 	    "receive-only");
 }
 
+#define HASH	"$2b$04$abcdefghijklmnopqrstuuh4cO4ROu.nJXUIr7hh2pSZ4sXan9mjm"
+#define CLIENTS(s) "clients {\nlisten 14580\npasscode aprsis\n"		\
+		    "allow \"N0CALL*\"\n" s "\n}\n"
+
+static void
+test_clients(void)
+{
+	struct aprsd_conf *conf;
+	struct clients_conf *cc;
+	struct gate_conf *gc;
+	struct sockaddr_in *sin;
+
+	conf = good("mycall N0CALL-10\nclients {\n"
+	    "gate from { vhf aprsis } type position\n"
+	    "gate from vhf direct\n"
+	    "allow { \"n0call*\", G0XYZ }\n"
+	    "listen 192.0.2.1 14580\npasscode \"" HASH "\"\n}\n"
+	    PORT("callsign N0CALL-11")
+	    "aprsis {\nno-upload\n}\n"
+	    "filter {\nblock from vhf to clients type weather\n}\n");
+	CHECK(fake_logged[0] == '\0');
+	CHECK(conf->clients_set);
+	cc = &conf->clients;
+	CHECK_STR(cc->hash, HASH);
+	sin = (struct sockaddr_in *)&cc->listen;
+	CHECK(ntohl(sin->sin_addr.s_addr) == 0xc0000201);
+	CHECK(ntohs(sin->sin_port) == 14580);
+	CHECK(cc->allow.npatterns == 2);
+	CHECK_STR(cc->allow.patterns[0].s, "N0CALL*");
+	CHECK(cc->nown == 2 && ax25_addr_eq(&cc->own[0], &conf->mycall));
+	CHECK(ax25_addr_eq(&cc->own[1], &TAILQ_FIRST(&conf->ports)->callsign));
+	gc = TAILQ_FIRST(&conf->gates);
+	CHECK(gc->to == MATCH_CLIENTS);
+	CHECK(gc->rule.match.from == (1 | 1U << MATCH_APRSIS));
+	CHECK(gc->rule.match.types == MATCH_POSITION);
+	gc = TAILQ_NEXT(gc, entry);
+	CHECK(gc->to == MATCH_CLIENTS && gc->rule.match.from == 1);
+	CHECK(TAILQ_NEXT(gc, entry) == NULL);
+	/* That does not upload anything. */
+	CHECK(!TAILQ_FIRST(&conf->ports)->gate_rf_to_is);
+	CHECK(conf->filters[0].to == 1U << MATCH_CLIENTS);
+	free_config(conf);
+
+	/* The same line in the aprsis block is not in the way. */
+	conf = good(BASE("aprsis {\npasscode 1\ngate from vhf\n}\n"
+	    CLIENTS("gate from vhf")));
+	CHECK(conf->clients.hash[0] == '\0');
+	sin = (struct sockaddr_in *)&conf->clients.listen;
+	CHECK(ntohl(sin->sin_addr.s_addr) == INADDR_LOOPBACK);
+	CHECK(TAILQ_FIRST(&conf->ports)->gate_rf_to_is);
+	free_config(conf);
+
+	conf = good(BASE(CLIENTS("gate from { vhf engine } type position")));
+	CHECK(TAILQ_FIRST(&conf->gates)->rule.match.from ==
+	    (1 | 1U << MATCH_ENGINE));
+	free_config(conf);
+	bad(BASE(CLIENTS("gate from engine direct")),
+	    "what is from engine is not heard");
+	bad(BASE("aprsis {\npasscode 1\ngate from engine\n}"),
+	    "engine is not possible here");
+
+	/* Only our own passcode is enough by itself. */
+	conf = good(BASE("clients {\nlisten 14580\npasscode \"" HASH
+	    "\"\ngate from vhf\n}"));
+	CHECK(conf->clients.allow.npatterns == 0);
+	free_config(conf);
+
+	conf = good(BASE(CLIENTS("")));
+	CHECK(strstr(fake_logged, "clients see nothing") != NULL);
+	free_config(conf);
+
+	bad(BASE(CLIENTS("") CLIENTS("")), "clients block already defined");
+	bad(BASE(CLIENTS("listen 1")), "listen given twice");
+	bad(BASE(CLIENTS("allow G0XYZ")), "allow given twice");
+	bad(BASE("clients {\npasscode aprsis\nallow \"*\"\n}"),
+	    "invalid source: *");
+	bad(BASE("clients {\npasscode aprsis\nallow G0XYZ\n}"),
+	    "clients needs listen");
+	bad(BASE("clients {\nlisten 14580\nallow G0XYZ\n}"),
+	    "clients needs a passcode");
+	bad(BASE("clients {\nlisten 14580\npasscode aprsis\n}"),
+	    "clients needs allow");
+	bad(BASE("clients {\npasscode 12345\n}"), "passcode must be aprsis");
+	bad(BASE("clients {\npasscode \"s3cret!\"\n}"),
+	    "passcode must be aprsis");
+	bad(BASE("clients {\nlisten localhost 14580\n}"),
+	    "invalid listen address");
+	bad(BASE(CLIENTS("gate from aprsis")), "no aprsis block");
+	bad(BASE(CLIENTS("gate from vhf\ngate from vhf type item")),
+	    "never used");
+	bad(BASE(CLIENTS("gate from vhf via none")), "via or delay");
+	bad(BASE(CLIENTS("gate from vhf delay 5s")), "via or delay");
+	bad(BASE(CLIENTS("gate from clients")), "clients is not possible here");
+	bad(BASE("aprsis {\npasscode 1\ngate from clients\n}\n" CLIENTS("")),
+	    "clients is not possible here");
+	bad(BASE("aprsis {\n}\n" CLIENTS("gate from aprsis direct")),
+	    "not heard direct");
+	bad(BASE("filter {\nblock to clients type item\n}"),
+	    "no clients block");
+	bad("mycall N0CALL-10\nport \"clients\" {\nprotocol kiss-tcp\n"
+	    "connect 8001\n}\n", "cannot be named clients");
+}
+
 static void
 test_mistakes(void)
 {
@@ -922,6 +1025,7 @@ main(int argc, char *argv[])
 	test_lines();
 	test_patterns();
 	test_manager();
+	test_clients();
 	test_mistakes();
 
 	/* The example that is installed. */
