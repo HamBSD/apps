@@ -320,7 +320,7 @@ match_hit(const struct match *r, int from, int to,
 	if (r->heard != HEARD_NOT && r->heard != mp->heard)
 		return 0;
 	/* When the distance is not known, neither matches. */
-	if (r->over_km != 0 && !(mp->has_km && mp->km > r->over_km))
+	if (r->over_km != 0 && !(mp->has_km && mp->km >= r->over_km))
 		return 0;
 	if (r->under_km != 0 && !(mp->has_km && mp->km < r->under_km))
 		return 0;

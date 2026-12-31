@@ -313,6 +313,16 @@ main(void)
 	    "!5734.90N/00207.00W-"));
 	here.known = 1;
 	r.under_km = 0;
+	/* What is just as far as that is over it, and not under. */
+	memset(&mp, 0, sizeof(mp));
+	mp.has_km = 1;
+	mp.km = 50;
+	r.over_km = 50;
+	CHECK(match_first(&r, 1, 0, 0, &mp) == &r);
+	r.over_km = 0;
+	r.under_km = 50;
+	CHECK(match_first(&r, 1, 0, 0, &mp) == NULL);
+	r.under_km = 0;
 	/* London, 640 km away, as an object, Mic-E and third-party. */
 	r.over_km = 600;
 	CHECK(blocks(&r, HEARD_DIRECT, "M0ABC", "APRS", NULL,

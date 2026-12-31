@@ -2,6 +2,8 @@
 - aprsd: filter and "object-manager" rules can match the name of an object or
   item, and packets under a distance as well as over it; filters can match the
   addressee of a message
+- aprsd: "distance over" also matches what is exactly that far away, so that
+  every known distance is either over or under
 - aprsd: names and callsigns in rules can have "?" for any one character, and
   "path" can list several
 - aprsd: "digipeat" and "gate" lines can choose packets as filters do, such as
