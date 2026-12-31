@@ -661,11 +661,16 @@ show(struct imsg *imsg, time_t now, int *header)
 	case IMSG_CTL_END:
 		return 1;
 	case IMSG_CTL_ERROR:
+	case IMSG_CTL_NOTICE:
 		len = imsg_get_len(imsg);
 		if (len == 0 || len > sizeof(msg) ||
 		    imsg_get_data(imsg, msg, len) == -1)
 			errx(1, "bad reply");
 		msg[len - 1] = '\0';
+		if (imsg_get_type(imsg) == IMSG_CTL_NOTICE) {
+			printf("%s\n", msg);
+			return 0;
+		}
 		warnx("%s", msg);
 		return 2;
 	default:
@@ -1157,6 +1162,12 @@ show_beacon(const struct ctl_beacon *cb, time_t now)
 		snprintf(buf, sizeof(buf), "adopted from %s", cb->from);
 		add_note(note, sizeof(note), buf);
 	}
+	if (cb->hold == HOLD_FAR) {
+		snprintf(buf, sizeof(buf), "out of range: %dkm, limit %dkm",
+		    cb->km, cb->limit_km);
+		add_note(note, sizeof(note), buf);
+	} else if (cb->hold == HOLD_UNKNOWN)
+		add_note(note, sizeof(note), "our own position is not known");
 	if (cb->give[0] != '\0') {
 		snprintf(buf, sizeof(buf), "%s asked to adopt it", cb->give);
 		add_note(note, sizeof(note), buf);

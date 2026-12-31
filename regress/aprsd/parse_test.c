@@ -190,6 +190,22 @@ test_options(void)
 	CHECK(bc->kind == OBJECT_MOBILE);
 	free_config(conf);
 
+	/* When an object is sent. */
+	conf = good(BASE("beacon {\n" POS "}\nobject mobile \"CAR\" {\n" POS
+	    "transmit distance under 100km every 5m\ntransmit via none\n}\n"
+	    "object \"A\" {\n" POS "transmit every 1h\n}\n"
+	    "object \"B\" {\n" POS "transmit distance under 1km\n}\n"
+	    "object \"C\" {\n" POS "transmit distance over 9km\n}"));
+	bc = TAILQ_NEXT(TAILQ_FIRST(&conf->beacons), entry);
+	CHECK(bc->under_km == 100 && bc->every == 300 && bc->has_path);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->under_km == 0 && bc->every == 3600);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->under_km == 1 && bc->every == 0);
+	bc = TAILQ_NEXT(bc, entry);
+	CHECK(bc->under_km == 0 && bc->over_km == 9);
+	free_config(conf);
+
 	/* The kind of an object, which its name may look like. */
 	conf = good(BASE("object permanent \"GB3AA\" {\n" POS "}\n"
 	    "object temporary \"mobile\" {\n" POS "}\n"
@@ -867,6 +883,27 @@ test_mistakes(void)
 	    "only the beacon block takes its position");
 	bad(BASE("object \"NET\" {\n" POS "position nmea /dev/cuaU0\n}"),
 	    "only the beacon block takes its position");
+	bad(BASE("object \"NET\" {\n" POS "transmit distance under 100km\n}"),
+	    "needs a position in the beacon block");
+	bad(BASE("object \"NET\" {\n" POS "transmit distance under 0km\n}"),
+	    "distance must be from 1km");
+	bad(BASE("object \"NET\" {\n" POS "transmit distance under 100\n}"),
+	    "syntax error");
+	bad(BASE("object \"NET\" {\n" POS "transmit every 29s\n}"),
+	    "every must be from");
+	bad(BASE("object \"NET\" {\n" POS "transmit every 1m every 2m\n}"),
+	    "transmit every given twice");
+	bad(BASE("beacon {\n" POS "transmit every 1m\n}"),
+	    "only objects take transmit every");
+	bad(BASE("transmit distance under 100km"), "syntax error");
+	bad(BASE("beacon {\n" POS "transmit distance over 1km\n}"),
+	    "only objects take transmit distance");
+	bad(BASE("object \"NET\" {\n" POS
+	    "transmit distance under 9km distance over 1km\n}"),
+	    "transmit distance given twice");
+	bad("mycall N0CALL-10\n" PORT("batch 1\ngap 2m\nnet-time 10m")
+	    "object \"NET\" {\n" POS "transmit every 1m\n}\n",
+	    "more reports than fit in its net-time (at most 5");
 	bad(BASE("beacon {\n" POS "transmit on hf\n}"), "no port hf");
 	bad("mycall N0CALL-10\n" PORT("batch 1\ngap 10m\nnet-time 10m")
 	    "beacon {\n" POS "status \"x\"\n}\n",

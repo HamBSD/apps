@@ -182,6 +182,7 @@ static void
 test_move(void)
 {
 	struct object_req req;
+	struct beacon *b;
 	struct beacon_conf *bc;
 
 	req = mkreq("RALLY", 1000000, "lead");
@@ -200,6 +201,22 @@ test_move(void)
 	CHECK(bc->symcode == 'r' && bc->kind == OBJECT_MOBILE);
 	CHECK_STR(bc->text, "lead");
 	CHECK(time(NULL) - bc->set < 60);
+
+	/* With a time of its own, it is sent at its next turn. */
+	b = beacon_find(BEACON_OBJECT, "RALLY");
+	b->conf.every = 60;
+	beacon_run();
+	fake_ntx = 0;
+	req.lat = 3000001;
+	CHECK(object_move(&req, err, sizeof(err)) == 0);
+	beacon_run();
+	CHECK(fake_ntx == 0 && b->conf.lat == 3000001);
+	/* Added again, it keeps that. */
+	req = mkreq("RALLY", 3000000, "lead");
+	CHECK(object_add(&req, err, sizeof(err)) == 0);
+	beacon_run();
+	CHECK(fake_ntx == 1 && b->conf.every == 60);
+	b->conf.every = 0;
 
 	req.lat = 91000000;
 	CHECK(object_move(&req, err, sizeof(err)) == -1);

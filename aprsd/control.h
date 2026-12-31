@@ -67,7 +67,8 @@ enum ctl_imsg_type {
 	IMSG_CTL_MSG_CHAT,		/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_DUMP,			/* aprsctl -> aprsd: ctl_filter */
 	IMSG_CTL_DUMPING,		/* aprsd -> aprsctl: frames follow */
-	IMSG_CTL_DUMP_FRAME		/* aprsd -> aprsctl: ctl_dump, frame */
+	IMSG_CTL_DUMP_FRAME,		/* aprsd -> aprsctl: ctl_dump, frame */
+	IMSG_CTL_NOTICE			/* aprsd -> aprsctl: NUL-ended text */
 };
 
 #define CTL_CHAT_LAST		3	/* messages shown from before a chat */
@@ -130,6 +131,9 @@ struct ctl_beacon {
 	char		 give[STATION_NAME_MAX]; /* whom we ask to, or "" */
 	char		 from[STATION_NAME_MAX]; /* if adopted, or "" */
 	time_t		 expires;		/* 0 if never */
+	int		 hold;			/* enum beacon_hold */
+	int		 km;			/* for HOLD_FAR */
+	int		 limit_km;		/* 0 for any distance */
 };
 
 struct ctl_filter {

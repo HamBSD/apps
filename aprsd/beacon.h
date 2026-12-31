@@ -45,6 +45,10 @@ struct port_conf;
 #define BEACON_TURN_TIME	15	/* seconds between turns */
 #define BEACON_ERROR_MIN	50	/* metres */
 #define BEACON_ERROR_MAX	100000	/* metres */
+#define BEACON_EVERY_MIN	30	/* seconds */
+#define BEACON_EVERY_MAX	86400	/* seconds */
+#define BEACON_LEAVE		1.1	/* times the distance, to leave */
+#define BEACON_KILLS		3	/* packets, for an object with every */
 #define BEACON_START_DELAY	5	/* seconds; first group after startup */
 
 /* What to send, as set in aprsd.conf or with aprsctl. */
@@ -82,6 +86,13 @@ struct beacon_conf {
 	int			 has_path;	/* or else that of each port */
 	int			 npath;
 	struct ax25_addr	 path[AX25_MAX_DIGIS];
+	int			 every;		/* seconds between repeats of
+						   an object, or 0 for the net
+						   time; for one that is
+						   managed, only if longer */
+	int			 over_km;	/* send an object only while it
+						   is at least this far, or 0 */
+	int			 under_km;	/* or nearer than this, or 0 */
 
 	/* Whom an object of ours was given to, or "": see object_give(). */
 	char			 give[STATION_NAME_MAX];
@@ -89,8 +100,6 @@ struct beacon_conf {
 	/* An object that was adopted. */
 	char			 from[STATION_NAME_MAX]; /* whose, or "" */
 	int			 managed;	/* by the object manager */
-	int			 every;		/* seconds between repeats, if
-						   the net time is shorter */
 	time_t			 expires;	/* from getmonotime(), or 0;
 						   also of one given away */
 };
@@ -125,7 +134,8 @@ struct beacon {
 
 	/*
 	 * Set when an object is killed, with the time by the clock. It is
-	 * sent as killed a few times, and then this structure is freed.
+	 * sent as killed a few times, and then this structure is freed. The
+	 * time is also set when an object goes out of range.
 	 */
 	int			 killed;
 	time_t			 killed_time;
@@ -152,13 +162,23 @@ struct beacon {
 	 */
 	char			 other_was[STATION_NAME_MAX];
 
+	/*
+	 * Set while an object is out of range. It is sent as killed a few
+	 * times if others may have it, and then not at all.
+	 */
+	int			 away;
+	int			 shown;		/* others may have it */
+
+	/* When it was last set, from getmonotime(). */
+	time_t			 changed;
+
 	/* When it was last sent on any port or to APRS-IS, or 0 if never. */
 	time_t			 last;
 
 	/*
 	 * When it is next due on any port that is up, or to APRS-IS if that
 	 * is up. 0 if everywhere it goes is down, or its position is not
-	 * known.
+	 * known, or it is held back.
 	 */
 	time_t			 next;
 
@@ -172,6 +192,7 @@ int			 beacon_path_parse(const char *, struct ax25_addr *,
 			    int *);
 int			 beacon_path_rfonly(const struct ax25_addr *, int);
 int			 beacon_goes_nowhere(const struct beacon_conf *);
+int			 beacon_turns(const struct beacon_conf *, int);
 int			 beacon_net_fits(const struct port_conf *, int, char *,
 			    size_t);
 void			 beacon_link(int);
@@ -185,6 +206,10 @@ int			 beacon_add(const struct beacon_conf *, int, char *,
 			    size_t);
 int			 beacon_set_position(long, long, int, long, char *,
 			    size_t);
+int			 beacon_move(struct beacon *,
+			    const struct beacon_conf *, char *, size_t);
+int			 beacon_limit(const struct beacon_conf *);
+enum beacon_hold	 beacon_held(const struct beacon *, double *);
 int			 beacon_kill(const char *);
 void			 beacon_forget(struct beacon *);
 void			 beacon_heard(struct beacon_other *, const char *,

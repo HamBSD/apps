@@ -68,9 +68,8 @@ object_keep(struct beacon_conf *bc)
 {
 	bc->from[0] = '\0';
 	if (bc->managed)
-		bc->expires = 0;
+		bc->expires = bc->every = 0;
 	bc->managed = 0;
-	bc->every = 0;
 }
 
 /* Send an object ourselves, if it was given to another station. */
@@ -319,6 +318,8 @@ object_move(const struct object_req *req, char *err, size_t errlen)
 		object_not_given(&bc);
 	bc.lat = req->lat;
 	bc.lon = req->lon;
+	if (!replaced && bc.every != 0 && bc.give[0] == '\0')
+		return beacon_move(b, &bc, err, errlen);
 	if (beacon_add(&bc, 1, err, errlen) == -1)
 		return -1;
 	if (replaced)

@@ -148,7 +148,8 @@ net_spread(const struct net *n, struct net_slot **v, int nv, time_t now)
 /*
  * A report has been sent: work out when it goes out next. A killed one is
  * repeated like any other change, then sent once more a net time later, and
- * that is the last. If it has no wait, as on APRS-IS, it is sent once only.
+ * that is the last. If it has no wait, as on APRS-IS, it is sent once only, or
+ * as often as is left.
  */
 void
 net_sent(const struct net *n, struct net_slot *s, time_t now)
@@ -159,6 +160,11 @@ net_sent(const struct net *n, struct net_slot *s, time_t now)
 		return;
 	}
 	if (s->killed && (s->steady || s->wait == 0)) {
+		if (s->left > 0) {
+			s->left--;
+			s->next = now + n->time;
+			return;
+		}
 		s->active = 0;
 		return;
 	}

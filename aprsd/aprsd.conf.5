@@ -319,6 +319,8 @@ With
 .Ic smartbeaconing ,
 a moving station sends its position more often than this: see
 .Sx SmartBeaconing .
+An object may have its own time, with
+.Ic transmit every .
 .Pp
 The default depends on the
 .Ic transmit via
@@ -1061,9 +1063,11 @@ It needs a
 .Ic position
 and takes a
 .Ic comment ,
-.Ic transmit on
+.Ic transmit on ,
+.Ic transmit via ,
+.Ic transmit every
 and
-.Ic transmit via .
+.Ic transmit distance .
 .Pp
 With
 .Ic transmit via Ar path | Ic none ,
@@ -1075,6 +1079,44 @@ or
 .Cm NOGATE
 is in the path, IGates that hear the object do not upload it, and nor does
 .Xr aprsd 8 .
+.Pp
+.Ic transmit every Ar time
+sends the object this often, from every 30 seconds to every 24 hours, in place
+of the
+.Ic net-time
+of each port and of APRS-IS.
+A change of its position then goes out at its next turn, so a program can use
+.Ic object move
+of
+.Xr aprsctl 8
+as often as it likes.
+An object that is sent several times in a port's
+.Ic net-time
+takes as many of the places that there are in it.
+.Pp
+.Ic transmit distance over | under Ar number Ns km
+sends the object only while it is at least, or less than, this many kilometres
+from the station, which needs a
+.Ic position
+in the
+.Ic beacon
+block.
+Either may move.
+When the object is a tenth beyond that, it is sent as killed so that others
+take it off their maps, but this station keeps it, and sends it again once it
+is back in range.
+Both go out at once, even with
+.Ic transmit every .
+It is not sent while the station's own position is not known, as when a GPS
+receiver has no fix.
+Both can be on one line:
+.Bd -literal -offset indent
+object mobile "LEADER" {
+	position 57.1303N 2.1039W symbol "/>"
+	comment "Lead car"
+	transmit distance under 100km every 2m
+}
+.Ed
 .Pp
 The kind says what the object stands for:
 .Bl -tag -width Ds
@@ -1108,6 +1150,10 @@ or at its
 whichever is longer, until they reach the
 .Ic net-time .
 It is uploaded to APRS-IS once.
+An object with
+.Ic transmit every
+is sent once when it is changed, and three times when it is killed, that far
+apart.
 .Pp
 If another station sends or kills an object or item with the same name as a
 temporary or mobile object of this station, on RF or on APRS-IS, it has taken

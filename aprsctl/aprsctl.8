@@ -279,6 +279,11 @@ One that another station has adopted, replaced or killed is not sent any more,
 and is shown with the callsign of that station.
 One that was adopted is shown with the callsign of its sender, and if its sender
 asked for that, with how much longer it is sent for.
+One that is out of the range set with
+.Ic transmit distance
+in
+.Xr aprsd.conf 5
+is shown with its distance, and has no next time.
 .It Xo
 .Cm object add
 .Op Fl f
@@ -353,6 +358,12 @@ as
 does.
 .It Cm object move Ar name lat lon
 Change the position of an object, and nothing else.
+It is sent at once or, if the object has a
+.Ic transmit every
+in
+.Xr aprsd.conf 5 ,
+at its next turn.
+If it is now out of range, that is printed, and it is not sent.
 If another station has changed the object since, its symbol and comment are kept
 as that station has them, and this station sends the object from now on.
 If another station has adopted it, this station sends the change until that has

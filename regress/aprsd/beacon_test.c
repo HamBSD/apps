@@ -675,6 +675,249 @@ test_room(void)
 	beacon_link(BEACON_SLOT_IS);
 }
 
+static struct beacon *
+add_when(const char *name, int every, int under_km, long lat)
+{
+	struct beacon_conf bc = mkconf(BEACON_OBJECT, name, 1);
+	char err[128];
+
+	bc.kind = OBJECT_MOBILE;
+	bc.every = every;
+	bc.under_km = under_km;
+	bc.lat = lat;
+	CHECK(beacon_add(&bc, 1, err, sizeof(err)) == 0);
+	return beacon_find(BEACON_OBJECT, name);
+}
+
+static void
+move(struct beacon *b, long lat)
+{
+	struct beacon_conf bc = b->conf;
+	char err[128];
+
+	bc.lat = lat;
+	CHECK(beacon_move(b, &bc, err, sizeof(err)) == 0);
+}
+
+/* Run for a while. Returns how many packets the port sent. */
+static int
+run(int secs)
+{
+	fake_ntx = 0;
+	for (; secs > 0; secs--) {
+		fake_now++;
+		beacon_run();
+	}
+	return fake_ntx;
+}
+
+static int
+count_net(int every)
+{
+	struct beacon_conf bc = mkconf(BEACON_OBJECT, "CAR", 1);
+
+	bc.every = every;
+	return beacon_turns(&bc, NET_TIME_DEFAULT);
+}
+
+/* An object with a time of its own. */
+static void
+test_every(void)
+{
+	struct beacon *b;
+	struct beacon_conf bc;
+	char err[128];
+	int i;
+
+	/* The position is sent too, but not in the next few minutes. */
+	fake_now += NET_TIME_DEFAULT;
+	beacon_run();
+
+	fake_nuploads = 0;
+	b = add_when("CAR", 60, 0, 0);
+	CHECK(sends() == 1);
+	CHECK(b->next == fake_now + 60);
+	CHECK(run(59) == 0);
+	CHECK(run(1) == 1);
+	CHECK(fake_nuploads == 2);
+
+	/* A move waits for its turn, and is not repeated. */
+	run(30);
+	move(b, 10000000);
+	CHECK(b->next == fake_now + 30);
+	CHECK(sends() == 0);
+	CHECK(run(30) == 1);
+	CHECK(strstr(fake_last, "1000.00N") != NULL);
+	CHECK(run(59) == 0);
+	CHECK(run(1) == 1);
+
+	/* When the port comes back, it does not wait for the net time. */
+	fake_ports[0].up = 0;
+	beacon_link(0);
+	CHECK(run(120) == 0);
+	fake_ports[0].up = 1;
+	beacon_link(0);
+	CHECK(b->next == fake_now);
+	sends();
+
+	/* It is killed three times, and once on APRS-IS. */
+	run(10);
+	fake_nuploads = 0;
+	CHECK(beacon_kill("CAR") == 0);
+	for (i = 0; i < 3; i++) {
+		CHECK(sends() == 1);
+		CHECK(strncmp(fake_last, ";CAR      _", 11) == 0);
+		fake_now += 60;
+	}
+	CHECK(fake_nuploads == 1);
+	CHECK(beacon_find(BEACON_OBJECT, "CAR") == NULL);
+
+	/* It counts as often as it is sent. */
+	CHECK(count_net(0) == 1);
+	CHECK(count_net(60) == 10);
+	CHECK(count_net(70) == 9);
+	CHECK(count_net(NET_TIME_DEFAULT * 2) == 1);
+
+	bc = mkconf(BEACON_OBJECT, "CAR", 1);
+	bc.every = BEACON_EVERY_MIN - 1;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+	bc = mkconf(BEACON_STATUS, "", 1);
+	bc.every = 60;
+	CHECK(beacon_conf_check(&bc, err, sizeof(err)) == -1);
+}
+
+/*
+ * An object that is only sent while it is near. One degree of latitude is
+ * 111km, and this station is at 51.5N, 0.12W.
+ */
+static void
+test_under(void)
+{
+	struct beacon *b, *us;
+	double km;
+	char err[128];
+	int n;
+
+	us = beacon_find(BEACON_POSITION, "");
+	us->conf.sensor[0] = '\0';
+	CHECK(beacon_set_position(51500000, 0, 0, 0, err, sizeof(err)) == 0);
+	sends();
+
+	/* In range. */
+	b = add_when("CAR", 60, 100, 52000000);
+	CHECK(sends() == 1);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+
+	/* A little beyond it is still sent, but then it is killed. */
+	move(b, 52450000);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	move(b, 52600000);
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	CHECK(km > 121 && km < 124);
+	CHECK(beacon_objects(&fake_ports[0]) == 0);
+	for (n = 0; n < 3; n++) {
+		CHECK(sends() == 1);
+		CHECK(strncmp(fake_last, ";CAR      _", 11) == 0);
+		fake_now += 60;
+	}
+	CHECK(b->next == 0);
+	CHECK(!b->killed && beacon_find(BEACON_OBJECT, "CAR") == b);
+	CHECK(run(120) == 0);
+
+	/* It has to be in range to come back, and is then sent at once. */
+	move(b, 52450000);
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	move(b, 52300000);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	CHECK(sends() == 1);
+	CHECK(strncmp(fake_last, ";CAR      *", 11) == 0);
+
+	/* This station may be what moves. */
+	CHECK(beacon_set_position(50000000, 0, 0, 0, err, sizeof(err)) == 0);
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	CHECK(beacon_set_position(52000000, 0, 0, 0, err, sizeof(err)) == 0);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	sends();
+
+	/* Kill one that others were told is gone: there is nothing to send. */
+	move(b, 60000000);
+	fake_now += 180;
+	run(180);
+	CHECK(beacon_kill("CAR") == 0);
+	CHECK(beacon_find(BEACON_OBJECT, "CAR") == NULL);
+
+	/* One that starts out of range is not sent, or killed. */
+	b = add_when("CAR", 0, 100, 60000000);
+	CHECK(sends() == 0);
+	CHECK(b->next == 0);
+	b = add_when("CAR", 0, 100, 61000000);
+	CHECK(sends() == 0);
+
+	/* If another station takes it over, ours has nothing to say. */
+	b = add_when("CAR", 60, 100, 52000000);
+	CHECK(sends() == 1);
+	move(b, 60000000);
+	taken("G4AAA", "CAR", 1);
+	CHECK(sends() == 0);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	b = add_when("CAR", 60, 100, 60000000);
+	CHECK(sends() == 0);
+	beacon_forget(b);
+
+	/* Without a time of its own, a kill is repeated as usual. */
+	b = add_when("CAR", 0, 100, 52000000);
+	sends();
+	b = add_when("CAR", 0, 100, 60000000);
+	for (n = 0; b->next != 0 && n < 20; n++) {
+		fake_now = b->next;
+		sends();
+	}
+	CHECK(n > 3 && n < 10);
+	CHECK(beacon_find(BEACON_OBJECT, "CAR") == b);
+	beacon_forget(b);
+
+	/* One for when it is far goes out of range as it comes near. */
+	b = add_when("CAR", 60, 100, 60000000);
+	b->conf.under_km = 0;
+	b->conf.over_km = 100;
+	move(b, 60000000);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	CHECK(sends() == 1);
+	move(b, 52850000);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	move(b, 52700000);
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	CHECK(sends() == 1);
+	CHECK(strncmp(fake_last, ";CAR      _", 11) == 0);
+	move(b, 52850000);
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	move(b, 53000000);
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	beacon_forget(b);
+
+	/* Until the GPS has a fix, it is neither sent nor killed. */
+	strlcpy(us->conf.sensor, "nmea0", sizeof(us->conf.sensor));
+	us->conf.fallback = 0;
+	fake_fix = 0;
+	beacon_fix();
+	b = add_when("CAR", 60, 100, 52000000);
+	CHECK(beacon_held(b, &km) == HOLD_UNKNOWN);
+	CHECK(sends() == 0);
+	fake_lat = 52000000;
+	fake_fix = 1;
+	beacon_fix();
+	CHECK(beacon_held(b, &km) == HOLD_NONE);
+	CHECK(sends() >= 1);
+	fake_fix = 0;
+	beacon_fix();
+	CHECK(run(180) == 0);
+	fake_lat = 40000000;
+	fake_fix = 1;
+	beacon_moved();
+	CHECK(beacon_held(b, &km) == HOLD_FAR);
+	beacon_forget(b);
+}
+
 int
 main(void)
 {
@@ -701,6 +944,8 @@ main(void)
 	test_gps();
 	test_smart();
 	test_net_time();
+	test_every();
+	test_under();
 	test_room();
 
 	TEST_DONE();

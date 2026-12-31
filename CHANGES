@@ -18,6 +18,10 @@
   minute if it has no number
 - aprsctl: "msg list" shows how many times a message was sent and when it will
   be sent again, and "no" only once aprsd has given up on it
+- aprsd: an object can have an interval of its own, with "transmit every", and
+  be sent only while it is near this station or far from it, with "transmit
+  distance"
+- aprsctl: "beacon list" and "object list" say which objects are out of range
 - aprsctl: add "dump", which writes the KISS frames of a port to a file for
   Wireshark
 - aprsd: "name", "addressee" and "under" are keywords, so quote them if they are

@@ -65,6 +65,13 @@ enum object_kind {
 	OBJECT_MOBILE
 };
 
+/* Why an object is held back. */
+enum beacon_hold {
+	HOLD_NONE,
+	HOLD_FAR,			/* it is out of range */
+	HOLD_UNKNOWN			/* or may be: we are not placed */
+};
+
 /* The longest to give an object to another station for, and the default. */
 #define OBJECT_GIVE_HOURS	9
 

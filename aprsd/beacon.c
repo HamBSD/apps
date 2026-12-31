@@ -31,6 +31,7 @@
 #include "aprsd.h"
 #include "log.h"
 #include "manager.h"
+#include "match.h"
 #include "state.h"
 
 /*
@@ -50,6 +51,12 @@
  * ours, alive or killed, ours is not sent any more, unless it is permanent.
  * It is kept as replaced, and can be sent again or killed: see object.c. That
  * is also how another station takes an object that we give it.
+ *
+ * An object may have a time of its own in place of the net time. It is then
+ * up to date often enough that a change is not repeated, and a kill is only
+ * sent a few times. One may also be sent only while it is near this station,
+ * or far from it.
+ * When it goes out of range it is killed for others, but not here.
  *
  * While a port or APRS-IS is down, what is due there waits until it is
  * back, so a change or a kill is not missed. So does our position while it
@@ -72,6 +79,14 @@ static struct net		 nets[BEACON_NSLOTS];
 static struct event		 ev_sched;
 
 static void	 beacon_tick(int, short, void *);
+static int	 beacon_own_time(const struct beacon_conf *);
+static struct net beacon_net(const struct beacon *, int);
+static int	 beacon_load(const struct beacon *,
+		    const struct engine_port *);
+static int	 beacon_km(const struct beacon *, double *);
+static int	 beacon_range(struct beacon *);
+static int	 beacon_ranges(void);
+static void	 beacon_end(struct beacon *);
 static void	 beacon_slots(struct beacon *);
 static void	 beacon_changed(struct beacon *);
 static void	 beacon_spread(int);
@@ -206,6 +221,24 @@ beacon_conf_check(const struct beacon_conf *bc, char *err, size_t errlen)
 		return -1;
 	}
 
+	if (bc->type != BEACON_OBJECT && (bc->every != 0 ||
+	    beacon_limit(bc) != 0)) {
+		snprintf(err, errlen, "only objects have a time or a distance "
+		    "of their own");
+		return -1;
+	}
+	if (beacon_own_time(bc) && (bc->every < BEACON_EVERY_MIN ||
+	    bc->every > BEACON_EVERY_MAX)) {
+		snprintf(err, errlen, "every must be from %ds to %dh",
+		    BEACON_EVERY_MIN, BEACON_EVERY_MAX / 3600);
+		return -1;
+	}
+	if (beacon_limit(bc) < 0 || beacon_limit(bc) > MATCH_KM_MAX) {
+		snprintf(err, errlen, "distance must be from 1km to %dkm",
+		    MATCH_KM_MAX);
+		return -1;
+	}
+
 	if (!beacon_sensor_valid(bc)) {
 		snprintf(err, errlen, "position sensor must be a sensor "
 		    "device, such as nmea0");
@@ -302,6 +335,50 @@ beacon_goes_nowhere(const struct beacon_conf *bc)
 	return bc->ports == 0 && !beacon_uploads(bc);
 }
 
+/* Is a beacon sent at a time of its own, whatever the net time is? */
+static int
+beacon_own_time(const struct beacon_conf *bc)
+{
+	return bc->every != 0 && !bc->managed;
+}
+
+/* How often a beacon is sent in a net time, so that it counts as so many. */
+int
+beacon_turns(const struct beacon_conf *bc, int net_time)
+{
+	if (!beacon_own_time(bc) || bc->every >= net_time)
+		return 1;
+	return (net_time + bc->every - 1) / bc->every;
+}
+
+/*
+ * The net of a slot, with the time that a beacon is sent at there. A request to
+ * adopt an object is repeated like that for any other.
+ */
+static struct net
+beacon_net(const struct beacon *b, int slot)
+{
+	struct net net = nets[slot];
+
+	if (beacon_own_time(&b->conf) ? !beacon_asks_on(b, slot) :
+	    b->conf.every > net.time)
+		net.time = b->conf.every;
+	return net;
+}
+
+/*
+ * How many reports in the net time of a port a beacon counts as. An object that
+ * is out of range may come back, so it counts too.
+ */
+static int
+beacon_load(const struct beacon *b, const struct engine_port *ep)
+{
+	if (b->killed || b->replaced || ep->conf.rxonly ||
+	    !(b->conf.ports & (1U << ep->conf.id)))
+		return 0;
+	return beacon_turns(&b->conf, ep->conf.net_time);
+}
+
 /*
  * Do n reports fit in the net time of a port? Returns 1, or 0 with the
  * reason in err. The parser uses this as well.
@@ -340,6 +417,7 @@ beacon_init(void)
 		beacon_slots(b);
 		for (i = 0; i < BEACON_NSLOTS; i++)
 			b->slots[i].steady = 1;
+		beacon_range(b);
 	}
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		beacon_spread(i);
@@ -367,8 +445,9 @@ beacon_link(int slot)
 }
 
 /*
- * Called when a fix is found or lost. The turn of our position stays as it is,
- * or a poor signal would make us send more.
+ * Called when a fix is found or lost, which is also when objects may turn out
+ * to be in range or not. The turn of our position stays as it is, or a poor
+ * signal would make us send more.
  */
 void
 beacon_fix(void)
@@ -378,6 +457,7 @@ beacon_fix(void)
 	if ((b = beacon_find(BEACON_POSITION, "")) == NULL)
 		return;
 	beacon_earliest(b);
+	beacon_ranges();
 	beacon_rearm(0);
 }
 
@@ -423,9 +503,10 @@ beacon_error(const struct beacon_sent *bs, const struct aprs_position *p,
 }
 
 /*
- * SmartBeaconing: the GPS has a new position, so ours may be due sooner. The
- * faster of the speeds now and when it was last sent counts. Others then soon
- * hear that we have stopped, and that we have set off again.
+ * The GPS has a new position, so objects may go out of range or come back. With
+ * SmartBeaconing, our own position may be due sooner. The faster of the speeds
+ * now and when it was last sent counts. Others then soon hear that we have
+ * stopped, and that we have set off again.
  */
 void
 beacon_moved(void)
@@ -437,6 +518,8 @@ beacon_moved(void)
 	time_t age, due, now;
 	int i, sooner = 0;
 
+	if (beacon_ranges())
+		beacon_rearm(0);
 	if ((b = beacon_find(BEACON_POSITION, "")) == NULL || !b->conf.smart ||
 	    !beacon_where(b, &p) || !p.has_cs)
 		return;
@@ -510,6 +593,91 @@ beacon_where(const struct beacon *b, struct aprs_position *p)
 	return 1;
 }
 
+/* How far an object is from this station. Returns 0 if that is not known. */
+static int
+beacon_km(const struct beacon *b, double *km)
+{
+	const struct beacon *us;
+	struct aprs_position here, there;
+
+	if ((us = beacon_find(BEACON_POSITION, "")) == NULL ||
+	    !beacon_where(us, &here) || !beacon_where(b, &there))
+		return 0;
+	*km = aprs_km(here.lat, here.lon, there.lat, there.lon);
+	return 1;
+}
+
+/* The distance at which an object goes in or out of range, or 0 for none. */
+int
+beacon_limit(const struct beacon_conf *bc)
+{
+	return bc->over_km != 0 ? bc->over_km : bc->under_km;
+}
+
+/* Is an object held back by its distance? Sets km for HOLD_FAR. */
+enum beacon_hold
+beacon_held(const struct beacon *b, double *km)
+{
+	if (beacon_limit(&b->conf) == 0 || b->killed || b->replaced)
+		return HOLD_NONE;
+	if (!beacon_km(b, km))
+		return HOLD_UNKNOWN;
+	return b->away ? HOLD_FAR : HOLD_NONE;
+}
+
+/*
+ * Has an object gone out of range, or come back? One that others have goes a
+ * little beyond it first, or it could come and go at the edge. Until our own
+ * position is known, nothing changes. Returns 1 if it did.
+ */
+static int
+beacon_range(struct beacon *b)
+{
+	double km, leave;
+	int in;
+
+	if (beacon_limit(&b->conf) == 0 || b->killed || b->replaced ||
+	    !beacon_km(b, &km))
+		return 0;
+	leave = b->shown && !b->away ? BEACON_LEAVE : 1;
+	if (b->conf.over_km != 0)
+		in = km >= b->conf.over_km / leave;
+	else
+		in = km < b->conf.under_km * leave;
+	if (!b->away && !in) {
+		log_info("object %s is out of range, not sent", b->conf.name);
+		b->away = 1;
+		if (b->shown)
+			beacon_end(b);
+		else
+			memset(b->slots, 0, sizeof(b->slots));
+		return 1;
+	}
+	if (b->away && in) {
+		log_info("object %s is in range", b->conf.name);
+		b->away = 0;
+		beacon_slots(b);
+		beacon_changed(b);
+		return 1;
+	}
+	return 0;
+}
+
+/* This station has moved, or knows where it is again, or does not. */
+static int
+beacon_ranges(void)
+{
+	struct beacon *b;
+	int n = 0;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (beacon_limit(&b->conf) != 0) {
+			n += beacon_range(b);
+			beacon_earliest(b);
+		}
+	return n;
+}
+
 static int
 beacon_slot_up(int slot)
 {
@@ -526,14 +694,22 @@ beacon_spread(int slot)
 {
 	struct net_slot *v[BEACON_MAX];
 	struct beacon *b;
+	struct net_slot *s;
 	time_t now;
 	int n = 0;
 
-	TAILQ_FOREACH(b, &beacons, entry)
-		if (b->slots[slot].active && b->slots[slot].steady)
-			v[n++] = &b->slots[slot];
-	now = getmonotime();
-	net_spread(&nets[slot], v, n, now < start ? start : now);
+	if ((now = getmonotime()) < start)
+		now = start;
+	TAILQ_FOREACH(b, &beacons, entry) {
+		s = &b->slots[slot];
+		if (!s->active || !s->steady)
+			continue;
+		if (!beacon_own_time(&b->conf))
+			v[n++] = s;
+		else if (s->next < now)
+			s->next = now;
+	}
+	net_spread(&nets[slot], v, n, now);
 }
 
 /*
@@ -553,12 +729,10 @@ beacon_fits(const struct beacon_conf *bc, const struct beacon *old, char *err,
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
 		if (!(bc->ports & (1U << ep->conf.id)))
 			continue;
-		n = 1;
+		n = beacon_turns(bc, ep->conf.net_time);
 		TAILQ_FOREACH(b, &beacons, entry)
-			if (b != old && !b->killed &&
-			    (bc->managed || !b->conf.managed) &&
-			    b->slots[ep->conf.id].active)
-				n++;
+			if (b != old && (bc->managed || !b->conf.managed))
+				n += beacon_load(b, ep);
 		if (!beacon_net_fits(&ep->conf, n, err, errlen))
 			return 0;
 	}
@@ -597,8 +771,7 @@ beacon_trim(const struct beacon_conf *bc)
 			continue;
 		n = 0;
 		TAILQ_FOREACH(b, &beacons, entry)
-			if (!b->killed && b->slots[ep->conf.id].active)
-				n++;
+			n += beacon_load(b, ep);
 		for (; n > net_max(&nets[ep->conf.id]); n--) {
 			if ((b = beacon_oldest_managed(ep->conf.id)) == NULL)
 				break;
@@ -699,16 +872,39 @@ beacon_add(const struct beacon_conf *bc, int runtime, char *err,
 	b->conf = *bc;
 	if (b->conf.set == 0)
 		b->conf.set = time(NULL);
-	b->killed = b->replaced = 0;
+	b->killed = b->replaced = b->away = 0;
 	if (bc->from[0] != '\0')
 		log_info("object %s adopted from %s", bc->name, bc->from);
 	else if (runtime)
 		log_info("%s %s set", beacon_what(bc), bc->name);
 	if (started) {
 		beacon_slots(b);
-		beacon_changed(b);
+		if (!beacon_range(b))
+			beacon_changed(b);
+		beacon_earliest(b);
 		if (!bc->managed)
 			beacon_trim(bc);
+		beacon_rearm(0);
+	}
+	return 0;
+}
+
+/*
+ * Change where an object is that has a time of its own. It goes out at its next
+ * turn, so that what follows something can say so as often as it likes. Returns
+ * 0, or -1 with the reason in err.
+ */
+int
+beacon_move(struct beacon *b, const struct beacon_conf *bc, char *err,
+    size_t errlen)
+{
+	if (beacon_conf_check(bc, err, errlen) == -1)
+		return -1;
+	b->conf = *bc;
+	b->conf.set = time(NULL);
+	if (started) {
+		beacon_range(b);
+		beacon_earliest(b);
 		beacon_rearm(0);
 	}
 	return 0;
@@ -754,6 +950,7 @@ beacon_set_position(long lat, long lon, int has_alt, long alt, char *err,
 		if (b->slots[i].active)
 			b->slots[i].next = now;
 	beacon_earliest(b);
+	beacon_ranges();
 	beacon_rearm(0);
 	return 0;
 }
@@ -777,18 +974,26 @@ beacon_slots(struct beacon *b)
 		b->slots[BEACON_SLOT_IS].active = 1;
 }
 
-/* A beacon is new, changed or killed: tell everyone, from now. */
+/*
+ * A beacon is new, changed or killed: tell everyone, from now. With a time of
+ * its own that is not repeated, unless another station is to adopt it: only
+ * repeats ask for that.
+ */
 static void
 beacon_changed(struct beacon *b)
 {
 	struct engine_port *ep;
 	time_t now;
+	int once;
 
 	now = getmonotime();
+	once = beacon_own_time(&b->conf) &&
+	    (b->conf.give[0] == '\0' || b->killed || b->away);
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep))
 		net_changed(&b->slots[ep->conf.id],
-		    net_wait(&nets[ep->conf.id]), now);
+		    once ? 0 : net_wait(&nets[ep->conf.id]), now);
 	net_changed(&b->slots[BEACON_SLOT_IS], 0, now);
+	b->changed = now;
 	beacon_earliest(b);
 }
 
@@ -797,10 +1002,13 @@ static void
 beacon_earliest(struct beacon *b)
 {
 	struct aprs_position p;
+	double km;
 	int i;
 
 	b->next = 0;
-	if (!beacon_where(b, &p))
+	/* Out of range, only a kill is left to send. */
+	if (!beacon_where(b, &p) ||
+	    (!b->away && beacon_held(b, &km) != HOLD_NONE))
 		return;
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		if (b->slots[i].active && beacon_slot_up(i) &&
@@ -815,6 +1023,21 @@ beacon_forget(struct beacon *b)
 	TAILQ_REMOVE(&beacons, b, entry);
 	nbeacons--;
 	free(b);
+}
+
+/* Start to send an object as killed. */
+static void
+beacon_end(struct beacon *b)
+{
+	int i;
+
+	b->killed_time = time(NULL);
+	beacon_changed(b);
+	for (i = 0; i < BEACON_NSLOTS; i++) {
+		b->slots[i].killed = 1;
+		if (i != BEACON_SLOT_IS && beacon_own_time(&b->conf))
+			b->slots[i].left = BEACON_KILLS - 1;
+	}
 }
 
 /*
@@ -836,13 +1059,11 @@ beacon_kill(const char *name)
 		beacon_slots(b);
 	}
 	b->killed = 1;
-	b->killed_time = time(NULL);
-	beacon_changed(b);
-	for (i = 0; i < BEACON_NSLOTS; i++) {
-		b->slots[i].killed = 1;
+	/* One that is out of range may have been sent as killed already. */
+	beacon_end(b);
+	for (i = 0; i < BEACON_NSLOTS; i++)
 		if (b->slots[i].active)
 			left = 1;
-	}
 	if (!left)
 		beacon_forget(b);
 	beacon_rearm(0);
@@ -1030,6 +1251,7 @@ beacon_taken(const char *src, const struct aprs_packet *pkt)
 		beacon_forget(b);
 	else {
 		b->replaced = 1;
+		b->away = b->shown = 0;
 		b->other = o;
 		beacon_slots(b);
 		b->next = 0;
@@ -1105,14 +1327,14 @@ beacon_compose(const struct beacon *b, char *buf, size_t len)
 		/* Others take the time to be when it was there. */
 		if (bc->kind == OBJECT_PERMANENT)
 			when = APRS_TIME_PERM;
-		else if (b->killed)
+		else if (b->killed || b->away)
 			when = b->killed_time;
 		else if (bc->kind == OBJECT_MOBILE)
 			when = bc->set;
 		else
 			when = time(NULL);
-		return aprs_compose_object(buf, len, bc->name, !b->killed,
-		    when, &p);
+		return aprs_compose_object(buf, len, bc->name,
+		    !b->killed && !b->away, when, &p);
 	}
 	return -1;
 }
@@ -1130,7 +1352,10 @@ beacon_src(const struct beacon *b, const struct engine_port *ep)
 	return engine_mycall();
 }
 
-/* Is a change to an object still being repeated on any port? */
+/*
+ * Is a change to an object still being repeated on any port? With a time of its
+ * own it is not, but others may still take as long to hear it.
+ */
 static int
 beacon_repeats(const struct beacon *b)
 {
@@ -1138,7 +1363,8 @@ beacon_repeats(const struct beacon *b)
 
 	for (i = 0; i < BEACON_NSLOTS; i++)
 		if (i != BEACON_SLOT_IS && b->slots[i].active &&
-		    !b->slots[i].steady)
+		    (!b->slots[i].steady || (beacon_own_time(&b->conf) &&
+		    getmonotime() - b->changed < nets[i].time)))
 			return 1;
 	return 0;
 }
@@ -1151,7 +1377,7 @@ static int
 beacon_asks_on(const struct beacon *b, int slot)
 {
 	return b->conf.give[0] != '\0' && !b->killed && !b->replaced &&
-	    getmonotime() < b->conf.expires &&
+	    !b->away && getmonotime() < b->conf.expires &&
 	    slot != BEACON_SLOT_IS && b->slots[slot].active &&
 	    !b->slots[slot].steady;
 }
@@ -1209,9 +1435,7 @@ beacon_tocall(const struct beacon *b, int slot, char *buf, size_t len)
 		else if (left > 9)
 			left = 9;
 	}
-	every = b->conf.every > nets[slot].time ? b->conf.every :
-	    nets[slot].time;
-	every = (every + 599) / 600;
+	every = (beacon_net(b, slot).time + 599) / 600;
 	snprintf(buf, len, "%s%lld%d", asks ? MANAGER_REQUEST : MANAGER_REPLY,
 	    left, every > 9 ? 9 : every);
 	return buf;
@@ -1221,10 +1445,8 @@ beacon_tocall(const struct beacon *b, int slot, char *buf, size_t len)
 static void
 beacon_was_sent(struct beacon *b, int slot, time_t now)
 {
-	struct net net = nets[slot];
+	struct net net = beacon_net(b, slot);
 
-	if (b->conf.every > net.time)
-		net.time = b->conf.every;
 	net_sent(&net, &b->slots[slot], now);
 }
 
@@ -1286,11 +1508,14 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	}
 }
 
-/* Is a beacon an object, not killed, that a port sends? */
+/* Is a beacon an object, not killed or held back, that a port sends? */
 static int
 beacon_is_object(const struct beacon *b, const struct engine_port *ep)
 {
+	double km;
+
 	return b->conf.name[0] != '\0' && !b->killed &&
+	    beacon_held(b, &km) == HOLD_NONE &&
 	    b->slots[ep->conf.id].active;
 }
 
@@ -1355,8 +1580,12 @@ beacon_run(void)
 		for (i = 0; i < BEACON_NSLOTS; i++)
 			if (b->slots[i].active)
 				break;
-		if (b->killed && i == BEACON_NSLOTS)
+		if (i < BEACON_NSLOTS)
+			continue;
+		if (b->killed)
 			beacon_forget(b);
+		else
+			b->shown = 0;
 	}
 	beacon_rearm(1);
 }
@@ -1413,6 +1642,9 @@ beacon_send(struct beacon *b, time_t now)
 		if (n != -1)
 			beacon_record(b, i, now, info, n);
 	}
-	if (sent)
+	if (sent) {
 		b->last = now;
+		if (!b->killed && !b->away)
+			b->shown = 1;
+	}
 }

@@ -314,6 +314,7 @@ test_once(void)
 static void
 test_killed(void)
 {
+	struct net_slot some;
 	static const int times[] = { 300, 600, 1200, 1800, 3600, 86400 };
 	struct sim s;
 	time_t last;
@@ -344,6 +345,18 @@ test_killed(void)
 
 	sim_init(&s, 600, 1, 15, 3);
 	sim_run(&s, 600);
+	/* Unless some are left, which are a net time apart. */
+	memset(&some, 0, sizeof(some));
+	some.active = some.killed = 1;
+	some.left = 2;
+	net_changed(&some, 0, s.now);
+	net_sent(&s.net, &some, s.now);
+	CHECK(some.active && some.next == s.now + s.net.time);
+	net_sent(&s.net, &some, s.now);
+	CHECK(some.active);
+	net_sent(&s.net, &some, s.now);
+	CHECK(!some.active);
+
 	s.slots[1].killed = 1;
 	net_changed(&s.slots[1], net_wait(&s.net), s.now);
 	sim_reset(&s);

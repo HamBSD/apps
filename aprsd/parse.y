@@ -240,6 +240,8 @@ static int		 aprsis_opts;
 #define B_SYMBOL	0x20
 #define B_SMART		0x40
 #define B_VIA		0x80
+#define B_DISTANCE	0x100
+#define B_EVERY		0x200
 
 struct pblock {
 	TAILQ_ENTRY(pblock)	 entry;
@@ -289,7 +291,8 @@ typedef struct {
 %token	<v.number>	NUMBER
 %type	<v.string>	string optaddr altitude
 %type	<v.number>	optisport
-%type	<v.number>	time nettime heard field over speed optspeed objectkind
+%type	<v.number>	time nettime heard field over distance speed optspeed
+%type	<v.number>	objectkind
 
 %%
 
@@ -799,26 +802,15 @@ match		: FROM portlist {
 			}
 			pm_field = $1;
 		} patterns
-		| DISTANCE over STRING {
-			long long km;
-			int r;
-
+		| distance {
 			if (pm.rule.over_km != 0 || pm.rule.under_km != 0) {
 				yyerror("distance given twice");
-				free($3);
 				YYERROR;
 			}
-			r = parse_unit($3, "km", 1, MATCH_KM_MAX, &km);
-			free($3);
-			if (r == -1) {
-				yyerror("distance must be from 1km to %dkm",
-				    MATCH_KM_MAX);
-				YYERROR;
-			}
-			if ($2)
-				pm.rule.over_km = km;
+			if ($1 > 0)
+				pm.rule.over_km = $1;
 			else
-				pm.rule.under_km = km;
+				pm.rule.under_km = -$1;
 		}
 		| heard {
 			if (pm.rule.heard != HEARD_NOT) {
@@ -831,6 +823,22 @@ match		: FROM portlist {
 
 heard		: DIRECT		{ $$ = HEARD_DIRECT; }
 		| DIGIPEATED		{ $$ = HEARD_DIGIPEATED; }
+		;
+
+/* In km, and negative for under. */
+distance	: DISTANCE over STRING {
+			long long km;
+			int r;
+
+			r = parse_unit($3, "km", 1, MATCH_KM_MAX, &km);
+			free($3);
+			if (r == -1) {
+				yyerror("distance must be from 1km to %dkm",
+				    MATCH_KM_MAX);
+				YYERROR;
+			}
+			$$ = $2 ? km : -km;
+		}
 		;
 
 over		: OVER			{ $$ = 1; }
@@ -946,6 +954,7 @@ blockopt	: POSITION STRING STRING {
 				YYERROR;
 		}
 		| TRANSMIT transmiton
+		| TRANSMIT transmitwhen_l
 		| TRANSMIT via {
 			if (block_opt(B_VIA, "transmit via") == -1)
 				YYERROR;
@@ -1070,6 +1079,30 @@ transmiton	: ON {
 			if (block_opt(B_ON, "transmit on") == -1)
 				YYERROR;
 		} transmitports
+		;
+
+transmitwhen_l	: transmitwhen_l transmitwhen
+		| transmitwhen
+		;
+
+transmitwhen	: distance {
+			if (block_opt(B_DISTANCE, "transmit distance") == -1)
+				YYERROR;
+			if ($1 > 0)
+				pb->bc.over_km = $1;
+			else
+				pb->bc.under_km = -$1;
+		}
+		| EVERY time {
+			if ($2 < BEACON_EVERY_MIN) {
+				yyerror("every must be from %ds to %dh",
+				    BEACON_EVERY_MIN, BEACON_EVERY_MAX / 3600);
+				YYERROR;
+			}
+			if (block_opt(B_EVERY, "transmit every") == -1)
+				YYERROR;
+			pb->bc.every = $2;
+		}
 		;
 
 transmitports	: NONE
@@ -2542,6 +2575,12 @@ block_end(void)
 			    "use transmit via in the port");
 			return -1;
 		}
+		if (pb->set & (B_DISTANCE | B_EVERY)) {
+			yyerror("only objects take transmit %s",
+			    (pb->set & B_DISTANCE) ? "distance" :
+			    "every");
+			return -1;
+		}
 		if ((pb->set & (B_COMMENT | B_SYMBOL)) && !has_pos) {
 			yyerror("beacon %s needs a position",
 			    (pb->set & B_COMMENT) ? "comment" : "symbol");
@@ -2620,11 +2659,14 @@ finish_beacons(void)
 {
 	struct pblock *def = NULL, *p;
 	struct port_conf *pc;
-	int n = 0;
+	int n = 0, placed = 0;
 
 	TAILQ_FOREACH(p, &pblocks, entry)
 		if (p->kind == BLK_TRANSMIT)
 			def = p;
+		else if (p->kind == BLK_BEACON &&
+		    (p->set & (B_POSITION | B_SENSOR)))
+			placed = 1;
 	if (def == NULL) {
 		if ((def = calloc(1, sizeof(*def))) == NULL)
 			fatal("finish_beacons");
@@ -2664,6 +2706,12 @@ finish_beacons(void)
 				    file_name, p->lineno, p->bc.name);
 				return -1;
 			}
+			if ((p->set & B_DISTANCE) && !placed) {
+				log_warnx("%s:%d: transmit distance needs a "
+				    "position in the beacon block", file_name,
+				    p->lineno);
+				return -1;
+			}
 			if (add_beacon(p, BEACON_OBJECT, &n) == -1)
 				return -1;
 			break;
@@ -2688,7 +2736,7 @@ finish_net_times(void)
 		n = 0;
 		TAILQ_FOREACH(bc, &conf->beacons, entry)
 			if (bc->ports & (1U << pc->id))
-				n++;
+				n += beacon_turns(bc, pc->net_time);
 		if (!beacon_net_fits(pc, n, err, sizeof(err))) {
 			log_warnx("%s: %s", file_name, err);
 			return -1;

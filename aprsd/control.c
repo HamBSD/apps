@@ -24,6 +24,7 @@
 #include <errno.h>
 #include <event.h>
 #include <imsg.h>
+#include <math.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -103,6 +104,8 @@ static int	 parse_ports(const char *, uint32_t *, char *, size_t);
 static void	 fmt_path(const struct ax25_addr *, int, char *, size_t);
 static int	 control_msg_reply(struct ctl_conn *, struct imsg *);
 static int	 control_position_set(struct ctl_conn *, struct imsg *);
+static int	 whole_km(const struct beacon *, double);
+static void	 control_held(struct ctl_conn *, const char *);
 static void	 control_error(struct ctl_conn *, const char *);
 static time_t	 wall_time(time_t);
 static const char *port_name(int);
@@ -717,6 +720,7 @@ control_beacon_list(struct ctl_conn *c)
 	struct engine_port *ep;
 	struct beacon *b;
 	struct aprs_position p;
+	double km;
 
 	for (b = beacon_first(); b != NULL; b = beacon_next(b)) {
 		/* Nobody asked for these: the station list has them. */
@@ -754,7 +758,11 @@ control_beacon_list(struct ctl_conn *c)
 		fmt_path(b->conf.path, b->conf.npath, cb.path,
 		    sizeof(cb.path));
 		cb.last = wall_time(b->last);
-		cb.next = wall_time(b->next);
+		cb.limit_km = beacon_limit(&b->conf);
+		if ((cb.hold = beacon_held(b, &km)) == HOLD_FAR)
+			cb.km = whole_km(b, km);
+		/* What is left to send of one that is held back is a kill. */
+		cb.next = cb.hold == HOLD_NONE ? wall_time(b->next) : 0;
 		cb.killed = b->killed;
 		cb.replaced = b->replaced;
 		cb.other_killed = b->replaced && !b->other.alive;
@@ -847,7 +855,43 @@ control_object_change(struct ctl_conn *c, struct imsg *imsg)
 	}
 	if (r == -1)
 		control_error(c, err);
+	else if (imsg_get_type(imsg) != IMSG_CTL_OBJECT_MSG)
+		control_held(c, obj.name);
 	return r;
+}
+
+/* Round the distance of an object that is out of range away from its limit. */
+static int
+whole_km(const struct beacon *b, double km)
+{
+	return b->conf.over_km != 0 ? floor(km) : ceil(km);
+}
+
+/* Say so if an object that was just changed is held back. */
+static void
+control_held(struct ctl_conn *c, const char *name)
+{
+	const struct beacon *b;
+	char msg[128];
+	double km;
+
+	if ((b = beacon_find(BEACON_OBJECT, name)) == NULL)
+		return;
+	switch (beacon_held(b, &km)) {
+	case HOLD_NONE:
+		return;
+	case HOLD_FAR:
+		snprintf(msg, sizeof(msg), "%s is out of range (%dkm, limit "
+		    "%dkm), so it is not sent", name, whole_km(b, km),
+		    beacon_limit(&b->conf));
+		break;
+	case HOLD_UNKNOWN:
+		snprintf(msg, sizeof(msg), "%s is not sent until the "
+		    "station's own position is known", name);
+		break;
+	}
+	imsg_compose_event(&c->iev, IMSG_CTL_NOTICE, 0, 0, -1, msg,
+	    strlen(msg) + 1);
 }
 
 /*

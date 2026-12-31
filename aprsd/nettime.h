@@ -68,6 +68,12 @@ struct net_slot {
 	 */
 	int		 wait;
 
+	/*
+	 * For a killed report that has no wait: how many more times to send
+	 * it after the next, a net time apart.
+	 */
+	int		 left;
+
 	/* When the report is next due, or 0 if that is not decided yet. */
 	time_t		 next;
 };

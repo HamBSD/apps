@@ -359,6 +359,12 @@ page_beacons(void)
 			cell(buf);
 		} else if (cb->killed)
 			cell("killed");
+		else if (cb->hold == HOLD_FAR) {
+			snprintf(buf, sizeof(buf), "out of range: %d km, "
+			    "limit %d km", cb->km, cb->limit_km);
+			cell(buf);
+		} else if (cb->hold == HOLD_UNKNOWN)
+			cell("not until our own position is known");
 		else if (cb->next != 0)
 			printf("<td>in %s", fmt_span(now, cb->next));
 		else
@@ -440,7 +446,8 @@ page_json(void)
 	sep = "";
 	for (i = 0; i < nbeacons; i++) {
 		cb = &beacons[i];
-		if (!cb->has_pos || cb->killed || cb->replaced)
+		if (!cb->has_pos || cb->killed || cb->replaced ||
+		    cb->hold != HOLD_NONE)
 			continue;
 		printf("%s{", sep);
 		name = cb->name;
@@ -692,7 +699,8 @@ is_ours(const struct ctl_station *cs)
 		return 0;
 	for (i = 0; i < nbeacons; i++) {
 		cb = &beacons[i];
-		if (!cb->has_pos || cb->killed || cb->replaced)
+		if (!cb->has_pos || cb->killed || cb->replaced ||
+		    cb->hold != HOLD_NONE)
 			continue;
 		if (cs->kind == STATION_STATION ?
 		    cb->type == BEACON_POSITION :
