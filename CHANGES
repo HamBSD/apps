@@ -9,6 +9,8 @@
   which the first that matches a packet is used
 - aprsd: the position of a station whose message is gated from APRS-IS is sent
   on each port that a message of its goes to, not only the first in 30 minutes
+- aprsctl, aprsd: messages that are sent can be in UTF-8, so with accents and
+  emoji
 - aprsd: "name", "addressee" and "under" are keywords, so quote them if they are
   used as text
 

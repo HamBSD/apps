@@ -16,6 +16,7 @@
 
 #include <sys/types.h>
 
+#include <stdint.h>
 #include <stdio.h>
 #include <string.h>
 #include <time.h>
@@ -34,6 +35,7 @@ static void	 aprs_ambiguate(char *, int, int);
 static long	 aprs_feet(long);
 static ssize_t	 aprs_base(char *, size_t, const struct aprs_position *);
 static ssize_t	 aprs_timestamp(char *, size_t, time_t);
+static size_t	 aprs_utf8_len(const char *);
 
 static int
 aprs_comment_valid(const char *s)
@@ -305,12 +307,59 @@ aprs_addressee_valid(const char *s)
 	return len > 0 && len <= APRS_ADDRESSEE_LEN && s[len] == '\0';
 }
 
-/* The text of a message: as a comment, but not empty, and with no '{'. */
+/*
+ * The text of a message: printable, not empty or too long, and with no '{',
+ * '|' or '~'. Unlike a comment it may be UTF-8, and its length is in bytes.
+ */
 int
 aprs_msg_text_valid(const char *s)
 {
-	return s[0] != '\0' && strchr(s, '{') == NULL &&
-	    aprs_text_valid(s, APRS_MSG_TEXT_MAX);
+	size_t len, n;
+
+	len = strlen(s);
+	if (len == 0 || len > APRS_MSG_TEXT_MAX || strpbrk(s, "{|~") != NULL)
+		return 0;
+	for (; *s != '\0'; s += n)
+		if ((n = aprs_utf8_len(s)) == 0)
+			return 0;
+	return 1;
+}
+
+/*
+ * The length of the UTF-8 character at s, or 0 if it is malformed or a
+ * control character. This does not depend on the locale, as aprsd has none.
+ */
+static size_t
+aprs_utf8_len(const char *s)
+{
+	const unsigned char *u = (const unsigned char *)s;
+	uint32_t c, min;
+	size_t i, n;
+
+	if (u[0] < 0x80)
+		return u[0] >= ' ' && u[0] <= '~';
+	if ((u[0] & 0xe0) == 0xc0) {
+		n = 2;
+		c = u[0] & 0x1f;
+		min = 0xa0;		/* those before it are controls */
+	} else if ((u[0] & 0xf0) == 0xe0) {
+		n = 3;
+		c = u[0] & 0x0f;
+		min = 0x800;
+	} else if ((u[0] & 0xf8) == 0xf0) {
+		n = 4;
+		c = u[0] & 0x07;
+		min = 0x10000;
+	} else
+		return 0;
+	for (i = 1; i < n; i++) {
+		if ((u[i] & 0xc0) != 0x80)
+			return 0;
+		c = c << 6 | (u[i] & 0x3f);
+	}
+	if (c < min || c > 0x10ffff || (c >= 0xd800 && c <= 0xdfff))
+		return 0;
+	return n;
 }
 
 /* Text for a comment or status: printable, no '|' or '~', not too long. */

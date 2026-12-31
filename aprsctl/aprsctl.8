@@ -108,12 +108,14 @@ Send a message from
 to
 .Ar callsign ,
 whether or not that station has sent one.
-The remaining arguments form the text, which is up to 67 printable characters
-without
+The remaining arguments form the text, which is up to 67 bytes and may not
+contain
 .Sq { ,
 .Sq |
-and
+or
 .Sq ~ .
+It may be in UTF-8, where a letter with an accent takes 2 bytes and an emoji 3
+or more, but not every radio can show that.
 .Pp
 It goes first to where the station was last heard, on a port or through
 APRS-IS, and then more widely, as described in

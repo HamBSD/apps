@@ -331,6 +331,63 @@ test_symbol_names(void)
 	CHECK(!aprs_text_valid("pipe|", APRS_COMMENT_MAX));
 }
 
+/* The text of a message may be UTF-8, but nothing malformed is sent. */
+static void
+test_msg_text(void)
+{
+	static const struct {
+		const char	*text;
+		int		 valid;
+	} tests[] = {
+		{ "I <3 radio", 1 },
+		{ "\xe2\x9d\xa4", 1 },			/* U+2764 */
+		{ "I \xe2\x9d\xa4\xef\xb8\x8f radio", 1 },	/* and U+FE0F */
+		{ "\xf0\x9f\x93\xbb", 1 },		/* U+1F4FB */
+		{ "caf\xc3\xa9", 1 },
+		{ "\xc2\xa0", 1 },
+		{ "\xf4\x8f\xbf\xbf", 1 },		/* U+10FFFF */
+		{ "", 0 },
+		{ "a{1", 0 },
+		{ "a|b", 0 },
+		{ "a~b", 0 },
+		{ "a\tb", 0 },
+		{ "a\177", 0 },
+		{ "\xc2\x85", 0 },			/* a control */
+		{ "\xe2\x9d", 0 },			/* cut short */
+		{ "\xe2\x9d radio", 0 },
+		{ "\x9d\xa4", 0 },
+		{ "\xc1\xbb", 0 },			/* '{', too long */
+		{ "\xe0\x81\xbb", 0 },
+		{ "\xed\xa0\x80", 0 },			/* a surrogate */
+		{ "\xf4\x90\x80\x80", 0 },
+		{ "\xff", 0 },
+	};
+	struct aprs_message m;
+	char buf[APRS_MAX_INFO], text[APRS_MSG_TEXT_MAX + 2];
+	size_t i;
+
+	for (i = 0; i < sizeof(tests) / sizeof(tests[0]); i++)
+		if (aprs_msg_text_valid(tests[i].text) != tests[i].valid)
+			FAIL(tests[i].text, tests[i].valid ? "refused" :
+			    "not refused");
+
+	/* The limit is in bytes: 64 and a heart fit, 65 do not. */
+	memset(text, 'a', sizeof(text));
+	strlcpy(text + APRS_MSG_TEXT_MAX - 3, "\xe2\x9d\xa4", 4);
+	CHECK(aprs_msg_text_valid(text));
+	memset(text, 'a', sizeof(text));
+	strlcpy(text + APRS_MSG_TEXT_MAX - 2, "\xe2\x9d\xa4", 4);
+	CHECK(!aprs_msg_text_valid(text));
+
+	memset(&m, 0, sizeof(m));
+	m.type = APRS_MSG;
+	strlcpy(m.addressee, "N0CALL", sizeof(m.addressee));
+	strlcpy(m.text, "\xe2\x9d\xa4", sizeof(m.text));
+	strlcpy(m.msgno, "7", sizeof(m.msgno));
+	CHECK(aprs_compose_message(buf, sizeof(buf), &m) == 16);
+	CHECK_STR(buf, ":N0CALL   :\xe2\x9d\xa4{7");
+}
+
 int
 main(void)
 {
@@ -341,5 +398,6 @@ main(void)
 	test_ambiguity();
 	test_invalid();
 	test_object();
+	test_msg_text();
 	TEST_DONE();
 }

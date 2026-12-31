@@ -497,8 +497,8 @@ parse_reply(int argc, char *argv[])
 		usage();
 	if (join_args(reply.text, sizeof(reply.text), argc - i, argv + i) ==
 	    -1 || !aprs_msg_text_valid(reply.text))
-		errx(1, "a message is 1 to %d printable characters, without "
-		    "{, | or ~", APRS_MSG_TEXT_MAX);
+		errx(1, "a message is 1 to %d bytes of printable text, "
+		    "without {, | or ~", APRS_MSG_TEXT_MAX);
 }
 
 /* Parse the arguments of the position command into posreq. */
@@ -875,8 +875,8 @@ chat_write(struct imsgbuf *ibuf, const char *call)
 	if (line[0] == '\0')
 		return;
 	if (!aprs_msg_text_valid(line)) {
-		warnx("not sent: a message is 1 to %d printable characters, "
-		    "without {, | or ~", APRS_MSG_TEXT_MAX);
+		warnx("not sent: a message is 1 to %d bytes of printable "
+		    "text, without {, | or ~", APRS_MSG_TEXT_MAX);
 		return;
 	}
 	strlcpy(reply.text, line, sizeof(reply.text));

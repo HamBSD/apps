@@ -74,8 +74,8 @@ outbox_add(const char *to, const char *text, int only, char *err,
 		return -1;
 	}
 	if (!aprs_msg_text_valid(text)) {
-		snprintf(err, errlen, "a message is 1 to %d printable "
-		    "characters, without {, | or ~", APRS_MSG_TEXT_MAX);
+		snprintf(err, errlen, "a message is 1 to %d bytes of "
+		    "printable text, without {, | or ~", APRS_MSG_TEXT_MAX);
 		return -1;
 	}
 	if (noutbox >= OUTBOX_MAX) {
