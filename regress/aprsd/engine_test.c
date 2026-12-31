@@ -742,7 +742,7 @@ test_manager(void)
 
 	memset(&mc, 0, sizeof(mc));
 	mc.nrules = 1;
-	mc.rules[0].types = FILTER_OBJECT | FILTER_ITEM;
+	mc.rules[0].types = MATCH_OBJECT | MATCH_ITEM;
 	mc.rules[0].heard = HEARD_DIRECT;
 	manager_init(&mc);
 	vhf->conf.gate_rf_to_is = 0;
@@ -783,7 +783,7 @@ test_request(void)
 	vhf->conf.gate_rf_to_is = 0;
 	memset(&mc, 0, sizeof(mc));
 	mc.noncall = 1;
-	mc.oncall[0].types = FILTER_OBJECT | FILTER_ITEM;
+	mc.oncall[0].types = MATCH_OBJECT | MATCH_ITEM;
 	manager_init(&mc);
 	now += 100;
 	beacon_run();

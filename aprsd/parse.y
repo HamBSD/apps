@@ -90,16 +90,16 @@ static int	 port_end(void);
 static int	 add_digi(enum digi_type, const char *, long long);
 static void	 finish_ports(void);
 static int	 finish_digis(void);
-struct pfilter;
-static int	 filter_empty(void);
+struct pmatch;
+static int	 match_empty(void);
 static int	 filter_end(void);
-static int	 filter_name(const char *, const char *, char *);
-static int	 add_source(const char *);
+static int	 match_possible(void);
+static int	 add_pattern(const char *);
 static int	 add_type(const char *);
 static int	 finish_filters(void);
 static int	 manager_begin(void);
 static int	 adopt_end(void);
-static int	 finish_rule(struct pfilter *, int);
+static int	 finish_rule(struct pmatch *, int);
 static int	 finish_manager(void);
 static int	 add_port(const char *);
 static long long parse_time(const char *);
@@ -171,18 +171,25 @@ struct pdigi {
 static TAILQ_HEAD(, pdigi)	 pdigis = TAILQ_HEAD_INITIALIZER(pdigis);
 
 /* The rules of the filter block, whose ports are also worked out later. */
-struct pfilter {
+struct pmatch {
 	struct plist		 from;		/* empty for any */
 	struct plist		 to;
-	struct filter_rule	 rule;
+	struct match		 rule;
 };
-static struct pfilter	 pfilters[FILTER_MAX];
+static struct pmatch	 pfilters[FILTER_MAX];
 static int		 npfilters;
-static struct pfilter	 pf;			/* being parsed */
+static struct pmatch	 pm;			/* being parsed */
+static enum match_field	 pm_field;		/* of its next patterns */
+static const char	*field_names[] = {
+	[FIELD_SOURCE]		= "source",
+	[FIELD_ADDRESSEE]	= "addressee",
+	[FIELD_NAME]		= "name",
+	[FIELD_PATH]		= "path"
+};
 
 /* The object-manager block: its rules are parsed like those of a filter. */
 static struct padopt {
-	struct pfilter		 pf;
+	struct pmatch		 pm;
 	int			 oncall;
 } padopts[MANAGER_RULES_MAX];
 static int		 npadopts;
@@ -261,7 +268,8 @@ typedef struct {
 %token	KISSSERIAL DEVICE SPEED PARITY STOPBITS FLOWCONTROL INIT
 %token	CALLSIGN BATCH GAP QUEUE NETTIME
 %token	DIGIPEAT ALIAS WIDE MAXHOPS PREEMPT
-%token	BLOCK TO TYPE SOURCE PATH DISTANCE OVER DIRECT DIGIPEATED DELAY
+%token	BLOCK TO TYPE NAME SOURCE ADDRESSEE PATH DISTANCE OVER UNDER
+%token	DIRECT DIGIPEATED DELAY
 %token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
@@ -277,7 +285,7 @@ typedef struct {
 %token	<v.number>	NUMBER
 %type	<v.string>	string optaddr altitude
 %type	<v.number>	optdelay optisport optmaxhops optpreempt
-%type	<v.number>	time nettime heard speed optspeed objectkind
+%type	<v.number>	time nettime heard field over speed optspeed objectkind
 
 %%
 
@@ -697,8 +705,8 @@ manageropts_l	: manageropts_l manageropt nl
 		;
 
 manageropt	: ADOPT {
-			memset(&pf, 0, sizeof(pf));
-			pf.rule.lineno = yylval.lineno;
+			memset(&pm, 0, sizeof(pm));
+			pm.rule.lineno = yylval.lineno;
 			adopt_oncall = 0;
 		} adoptmatches {
 			if (adopt_end() == -1)
@@ -720,7 +728,7 @@ adoptmatches	: /* empty */
 		| adoptmatches adoptmatch
 		;
 
-adoptmatch	: filtermatch
+adoptmatch	: match
 		| ONCALL		{ adopt_oncall = 1; }
 		;
 
@@ -729,72 +737,68 @@ filterrules_l	: filterrules_l filterrule nl
 		;
 
 filterrule	: BLOCK {
-			memset(&pf, 0, sizeof(pf));
-			pf.rule.lineno = yylval.lineno;
-		} filtermatches {
+			memset(&pm, 0, sizeof(pm));
+			pm.rule.lineno = yylval.lineno;
+		} matches {
 			if (filter_end() == -1)
 				YYERROR;
 		}
 		;
 
-filtermatches	: /* empty */
-		| filtermatches filtermatch
+matches		: /* empty */
+		| matches match
 		;
 
-filtermatch	: FROM portlist {
-			if (pf.from.n > 0) {
+match		: FROM portlist {
+			if (pm.from.n > 0) {
 				yyerror("from given twice");
 				YYERROR;
 			}
-			pf.from = plist;
+			pm.from = plist;
 		}
 		| TO portlist {
-			if (pf.to.n > 0) {
+			if (pm.to.n > 0) {
 				yyerror("to given twice");
 				YYERROR;
 			}
-			pf.to = plist;
+			pm.to = plist;
 		}
 		| TYPE type
 		| TYPE '{' types_l '}'
-		| SOURCE {
-			if (pf.rule.nsources > 0) {
-				yyerror("source given twice");
+		| field {
+			if (match_has(&pm.rule, $1)) {
+				yyerror("%s given twice", field_names[$1]);
 				YYERROR;
 			}
-		} sources
-		| PATH STRING {
-			int r;
-
-			r = filter_name("path", $2, pf.rule.path);
-			free($2);
-			if (r == -1)
-				YYERROR;
-		}
-		| DISTANCE OVER STRING {
+			pm_field = $1;
+		} patterns
+		| DISTANCE over STRING {
 			long long km;
 			int r;
 
-			if (pf.rule.over_km != 0) {
+			if (pm.rule.over_km != 0 || pm.rule.under_km != 0) {
 				yyerror("distance given twice");
 				free($3);
 				YYERROR;
 			}
-			r = parse_unit($3, "km", 1, FILTER_KM_MAX, &km);
+			r = parse_unit($3, "km", 1, MATCH_KM_MAX, &km);
 			free($3);
 			if (r == -1) {
 				yyerror("distance must be from 1km to %dkm",
-				    FILTER_KM_MAX);
+				    MATCH_KM_MAX);
 				YYERROR;
 			}
-			pf.rule.over_km = km;
+			if ($2)
+				pm.rule.over_km = km;
+			else
+				pm.rule.under_km = km;
 		}
 		| heard {
-			if (pf.rule.heard != HEARD_NOT) {
+			if (pm.rule.heard != HEARD_NOT) {
 				yyerror("direct or digipeated given twice");
 				YYERROR;
 			}
-			pf.rule.heard = $1;
+			pm.rule.heard = $1;
 		}
 		;
 
@@ -802,18 +806,28 @@ heard		: DIRECT		{ $$ = HEARD_DIRECT; }
 		| DIGIPEATED		{ $$ = HEARD_DIGIPEATED; }
 		;
 
-sources		: source
-		| '{' sources_l '}'
+over		: OVER			{ $$ = 1; }
+		| UNDER			{ $$ = 0; }
 		;
 
-sources_l	: source
-		| sources_l optcomma source
+field		: NAME			{ $$ = FIELD_NAME; }
+		| SOURCE		{ $$ = FIELD_SOURCE; }
+		| ADDRESSEE		{ $$ = FIELD_ADDRESSEE; }
+		| PATH			{ $$ = FIELD_PATH; }
 		;
 
-source		: STRING {
+patterns	: pattern
+		| '{' patterns_l '}'
+		;
+
+patterns_l	: pattern
+		| patterns_l optcomma pattern
+		;
+
+pattern		: STRING {
 			int r;
 
-			r = add_source($1);
+			r = add_pattern($1);
 			free($1);
 			if (r == -1)
 				YYERROR;
@@ -832,10 +846,10 @@ type		: STRING {
 			if (r == -1)
 				YYERROR;
 		}
-		| POSITION		{ pf.rule.types |= FILTER_POSITION; }
-		| OBJECT		{ pf.rule.types |= FILTER_OBJECT; }
-		| ITEM			{ pf.rule.types |= FILTER_ITEM; }
-		| STATUS		{ pf.rule.types |= FILTER_STATUS; }
+		| POSITION		{ pm.rule.types |= MATCH_POSITION; }
+		| OBJECT		{ pm.rule.types |= MATCH_OBJECT; }
+		| ITEM			{ pm.rule.types |= MATCH_ITEM; }
+		| STATUS		{ pm.rule.types |= MATCH_STATUS; }
 		;
 
 blockopts_l	: blockopts_l blockopt nl
@@ -1209,6 +1223,7 @@ lookup(char *s)
 {
 	/* this has to be sorted always */
 	static const struct keywords keywords[] = {
+		{ "addressee",		ADDRESSEE },
 		{ "adopt",		ADOPT },
 		{ "alias",		ALIAS },
 		{ "altitude",		ALTITUDE },
@@ -1243,6 +1258,7 @@ lookup(char *s)
 		{ "max-hops",		MAXHOPS },
 		{ "mobile",		MOBILE },
 		{ "mycall",		MYCALL },
+		{ "name",		NAME },
 		{ "net-time",		NETTIME },
 		{ "nmea",		NMEA },
 		{ "no-altitude",	NOALTITUDE },
@@ -1278,6 +1294,7 @@ lookup(char *s)
 		{ "transmit",		TRANSMIT },
 		{ "turn",		TURN },
 		{ "type",		TYPE },
+		{ "under",		UNDER },
 		{ "via",		VIA },
 		{ "wide",		WIDE },
 	};
@@ -1922,7 +1939,7 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 			continue;
 		}
 		if ((flags & PL_ENGINE) && strcmp(l->names[i], "engine") == 0) {
-			*ports |= 1U << FILTER_ENGINE;
+			*ports |= 1U << MATCH_ENGINE;
 			continue;
 		}
 		if ((flags & PL_APRSIS) && strcmp(l->names[i], "aprsis") == 0) {
@@ -1931,7 +1948,7 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 				    lineno);
 				return -1;
 			}
-			*ports |= 1U << FILTER_APRSIS;
+			*ports |= 1U << MATCH_APRSIS;
 			continue;
 		}
 		TAILQ_FOREACH(pc, &conf->ports, entry)
@@ -1954,51 +1971,72 @@ resolve_ports(const struct plist *l, int lineno, int flags,
 
 /* Does the rule being parsed have nothing to match? */
 static int
-filter_empty(void)
+match_empty(void)
 {
-	return pf.from.n == 0 && pf.to.n == 0 && pf.rule.types == 0 &&
-	    pf.rule.nsources == 0 && pf.rule.path[0] == '\0' &&
-	    pf.rule.heard == HEARD_NOT && pf.rule.over_km == 0;
+	return pm.from.n == 0 && pm.to.n == 0 && pm.rule.types == 0 &&
+	    pm.rule.npatterns == 0 && pm.rule.heard == HEARD_NOT &&
+	    pm.rule.over_km == 0 && pm.rule.under_km == 0;
+}
+
+/* Could a packet match all of the rule being parsed? */
+static int
+match_possible(void)
+{
+	const struct match *r = &pm.rule;
+
+	if (match_has(r, FIELD_NAME) && r->types != 0 &&
+	    !(r->types & (MATCH_OBJECT | MATCH_ITEM | MATCH_WEATHER))) {
+		yyerror("only objects and items have a name");
+		return 0;
+	}
+	if (!match_has(r, FIELD_ADDRESSEE))
+		return 1;
+	if (match_has(r, FIELD_NAME) ||
+	    (r->types != 0 && !(r->types & MATCH_MESSAGE))) {
+		yyerror("only messages have an addressee");
+		return 0;
+	}
+	if (r->over_km != 0 || r->under_km != 0) {
+		yyerror("a message has no distance");
+		return 0;
+	}
+	return 1;
 }
 
 /* Keep a rule of the filter block, once it has been read in full. */
 static int
 filter_end(void)
 {
-	if (filter_empty()) {
+	if (match_empty()) {
 		yyerror("block needs something to match");
 		return -1;
 	}
+	if (!match_possible())
+		return -1;
 	if (npfilters == FILTER_MAX) {
 		yyerror("too many filter rules (at most %d)", FILTER_MAX);
 		return -1;
 	}
-	pfilters[npfilters++] = pf;
+	pfilters[npfilters++] = pm;
 	return 0;
 }
 
 static int
-filter_name(const char *what, const char *s, char *buf)
+add_pattern(const char *s)
 {
-	if (buf[0] != '\0') {
-		yyerror("%s given twice", what);
-		return -1;
-	}
-	if (filter_call(s, buf, FILTER_CALL_MAX) == -1) {
-		yyerror("invalid %s: %s", what, s);
-		return -1;
-	}
-	return 0;
-}
+	struct match *r = &pm.rule;
 
-static int
-add_source(const char *s)
-{
-	if (pf.rule.nsources == FILTER_SOURCES_MAX) {
-		yyerror("too many sources (at most %d)", FILTER_SOURCES_MAX);
+	if (r->npatterns == MATCH_PATTERNS_MAX) {
+		yyerror("too many names and callsigns (at most %d)",
+		    MATCH_PATTERNS_MAX);
 		return -1;
 	}
-	return filter_name("source", s, pf.rule.sources[pf.rule.nsources++]);
+	if (match_pattern(pm_field, s, &r->patterns[r->npatterns]) == -1) {
+		yyerror("invalid %s: %s", field_names[pm_field], s);
+		return -1;
+	}
+	r->npatterns++;
+	return 0;
 }
 
 static int
@@ -2006,26 +2044,26 @@ add_type(const char *name)
 {
 	unsigned int type;
 
-	if ((type = filter_type(name)) == 0) {
+	if ((type = match_type(name)) == 0) {
 		yyerror("unknown packet type: %s", name);
 		return -1;
 	}
-	pf.rule.types |= type;
+	pm.rule.types |= type;
 	return 0;
 }
 
 /* Work out the ports of a rule. from is what it may be from. */
 static int
-finish_rule(struct pfilter *p, int from)
+finish_rule(struct pmatch *p, int from)
 {
-	struct filter_rule *r = &p->rule;
+	struct match *r = &p->rule;
 	struct beacon_conf *bc;
 
 	if (resolve_ports(&p->from, r->lineno, from, NULL, &r->from) == -1 ||
 	    resolve_ports(&p->to, r->lineno, PL_APRSIS | PL_TX, NULL,
 	    &r->to) == -1)
 		return -1;
-	if (r->over_km == 0)
+	if (r->over_km == 0 && r->under_km == 0)
 		return 0;
 	TAILQ_FOREACH(bc, &conf->beacons, entry)
 		if (bc->type == BEACON_POSITION)
@@ -2063,15 +2101,16 @@ manager_begin(void)
 static int
 adopt_end(void)
 {
-	if (pf.to.n > 0 || pf.rule.types != 0) {
-		yyerror("adopt does not take to or type");
+	if (pm.to.n > 0 || pm.rule.types != 0 ||
+	    match_has(&pm.rule, FIELD_ADDRESSEE)) {
+		yyerror("adopt does not take to, type or addressee");
 		return -1;
 	}
-	if (!adopt_oncall && filter_empty()) {
+	if (!adopt_oncall && match_empty()) {
 		yyerror("adopt needs something to match");
 		return -1;
 	}
-	if (adopt_oncall && pf.rule.heard == HEARD_DIGIPEATED) {
+	if (adopt_oncall && pm.rule.heard == HEARD_DIGIPEATED) {
 		yyerror("on-call is only for what is heard direct");
 		return -1;
 	}
@@ -2080,8 +2119,8 @@ adopt_end(void)
 		    MANAGER_RULES_MAX);
 		return -1;
 	}
-	pf.rule.types = FILTER_OBJECT | FILTER_ITEM;
-	padopts[npadopts].pf = pf;
+	pm.rule.types = MATCH_OBJECT | MATCH_ITEM;
+	padopts[npadopts].pm = pm;
 	padopts[npadopts++].oncall = adopt_oncall;
 	return 0;
 }
@@ -2095,12 +2134,12 @@ finish_manager(void)
 	if (npadopts > 0)
 		mc->noncall = 0;
 	for (i = 0; i < npadopts; i++) {
-		if (finish_rule(&padopts[i].pf, PL_TX) == -1)
+		if (finish_rule(&padopts[i].pm, PL_TX) == -1)
 			return -1;
 		if (padopts[i].oncall)
-			mc->oncall[mc->noncall++] = padopts[i].pf.rule;
+			mc->oncall[mc->noncall++] = padopts[i].pm.rule;
 		else
-			mc->rules[mc->nrules++] = padopts[i].pf.rule;
+			mc->rules[mc->nrules++] = padopts[i].pm.rule;
 	}
 	return 0;
 }
@@ -2555,7 +2594,7 @@ parse_config(const char *filename)
 	npadopts = manager_set = manager_via = 0;
 	/* Without a block for it, adopt what we are asked to on any port. */
 	conf->manager.noncall = 1;
-	conf->manager.oncall[0].types = FILTER_OBJECT | FILTER_ITEM;
+	conf->manager.oncall[0].types = MATCH_OBJECT | MATCH_ITEM;
 	aprsis_opts = passcode_please = 0;
 
 	memset(&f, 0, sizeof(f));

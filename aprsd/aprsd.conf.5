@@ -672,6 +672,8 @@ filter {
 	block from engine to hf0 type object
 	# Do not upload anything from this callsign.
 	block source "N0CALL-7" to aprsis
+	# Nor any object for a test.
+	block name "TEST*" to aprsis
 }
 .Ed
 .Pp
@@ -712,23 +714,28 @@ or
 Acknowledgements and bulletins are messages, and a weather station's
 position is both a position and weather.
 A third-party packet has the type and position of the packet it carries.
+.It Ic name Ar name | Brq Ar name ...
+The packet is an object or item with one of these names, in the same case.
 .It Ic source Ar callsign | Brq Ar callsign ...
 The packet is from one of these stations, each a
 .Ar callsign
 with its SSID, or carries a third-party packet from it.
-A
-.Sq *
-at the end matches any ending.
-.It Ic path Ar callsign
-The path that the packet is about to be sent with includes
-.Ar callsign ,
-used or not.
-It may end in
-.Sq *
-too, as in
-.Qq WIDE* .
-.It Ic distance over Ar number Ns km
-The packet has a position more than this many kilometres from the one in the
+.It Ic addressee Ar callsign | Brq Ar callsign ...
+The packet is a message to one of these, or an acknowledgement or rejection of
+one.
+Bulletins are addressed to
+.Dq BLN
+and what tells them apart, so
+.Qq BLN*
+matches them all, and
+.Qq BLN?CLUB
+those for the group CLUB.
+.It Ic path Ar callsign | Brq Ar callsign ...
+The path that the packet is about to be sent with includes one of these, used or
+not.
+.It Ic distance over | under Ar number Ns km
+The packet has a position more, or less, than this many kilometres from the one
+in the
 .Ic beacon
 block.
 This does not match a packet with no position of its own, such as a message,
@@ -740,7 +747,22 @@ The packet was heard through a digipeater.
 A rule cannot have both.
 .El
 .Pp
-There may be 64 rules.
+In a name or callsign,
+.Sq \&?
+matches any one character, and a
+.Sq *
+at the end matches any ending.
+In a name or addressee, a backslash before either of these, or before another
+backslash, makes it an ordinary character:
+.Qq LOST\e?
+only matches
+.Dq LOST? .
+As
+.Sq \e\e
+in quotes is one backslash, a real backslash before one of these is written as
+four.
+.Pp
+There may be 64 rules, each with up to 64 names and callsigns.
 A blocked packet is logged, with the line number of a rule that blocks it.
 .Ss Object manager
 Instead of repeating every packet that carries another station's object, a
@@ -784,9 +806,10 @@ The sender asked for it, as described below.
 .It Xo
 .Ic direct ,
 .Ic digipeated ,
+.Ic name Ar name | Brq Ar name ... ,
 .Ic source Ar callsign | Brq Ar callsign ... ,
-.Ic path Ar callsign ,
-.Ic distance over Ar number Ns km
+.Ic path Ar callsign | Brq Ar callsign ... ,
+.Ic distance over | under Ar number Ns km
 .Xc
 As in
 .Sx Filters .

@@ -299,6 +299,7 @@ send_config(struct aprsd_conf *conf)
 	struct port_conf *pc;
 	struct beacon_conf *bc;
 	struct kissport_conf kc;
+	const struct manager_conf *mc = &conf->manager;
 	int i;
 
 	imsg_compose_event(iev_engine, IMSG_CONF_MYCALL, 0, 0, -1,
@@ -321,8 +322,15 @@ send_config(struct aprsd_conf *conf)
 	for (i = 0; i < conf->nfilters; i++)
 		imsg_compose_event(iev_engine, IMSG_CONF_FILTER, 0, 0, -1,
 		    &conf->filters[i], sizeof(conf->filters[i]));
+	/* All of the rules together would be too long for one message. */
+	for (i = 0; i < mc->nrules; i++)
+		imsg_compose_event(iev_engine, IMSG_CONF_ADOPT, 0, 0, -1,
+		    &mc->rules[i], sizeof(mc->rules[i]));
+	for (i = 0; i < mc->noncall; i++)
+		imsg_compose_event(iev_engine, IMSG_CONF_ADOPT, 1, 0, -1,
+		    &mc->oncall[i], sizeof(mc->oncall[i]));
 	imsg_compose_event(iev_engine, IMSG_CONF_MANAGER, 0, 0, -1,
-	    &conf->manager, sizeof(conf->manager));
+	    mc->path, mc->npath * sizeof(mc->path[0]));
 	TAILQ_FOREACH(bc, &conf->beacons, entry)
 		imsg_compose_event(iev_engine, IMSG_CONF_BEACON, 0, 0, -1,
 		    bc, sizeof(*bc));

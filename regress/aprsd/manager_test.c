@@ -50,9 +50,9 @@ static void
 hear_as(int port, const char *src, const char *dst, const char *path,
     const char *info)
 {
-	struct filter_here here;
+	struct match_here here;
 	struct ax25_frame f;
-	enum filter_heard heard = HEARD_DIRECT;
+	enum match_heard heard = HEARD_DIRECT;
 
 	memset(&here, 0, sizeof(here));
 	mkframe(&f, src, dst, path, info, strlen(info));
@@ -82,7 +82,7 @@ sending(const char *name)
 static void
 rule(const char *what)
 {
-	struct filter_rule *r = &mc.rules[0];
+	struct match *r = &mc.rules[0];
 
 	while (beacon_first() != NULL)
 		beacon_forget(beacon_first());
@@ -90,17 +90,17 @@ rule(const char *what)
 	state_expire(fake_now);
 	memset(&mc, 0, sizeof(mc));
 	mc.noncall = 1;
-	mc.oncall[0].types = FILTER_OBJECT | FILTER_ITEM;
+	mc.oncall[0].types = MATCH_OBJECT | MATCH_ITEM;
 	if (what[0] != '\0') {
 		mc.noncall = 0;
 		mc.nrules = 1;
-		r->types = FILTER_OBJECT | FILTER_ITEM;
+		r->types = MATCH_OBJECT | MATCH_ITEM;
 		if (strcmp(what, "direct") == 0)
 			r->heard = HEARD_DIRECT;
 		else {
-			CHECK(filter_call(what, r->sources[0],
-			    FILTER_CALL_MAX) == 0);
-			r->nsources = 1;
+			CHECK(match_pattern(FIELD_SOURCE, what,
+			    &r->patterns[0]) == 0);
+			r->npatterns = 1;
 		}
 	}
 	manager_init(&mc);

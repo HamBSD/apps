@@ -1,3 +1,12 @@
+* hambsd-apps 0.4; unreleased
+- aprsd: filter and "object-manager" rules can match the name of an object or
+  item, and packets under a distance as well as over it; filters can match the
+  addressee of a message
+- aprsd: names and callsigns in rules can have "?" for any one character, and
+  "path" can list several
+- aprsd: "name", "addressee" and "under" are keywords, so quote them if they are
+  used as text
+
 * hambsd-apps 0.3; 2026-12-30
 - aprsd, aprsctl: removes sending items: change existing "item" in aprsd.conf to
   "object"; items from others are still shown and passed on

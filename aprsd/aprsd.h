@@ -33,8 +33,8 @@
 
 #include "beacon.h"
 #include "digi.h"
-#include "filter.h"
 #include "manager.h"
+#include "match.h"
 #include "nettime.h"
 #include "proc.h"
 #include "shared.h"
@@ -47,6 +47,8 @@ struct passwd;
 #define APRSD_USER		"_aprsd"
 #define APRSD_TOCALL		"APBSDD"	/* destination of our packets */
 #define APRSD_QUERY_HOLDOFF	60	/* seconds between query replies */
+
+#define FILTER_MAX		64	/* rules in the filter block */
 
 #define APRSIS_SERVER		"rotate.aprs2.net"
 #define APRSIS_PORT		"14580"
@@ -136,7 +138,7 @@ struct aprsd_conf {
 	struct aprsis_conf	 aprsis;
 	struct beacon_conf_head	 beacons;
 	struct tty_conf		 gps;	/* to attach; device may be "" */
-	struct filter_rule	 filters[FILTER_MAX];
+	struct match		 filters[FILTER_MAX];
 	int			 nfilters;
 	struct manager_conf	 manager;
 };
@@ -156,8 +158,11 @@ enum imsg_type {
 	IMSG_CONF_CONTROL,	/* parent -> engine: control socket, id = 1 if
 				   it is the restricted one */
 	IMSG_CONF_BEACON,	/* parent -> engine: struct beacon_conf */
-	IMSG_CONF_FILTER,	/* parent -> engine: struct filter_rule */
-	IMSG_CONF_MANAGER,	/* parent -> engine: struct manager_conf */
+	IMSG_CONF_FILTER,	/* parent -> engine: struct match */
+	IMSG_CONF_ADOPT,	/* parent -> engine: struct match, id = 1
+				   if it is for what we are asked to adopt */
+	IMSG_CONF_MANAGER,	/* parent -> engine: the path of what is
+				   adopted, after its rules */
 	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */

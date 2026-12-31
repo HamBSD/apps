@@ -162,8 +162,8 @@ test_options(void)
 	CHECK_STR(bc->text, "hi");
 	CHECK(conf->nfilters == 1);
 	CHECK(conf->filters[0].from == 1);
-	CHECK(conf->filters[0].to == 1U << FILTER_APRSIS);
-	CHECK(conf->filters[0].types == (FILTER_STATUS | FILTER_ITEM));
+	CHECK(conf->filters[0].to == 1U << MATCH_APRSIS);
+	CHECK(conf->filters[0].types == (MATCH_STATUS | MATCH_ITEM));
 	CHECK(conf->filters[0].over_km == 50);
 	CHECK(conf->filters[0].heard == HEARD_DIRECT);
 	free_config(conf);
@@ -442,17 +442,52 @@ test_serial(void)
 }
 
 static void
-test_sources(void)
+test_patterns(void)
 {
 	struct aprsd_conf *conf;
+	const struct match *fr;
 
 	conf = good(BASE("filter {\nblock source m0abc-7\n"
 	    "block source { \"M0ABC*\" G0XYZ }\n}"));
-	CHECK(conf->filters[0].nsources == 1);
-	CHECK_STR(conf->filters[0].sources[0], "M0ABC-7");
-	CHECK(conf->filters[1].nsources == 2);
-	CHECK_STR(conf->filters[1].sources[1], "G0XYZ");
+	CHECK(conf->filters[0].npatterns == 1);
+	CHECK_STR(conf->filters[0].patterns[0].s, "M0ABC-7");
+	CHECK(conf->filters[1].npatterns == 2);
+	CHECK_STR(conf->filters[1].patterns[1].s, "G0XYZ");
 	free_config(conf);
+
+	/* The other names and callsigns, in any order. */
+	conf = good(BASE("filter {\n"
+	    "block name { \"LOST\\?\", \"A\\\\\" } to vhf source G0XYZ\n"
+	    "block path { \"WIDE?*\" TRACE1-1 } distance under 5km\n"
+	    "block addressee \"bln?club\" type { message }\n"
+	    "block name \"WX\" type weather\n}"));
+	fr = &conf->filters[0];
+	CHECK(fr->npatterns == 3 && fr->to == 1);
+	CHECK(fr->patterns[0].field == FIELD_NAME);
+	CHECK_STR(fr->patterns[0].s, "LOST\\?");
+	CHECK_STR(fr->patterns[1].s, "A\\");
+	CHECK(fr->patterns[2].field == FIELD_SOURCE);
+	fr = &conf->filters[1];
+	CHECK(fr->npatterns == 2 && fr->patterns[1].field == FIELD_PATH);
+	CHECK(fr->under_km == 5 && fr->over_km == 0);
+	fr = &conf->filters[2];
+	CHECK(fr->patterns[0].field == FIELD_ADDRESSEE);
+	CHECK_STR(fr->patterns[0].s, "BLN?CLUB");
+	free_config(conf);
+
+	bad(BASE("filter {\nblock name x name y\n}"), "name given twice");
+	bad(BASE("filter {\nblock name { x \"y*z\" }\n}"),
+	    "invalid name: y*z");
+	bad(BASE("filter {\nblock distance over 5km distance under 9km\n}"),
+	    "distance given twice");
+	bad(BASE("filter {\nblock name x type status\n}"),
+	    "only objects and items have a name");
+	bad(BASE("filter {\nblock addressee x type object\n}"),
+	    "only messages have an addressee");
+	bad(BASE("filter {\nblock addressee x name y\n}"),
+	    "only messages have an addressee");
+	bad(BASE("filter {\nblock addressee x distance over 5km\n}"),
+	    "has no distance");
 }
 
 static void
@@ -478,14 +513,19 @@ test_manager(void)
 	CHECK(mc->nrules == 2 && mc->noncall == 0 && mc->npath == 2);
 	CHECK(mc->rules[0].heard == HEARD_DIRECT && mc->rules[0].from == 1);
 	CHECK(mc->rules[1].heard == HEARD_NOT && mc->rules[1].from == 0);
-	CHECK(mc->rules[1].nsources == 3);
-	CHECK(mc->rules[0].types == (FILTER_OBJECT | FILTER_ITEM));
+	CHECK(mc->rules[1].npatterns == 3);
+	CHECK(mc->rules[0].types == (MATCH_OBJECT | MATCH_ITEM));
 	free_config(conf);
 	conf = good(BASE("object-manager {\nadopt on-call source N0CALL\n"
 	    "adopt from vhf\n}"));
 	mc = &conf->manager;
 	CHECK(mc->nrules == 1 && mc->noncall == 1);
-	CHECK(mc->oncall[0].nsources == 1);
+	CHECK(mc->oncall[0].npatterns == 1);
+	free_config(conf);
+	conf = good(BASE("object-manager {\nadopt name \"RACE*\" "
+	    "distance under 20km\n}"));
+	CHECK(conf->manager.rules[0].npatterns == 1);
+	CHECK(conf->manager.rules[0].under_km == 20);
 	free_config(conf);
 
 	bad(BASE("object-manager disable\nobject-manager disable"),
@@ -495,9 +535,11 @@ test_manager(void)
 	    "needs something to adopt");
 	bad(BASE("object-manager {\nadopt\n}"), "needs something to match");
 	bad(BASE("object-manager {\nadopt direct to vhf\n}"),
-	    "does not take to or type");
+	    "does not take to, type or addressee");
+	bad(BASE("object-manager {\nadopt addressee \"BLN*\"\n}"),
+	    "does not take to, type or addressee");
 	bad(BASE("object-manager {\nadopt direct type item\n}"),
-	    "does not take to or type");
+	    "does not take to, type or addressee");
 	bad(BASE("object-manager {\nadopt on-call digipeated\n}"),
 	    "only for what is heard direct");
 	bad(BASE("object-manager {\nadopt direct from aprsis\n}"),
@@ -738,7 +780,7 @@ main(int argc, char *argv[])
 	test_options();
 	test_backslash();
 	test_serial();
-	test_sources();
+	test_patterns();
 	test_manager();
 	test_mistakes();
 

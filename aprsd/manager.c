@@ -66,13 +66,13 @@ static struct manager_conf	 mconf;
 
 static int	 manager_request(const struct engine_port *,
 		    const struct ax25_frame *, const char *,
-		    enum filter_heard, struct request *);
+		    enum match_heard, struct request *);
 static int	 manager_sends(const struct beacon *,
 		    const struct beacon_other *, const struct engine_port *);
 static int	 manager_longer(const struct beacon *,
 		    const struct beacon_other *, const struct request *);
 static int	 manager_wants(const struct beacon *, const struct beacon_other *,
-		    const struct engine_port *, enum filter_heard);
+		    const struct engine_port *, enum match_heard);
 
 void
 manager_init(const struct manager_conf *mc)
@@ -87,7 +87,7 @@ manager_init(const struct manager_conf *mc)
  */
 static int
 manager_request(const struct engine_port *ep, const struct ax25_frame *f,
-    const char *dst, enum filter_heard heard, struct request *req)
+    const char *dst, enum match_heard heard, struct request *req)
 {
 	size_t len = strlen(MANAGER_REQUEST);
 
@@ -109,7 +109,7 @@ manager_request(const struct engine_port *ep, const struct ax25_frame *f,
  */
 static int
 manager_wants(const struct beacon *b, const struct beacon_other *o,
-    const struct engine_port *ep, enum filter_heard heard)
+    const struct engine_port *ep, enum match_heard heard)
 {
 	time_t age, wait;
 	int from, same;
@@ -165,7 +165,7 @@ manager_longer(const struct beacon *b, const struct beacon_other *o,
  */
 int
 manager_heard(const struct engine_port *ep, const struct ax25_frame *f,
-    enum filter_heard heard, const struct filter_here *here, time_t now)
+    enum match_heard heard, const struct match_here *here, time_t now)
 {
 	struct aprs_packet pkt;
 	struct beacon_conf bc;
@@ -189,10 +189,10 @@ manager_heard(const struct engine_port *ep, const struct ax25_frame *f,
 	if ((request = manager_request(ep, f, dst, heard, &req)) == -1)
 		return 0;
 	asked = request;
-	if (asked && filter_check(mconf.oncall, mconf.noncall, ep->conf.id, 0,
+	if (asked && match_first(mconf.oncall, mconf.noncall, ep->conf.id, 0,
 	    heard, here, f) == NULL)
 		asked = 0;
-	if (!asked && filter_check(mconf.rules, mconf.nrules, ep->conf.id, 0,
+	if (!asked && match_first(mconf.rules, mconf.nrules, ep->conf.id, 0,
 	    heard, here, f) == NULL)
 		return 0;
 

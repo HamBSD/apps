@@ -43,7 +43,7 @@
 /*
  * The engine holds all APRS state and makes every decision about what to
  * send: what is digipeated (digi.c has the rules) and gated (gate.c), what
- * the filters then block (filter.c), and our own beacons and replies.
+ * the filters then block (match.c), and our own beacons and replies.
  */
 
 static TAILQ_HEAD(, engine_port) eports = TAILQ_HEAD_INITIALIZER(eports);
@@ -55,7 +55,7 @@ static int			 aprsis_up;	/* logged in */
 static int			 aprsis_net_time; /* 0 for no uploads */
 static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
 static struct event		 ev_expire;
-static struct filter_rule	 filters[FILTER_MAX];
+static struct match		 filters[FILTER_MAX];
 static int			 nfilters;
 
 /* A frame that waits for its port. */
@@ -105,11 +105,11 @@ static int	 engine_unwrap(const struct ax25_frame *,
 static int	 engine_frame(struct ax25_frame *, const struct ax25_addr *,
 		    const char *,
 		    const struct ax25_addr *, int, const char *, size_t);
-static enum filter_heard engine_heard(const struct ax25_frame *);
-static void	 engine_here(struct filter_here *);
-static int	 engine_blocked(int, int, enum filter_heard,
+static enum match_heard engine_heard(const struct ax25_frame *);
+static void	 engine_here(struct match_here *);
+static int	 engine_blocked(int, int, enum match_heard,
 		    const struct ax25_frame *);
-static int	 engine_send(struct engine_port *, int, enum filter_heard,
+static int	 engine_send(struct engine_port *, int, enum match_heard,
 		    const struct ax25_frame *);
 static int	 engine_tx_queued(struct engine_port *,
 		    const struct ax25_frame *);
@@ -231,9 +231,11 @@ engine_dispatch_parent(int fd, short event, void *arg)
 	struct engine_port *ep;
 	struct imsg imsg;
 	struct beacon_conf bc;
-	struct manager_conf mc;
+	static struct manager_conf mc;	/* until it is complete */
+	struct match *rule;
 	char call[AX25_ADDRSTRLEN], err[128];
-	int keep, n, sfd;
+	size_t len;
+	int keep, n, *nrules, sfd;
 
 	if (imsgev_read(iev, event, "engine") == -1)
 		fatalx("engine: lost parent");
@@ -294,18 +296,31 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    imsg_get_data(&imsg, &filters[nfilters],
 			    sizeof(filters[0])) == -1)
 				fatalx("engine: bad IMSG_CONF_FILTER");
-			if (filters[nfilters].nsources < 0 ||
-			    filters[nfilters].nsources > FILTER_SOURCES_MAX)
+			if (!match_valid(&filters[nfilters]))
 				fatalx("engine: bad IMSG_CONF_FILTER");
-			filters[nfilters++].path[FILTER_CALL_MAX - 1] = '\0';
+			nfilters++;
+			break;
+		case IMSG_CONF_ADOPT:
+			nrules = &mc.nrules;
+			rule = mc.rules;
+			if (imsg_get_id(&imsg) != 0) {
+				nrules = &mc.noncall;
+				rule = mc.oncall;
+			}
+			if (*nrules == MANAGER_RULES_MAX ||
+			    imsg_get_data(&imsg, &rule[*nrules],
+			    sizeof(*rule)) == -1 ||
+			    !match_valid(&rule[*nrules]))
+				fatalx("engine: bad IMSG_CONF_ADOPT");
+			(*nrules)++;
 			break;
 		case IMSG_CONF_MANAGER:
-			if (imsg_get_data(&imsg, &mc, sizeof(mc)) == -1 ||
-			    mc.nrules < 0 || mc.nrules > MANAGER_RULES_MAX ||
-			    mc.noncall < 0 ||
-			    mc.noncall > MANAGER_RULES_MAX ||
-			    mc.npath < 0 || mc.npath > AX25_MAX_DIGIS)
+			len = imsg_get_len(&imsg);
+			if (len > sizeof(mc.path) ||
+			    len % sizeof(mc.path[0]) != 0 || (len > 0 &&
+			    imsg_get_data(&imsg, mc.path, len) == -1))
 				fatalx("engine: bad IMSG_CONF_MANAGER");
+			mc.npath = len / sizeof(mc.path[0]);
 			manager_init(&mc);
 			break;
 		case IMSG_CONF_BEACON:
@@ -481,7 +496,7 @@ static void
 engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 {
 	struct ax25_frame f;
-	struct filter_here here;
+	struct match_here here;
 	char line[TNC2_STRLEN], vline[UTIL_VIS_SIZE(TNC2_STRLEN)];
 	ssize_t linelen;
 	time_t now;
@@ -689,7 +704,7 @@ engine_gate_send(struct engine_port *ep, const char *src, const char *dst,
 		return -1;
 	}
 
-	if (engine_send(ep, FILTER_APRSIS, HEARD_NOT, &f) == -1)
+	if (engine_send(ep, MATCH_APRSIS, HEARD_NOT, &f) == -1)
 		return -1;
 	ep->gate_count++;
 	return 0;
@@ -831,7 +846,7 @@ engine_gate_rf(struct engine_port *ep, const struct ax25_frame *f)
 	struct engine_held *h;
 	char line[APRSIS_MAXLINE + 1];
 	size_t len;
-	enum filter_heard heard;
+	enum match_heard heard;
 	int r;
 
 	heard = engine_heard(f);
@@ -842,7 +857,7 @@ engine_gate_rf(struct engine_port *ep, const struct ax25_frame *f)
 		    gate_strerror(r));
 		return;
 	}
-	if (engine_blocked(ep->conf.id, FILTER_APRSIS, heard, f))
+	if (engine_blocked(ep->conf.id, MATCH_APRSIS, heard, f))
 		return;
 	h = engine_held_find(f);
 	if (ep->conf.gate_delay != 0 && heard == HEARD_DIRECT &&
@@ -945,7 +960,7 @@ engine_query(struct engine_port *ep, const struct ax25_frame *f)
 {
 	struct aprs_query q;
 	struct beacon *pos = NULL, *st = NULL;
-	struct filter_here here;
+	struct match_here here;
 	char call[AX25_ADDRSTRLEN], reply[AX25_MAX_INFO + 1];
 	int all, len = 0, objects = 0;
 
@@ -1108,7 +1123,7 @@ engine_tx(struct engine_port *ep, const struct ax25_addr *src,
 
 	if (engine_frame(&f, src, dst, path, npath, info, len) == -1)
 		return -1;
-	return engine_send(ep, FILTER_ENGINE, HEARD_NOT, &f);
+	return engine_send(ep, MATCH_ENGINE, HEARD_NOT, &f);
 }
 
 /* Is a copy of a packet waiting to be sent on a port? */
@@ -1134,7 +1149,7 @@ engine_sent(struct engine_port *ep, const struct ax25_frame *f, time_t now)
 }
 
 /* Was a frame heard from its sender, or from a digipeater? */
-static enum filter_heard
+static enum match_heard
 engine_heard(const struct ax25_frame *f)
 {
 	int i;
@@ -1147,7 +1162,7 @@ engine_heard(const struct ax25_frame *f)
 
 /* Where this station is, if that is known. */
 static void
-engine_here(struct filter_here *here)
+engine_here(struct match_here *here)
 {
 	struct aprs_position p;
 	struct beacon *b;
@@ -1163,21 +1178,21 @@ engine_here(struct filter_here *here)
 
 /*
  * Does a filter rule block a frame that is about to be sent? from and to
- * are ports, FILTER_APRSIS or FILTER_ENGINE. It is logged if so.
+ * are ports, MATCH_APRSIS or MATCH_ENGINE. It is logged if so.
  */
 static int
-engine_blocked(int from, int to, enum filter_heard heard,
+engine_blocked(int from, int to, enum match_heard heard,
     const struct ax25_frame *f)
 {
-	const struct filter_rule *r;
-	struct filter_here here;
+	const struct match *r;
+	struct match_here here;
 	struct engine_port *ep;
 	char call[AX25_ADDRSTRLEN];
 
 	if (nfilters == 0)
 		return 0;
 	engine_here(&here);
-	if ((r = filter_check(filters, nfilters, from, to, heard, &here,
+	if ((r = match_first(filters, nfilters, from, to, heard, &here,
 	    f)) == NULL)
 		return 0;
 	if (ax25_ntop(&f->src, call, sizeof(call)) == NULL)
@@ -1195,7 +1210,7 @@ engine_blocked(int from, int to, enum filter_heard heard,
  * it was dropped.
  */
 static int
-engine_send(struct engine_port *ep, int from, enum filter_heard heard,
+engine_send(struct engine_port *ep, int from, enum match_heard heard,
     const struct ax25_frame *f)
 {
 	struct engine_txq *q;
@@ -1340,7 +1355,7 @@ engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
 		return -1;
 	/* Shown as TCPIP*, as it did come by the Internet. */
 	ax25_digi_set_used(&f.digis[0], 1);
-	if (engine_blocked(FILTER_ENGINE, FILTER_APRSIS, HEARD_NOT, &f) ||
+	if (engine_blocked(MATCH_ENGINE, MATCH_APRSIS, HEARD_NOT, &f) ||
 	    (n = tnc2_format(&f, line, sizeof(line))) == -1)
 		return -1;
 	engine_is_tx(IMSG_OWN_TX, line, n);

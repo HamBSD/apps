@@ -21,7 +21,7 @@
 
 #include <ham/ax25.h>
 
-#include "filter.h"
+#include "match.h"
 
 #define MANAGER_RULES_MAX	16
 
@@ -35,11 +35,11 @@
  */
 struct manager_conf {
 	int			 nrules;
-	struct filter_rule	 rules[MANAGER_RULES_MAX];
+	struct match		 rules[MANAGER_RULES_MAX];
 
 	/* What to adopt when its sender asks for that. */
 	int			 noncall;
-	struct filter_rule	 oncall[MANAGER_RULES_MAX];
+	struct match		 oncall[MANAGER_RULES_MAX];
 
 	/* The path to send what is adopted with. */
 	int			 npath;
@@ -50,7 +50,7 @@ struct engine_port;
 
 void	 manager_init(const struct manager_conf *);
 int	 manager_heard(const struct engine_port *, const struct ax25_frame *,
-	    enum filter_heard, const struct filter_here *, time_t);
+	    enum match_heard, const struct match_here *, time_t);
 void	 manager_expire(time_t);
 
 #endif /* MANAGER_H */
