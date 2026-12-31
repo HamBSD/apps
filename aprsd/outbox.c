@@ -36,7 +36,7 @@
 
 /*
  * Messages from this station that have not been answered yet. Each is sent
- * up to OUTBOX_TRIES times, waiting twice as long after each, until its
+ * up to OUTBOX_TRIES times, waiting about twice as long after each, until its
  * addressee acks or rejects it. state.c keeps every message for aprsctl to
  * list, and these are only those still being sent.
  */
@@ -135,11 +135,22 @@ outbox_send(struct outmsg *o, int *port)
 	    msg_route(o->msg.addressee), o->tries > 1, 0, buf, len, port);
 }
 
+/*
+ * Wait for an answer until the next try. If two stations send at once neither
+ * hears the other, and with the same waits they would do so on every try, so
+ * up to half as much again is added at random.
+ */
 static void
 outbox_wait(struct outmsg *o)
 {
 	struct timeval tv = { OUTBOX_WAIT << (o->tries - 1), 0 };
+	uint32_t ms;
 
+	if (o->tries < OUTBOX_TRIES) {
+		ms = arc4random_uniform(tv.tv_sec * 1000 / 2);
+		tv.tv_sec += ms / 1000;
+		tv.tv_usec = ms % 1000 * 1000;
+	}
 	o->next = getmonotime() + tv.tv_sec;
 	evtimer_add(&o->ev, &tv);
 }

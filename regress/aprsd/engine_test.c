@@ -492,7 +492,7 @@ test_outbox(void)
 {
 	struct outmsg *o;
 	char err[128];
-	int i;
+	int i, left, wait;
 
 	vhf->conf.gate_rf_to_is = 0;
 	CHECK(outbox_add("N0CALL-11", "hi", PORT_ANY, err, sizeof(err)) == -1);
@@ -550,8 +550,11 @@ test_outbox(void)
 	for (i = 1; i < OUTBOX_TRIES; i++) {
 		CHECK(o->tries == i);
 		CHECK(msg_get(0)->tries == i);
-		CHECK(outbox_left("G4NEW", "3") == OUTBOX_WAIT << (i - 1));
-		now += (OUTBOX_WAIT << (i - 1)) - 15;
+		/* Up to half as much again is random. */
+		wait = OUTBOX_WAIT << (i - 1);
+		left = outbox_left("G4NEW", "3");
+		CHECK(left >= wait && left < wait + wait / 2);
+		now += left - 15;
 		CHECK(outbox_left("G4NEW", "3") == 15);
 		now += 15;
 		CHECK(evtimer_pending(&o->ev, NULL));

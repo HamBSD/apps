@@ -135,8 +135,10 @@ or only to APRS-IS if that is
 .Cm aprsis .
 If it cannot be sent anywhere, it is refused.
 .Pp
-Until it is acknowledged or rejected, it is sent up to 5 times in 7.5 minutes,
-with a longer wait after each, and given up 8 minutes after the last.
+Until it is acknowledged or rejected, it is sent up to 5 times, with a longer
+wait after each, and given up 8 minutes after the last.
+The last is 7.5 to 11 minutes after the first: the waits are partly random, so
+that two stations which send at the same time do not do so again.
 .Cm msg list
 shows whether it was acknowledged, and how many times it was sent.
 .It Cm msg chat Oo Fl p Ar port Oc Ar callsign

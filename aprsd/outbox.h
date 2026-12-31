@@ -22,8 +22,9 @@
 #define OUTBOX_MAX	16	/* messages waiting for an ack */
 #define OUTBOX_TRIES	5
 #define OUTBOX_NUMBER_MAX 99999
-#define OUTBOX_WAIT	30	/* seconds to the second try, then doubled;
-				   APRS-IS drops copies sent sooner */
+#define OUTBOX_WAIT	30	/* seconds at least to the second try,
+				   then doubled; APRS-IS drops copies sent
+				   sooner */
 
 int	 outbox_add(const char *, const char *, int, char *, size_t);
 int	 outbox_left(const char *, const char *);
