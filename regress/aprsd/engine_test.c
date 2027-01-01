@@ -84,6 +84,11 @@ imsg_compose_event(struct imsgev *iev, uint32_t type, uint32_t id, pid_t pid,
 			snprintf(out + used, sizeof(out) - used,
 			    "not %u: %.*s\n", id, (int)len,
 			    (const char *)data);
+	} else if (type == IMSG_IS_FILTER) {
+		CHECK(iev == &to_aprsis);
+		CHECK(len == strlen(data) + 1);
+		snprintf(out + used, sizeof(out) - used, "filter: %s\n",
+		    (const char *)data);
 	} else {
 		CHECK(iev == &to_aprsis);
 		CHECK(type == IMSG_RF_HEARD || type == IMSG_OWN_TX);
@@ -420,6 +425,173 @@ test_gate_msg(void)
 	SENT("");
 	CHECK(strstr(fake_logged, "more than 10 gated") != NULL);
 	now += 60;
+}
+
+#define VIAUS(s)	"N0CALL-10>APBSDD,WIDE1-1:}" s
+#define BYUS		",TCPIP,N0CALL-10*:"
+#define IS(src)		src ">APRS,TCPIP*,qAC,T2:"
+#define THING(s)	";THING    *111111z" s "/00206.00W-"
+
+/* What else comes from APRS-IS goes out if a line asks for it. */
+static void
+test_gate_other(void)
+{
+	struct gate_rule *r = &vhf->gates[1];
+	char line[512];
+	int i, ngates = vhf->ngates;
+
+	/* Only messages, without one. */
+	now += 7200;
+	is(IS("M0OBJ") THING("5709.00N"));
+	is(IS("M0OBJ") ":BLN1     :news");
+	is(IS("M0OBJ") ">status");
+	SENT("");
+
+	vhf->ngates = 2;
+	*r = vhf->gates[0];
+	r->match.from = 1U << MATCH_APRSIS;
+	r->match.npatterns = 1;
+	CHECK(match_pattern(FIELD_NAME, "THING", &r->match.patterns[0]) == 0);
+
+	/* By name, and not again until it changes. */
+	is(IS("M0OBJ") THING("5709.00N"));
+	SENT("vhf: " VIAUS("M0OBJ>APRS" BYUS THING("5709.00N") "\n"));
+	is(IS("M0OBJ") ";OTHER    *111111z5709.00N/00206.00W-");
+	now += 60;
+	is(IS("M0OBJ") THING("5709.00N"));
+	SENT("");
+	is(IS("M0OBJ") THING("5709.50N"));
+	SENT("vhf: " VIAUS("M0OBJ>APRS" BYUS THING("5709.50N") "\n"));
+	now += vhf->conf.net_time;
+	is(IS("M0OBJ") THING("5709.50N"));
+	SENT("vhf: " VIAUS("M0OBJ>APRS" BYUS THING("5709.50N") "\n"));
+
+	/* Not if its path forbids it, or if it is heard here anyway. */
+	is("M0OBJ>APRS,NOGATE,TCPIP*,qAC,T2:" THING("5709.60N"));
+	SENT("");
+	rf(vhf, "M0OBJ", NULL, S(THING("5709.70N")));
+	out[0] = '\0';
+	is(IS("M0OBJ") THING("5709.80N"));
+	is(IS("M0OBJ") ";THING    _111111z5709.80N/00206.00W-");
+	SENT("");
+	/* One of that name from another station is another object. */
+	is(IS("M0NEW") THING("5709.80N"));
+	SENT("vhf: " VIAUS("M0NEW>APRS" BYUS THING("5709.80N") "\n"));
+	rf(lora, "M0NEW", NULL, S(THING("5709.81N")));
+	out[0] = '\0';
+	is(IS("M0NEW") THING("5709.82N"));
+	SENT("vhf: " VIAUS("M0NEW>APRS" BYUS THING("5709.82N") "\n"));
+
+	/* Bulletins only by their addressee. */
+	now += 60;
+	r->match.npatterns = 0;
+	r->match.types = MATCH_MESSAGE;
+	is(IS("M0BUL") ":BLN1     :news");
+	SENT("");
+	r->match.types = 0;
+	r->match.npatterns = 1;
+	CHECK(match_pattern(FIELD_ADDRESSEE, "BLN*",
+	    &r->match.patterns[0]) == 0);
+	is(IS("M0BUL") ":BLN1     :news");
+	SENT("vhf: " VIAUS("M0BUL>APRS" BYUS ":BLN1     :news\n"));
+	now += 60;
+	is(IS("M0BUL") ":BLN1     :news");
+	SENT("");
+	is(IS("M0BUL") ":BLN1     :more");
+	SENT("vhf: " VIAUS("M0BUL>APRS" BYUS ":BLN1     :more\n"));
+	is(IS("M0BUL") ":M0NOT    :news");
+	SENT("");
+
+	/* By type, but not what is heard from the station itself. */
+	r->match.npatterns = 0;
+	r->match.types = MATCH_STATUS;
+	is(IS("M0STA") ">one");
+	SENT("vhf: " VIAUS("M0STA>APRS" BYUS ">one\n"));
+	is(IS("M0STA") "!5130.00N/00007.00W-");
+	is(IS("M0STA") "}M0XXX>APRS,TCPIP*:>two");
+	is(IS("N0CALL-11") ">two");
+	SENT("");
+	rf(vhf, "M0STA", NULL, S(">near"));
+	out[0] = '\0';
+	is(IS("M0STA") ">three");
+	SENT("");
+
+	/* APRS-IS takes more in a packet than APRS does on RF. */
+	snprintf(line, sizeof(line), IS("M0LNG") ">%0*d", 256 - 29, 0);
+	is(line);
+	SENT("");
+	line[strlen(line) - 1] = '\0';
+	is(line);
+	CHECK(last_len == APRS_MAX_INFO);
+	out[0] = '\0';
+
+	/* A busy feed is cut short, and the log says so once. */
+	now += 60;
+	fake_logged[0] = '\0';
+	for (i = 0; i < GATE_RATE + 5; i++) {
+		snprintf(line, sizeof(line), IS("M0MANY-%d") ">x", i);
+		is(line);
+		CHECK((out[0] != '\0') == (i < GATE_RATE));
+		out[0] = '\0';
+	}
+	CHECK(strstr(fake_logged, "dropped a packet from M0MANY-10") != NULL);
+	CHECK(strstr(fake_logged, "dropped a packet from M0MANY-11") == NULL);
+	now += 60;
+	vhf->ngates = ngates;
+}
+
+/* The reply to a query goes to the port that it was heard on. */
+static void
+test_gate_answer(void)
+{
+#define POS	"!5130.00N/00007.00W-"
+#define UP(s)	"aprsis: G4QQQ>APRS,qAR,N0CALL-10:" s "\n"
+
+	/* The filter changes before the query goes, and after the reply. */
+	now += 7200;
+	rf(vhf, "G4QQQ", NULL, S(":M0FAR    :?APRSP"));
+	SENT("filter: b/M0FAR\n" UP(":M0FAR    :?APRSP"));
+	rf(vhf, "G4QQQ", "DIGI*", S(":M0FAR    :?APRSP"));
+	rf(lora, "G4QQQ", NULL, S(">both"));
+	CHECK(strstr(out, "filter") == NULL);
+	out[0] = '\0';
+	is(IS("M0FAR") ">status");
+	is(IS("M0NOT") POS);
+	SENT("");
+	is(IS("M0FAR") POS);
+	SENT("vhf: " VIAUS("M0FAR>APRS" BYUS POS "\n") "filter: \n");
+	now += SENT_WINDOW;
+	is(IS("M0FAR") POS);
+	SENT("");
+
+	/* Every object, but not for long. */
+	rf(vhf, "G4QQQ", NULL, S(":M0FAR    :?APRSO"));
+	SENT("filter: b/M0FAR\n" UP(":M0FAR    :?APRSO"));
+	rf(vhf, "G4QQQ", NULL, S(":M0FAR    :?APRSS"));
+	rf(vhf, "G4QQQ", NULL, S(":M0TOO-15 :?APRSS"));
+	SENT(UP(":M0FAR    :?APRSS") "filter: b/M0FAR/M0TOO-15\n"
+	    UP(":M0TOO-15 :?APRSS"));
+	is(IS("M0FAR") ")ONE!5130.00N/00007.00W-");
+	is(IS("M0FAR") ")TWO!5130.00N/00007.00W-");
+	SENT("vhf: " VIAUS("M0FAR>APRS" BYUS ")ONE!5130.00N/00007.00W-\n")
+	    "vhf: " VIAUS("M0FAR>APRS" BYUS ")TWO!5130.00N/00007.00W-\n"));
+	now += GATE_QUERY_WAIT + 1;
+	engine_is_filter(now);
+	SENT("filter: \n");
+	is(IS("M0FAR") ")SIX!5130.00N/00007.00W-");
+	SENT("");
+
+	/* Not for a station too far away to hear it, nor for no callsign. */
+	rf(vhf, "G4RRR", "DIGI,DIGI2*", S(":M0FAR    :?APRSS"));
+	rf(vhf, "G4QQQ", NULL, S(":M0A m/99 :?APRSS"));
+	rf(vhf, "G4QQQ", NULL, S(":M0*      :?APRSS"));
+	CHECK(strstr(out, "filter") == NULL);
+	out[0] = '\0';
+	is(IS("M0FAR") ">status");
+	SENT("");
+	now += 60;
+#undef UP
+#undef POS
 }
 
 /* Messages to our callsigns that have a number are acked. */
@@ -1262,9 +1434,19 @@ test_clients_msg(void)
 	out[0] = '\0';
 	engine_client_in(7, "G4CCC-5");
 
-	/* One for us stops here, and is acked whatever the lines say. */
+	/* The reply to a query needs to come from APRS-IS. */
 	nis_gates = 1;
 	nclient_gates = 0;
+	vhf->ngates = lora->ngates = 0;
+	client(7, "G4CCC-5>APRS::G4FAR    :?APRSS");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":G4FAR    :?APRSS\n"
+	    "filter: b/G4FAR\n"
+	    "aprsis: G4CCC-5>APRS,TCPIP*::G4FAR    :?APRSS\n");
+	is(IS("G4FAR") ">status");
+	SENT("filter: \n");
+	vhf->ngates = lora->ngates = 1;
+
+	/* One for us stops here, and is acked whatever the lines say. */
 	client(7, "G4CCC-5>APRS::N0CALL-10:hi{5");
 	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:hi{5\n"
 	    "clients: N0CALL-10>" APRSD_TOCALL "::G4CCC-5  :ack5\n");
@@ -1324,6 +1506,8 @@ main(void)
 	test_gate_delay();
 	test_gate_lines();
 	test_gate_msg();
+	test_gate_other();
+	test_gate_answer();
 	test_ack();
 	test_outbox();
 	test_queries();

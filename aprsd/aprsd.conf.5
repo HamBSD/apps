@@ -345,7 +345,8 @@ An object may have its own path, which is used in place of this one: see
 .Op Ar match ...
 .Op Ic via Ar path | Ic via none
 .Xc
-Send messages from APRS-IS on this port, for stations that are local to it.
+Send messages from APRS-IS on this port, for stations that are local to it, or
+the other packets that the line asks for.
 They are sent through
 .Ar path ,
 which by default is the
@@ -355,7 +356,9 @@ An
 .Ic aprsis
 block with a passcode is required.
 See
-.Sx Gating messages .
+.Sx Gating messages
+and
+.Sx Gating other packets .
 .It Xo
 .Ic gate from clients
 .Op Ar match ...
@@ -364,8 +367,7 @@ See
 Send what programs such as Xastir send on this port: see
 .Sx Packets from clients .
 One line may be from both, as
-.Ic gate from { aprsis , clients } ,
-if it is only for messages.
+.Ic gate from { aprsis , clients } .
 .It Ic digipeat Op Ar match ...
 Digipeat packets that have the port's own
 .Ic callsign
@@ -674,7 +676,7 @@ gate from aprsis via "WIDE1-1"
 .Pp
 The path here is that which the message had on APRS-IS.
 This station's own messages and acknowledgements are sent with the path of the
-port's first line that is from
+port's first line that is for messages from
 .Ic aprsis .
 .Pp
 A station is local to a port if, within three times the port's
@@ -702,12 +704,101 @@ as a third-party packet,
 .Dq }SENDER>DEST,TCPIP,MYCALL*:message .
 The sender's last position from APRS-IS is sent after it, at most every 30
 minutes on each port, so that stations on RF can see where the sender is.
-At most 10 packets a minute are gated to each port, counting those from clients
-and the acknowledgements of messages to this station, and none that was sent
-there in the last 30 seconds.
+At most 10 packets a minute are gated to each port, counting those of other
+types, those from clients and the acknowledgements of messages to this station,
+and none that was sent there in the last 30 seconds.
 .Pp
 When a message for a station that has been heard on RF is not sent, the
 reason is logged.
+.Ss Gating other packets
+APRS-IS carries the traffic of every station, so
+.Ic gate from aprsis
+is for messages to local stations only, unless the line has a
+.Ic type ,
+.Ic name
+or
+.Ic distance :
+.Bd -literal -offset indent
+port vhf0 {
+	protocol kiss-tcp
+	connect 8001
+	transmit via "WIDE1-1"
+	gate from aprsis
+	gate from aprsis name "GM3BSQ" source GM3BSQ
+	gate from aprsis type weather distance under 30km via none
+	gate from aprsis addressee "BLN*" source GM3BSQ
+}
+
+aprsis {
+	passcode 12345
+	filter "m/30 o/GM3BSQ g/BLN*"
+}
+.Ed
+.Pp
+The server sends only messages for stations here, and the positions of their
+senders, unless the
+.Ic filter
+in the
+.Ic aprsis
+block asks for more, so that has to cover what these lines are for.
+Above,
+.Ql m/30
+brings in the weather,
+.Ql o/GM3BSQ
+the object wherever it is, and
+.Ql g/BLN*
+bulletins from everyone.
+.Pp
+Bulletins and announcements are messages addressed to
+.Dq BLN
+and an identifier.
+No station is local for them, so they are gated only by a line with an
+.Ic addressee
+that matches them.
+.Pp
+Anyone can send an object with any name, or a bulletin, so give the
+.Ic source
+as well.
+.Pp
+A packet that one of these lines is for is sent when:
+.Pp
+.Bl -bullet -compact
+.It
+its sender has not been heard on the port within three times the port's
+.Ic net-time ;
+for an object or item, what counts is whether the object was heard there from
+that sender;
+.It
+it has changed, or was last sent there more than the
+.Ic net-time
+ago;
+.It
+its path has no NOGATE, RFONLY or TCPXX; and
+.It
+it is not from
+.Ic mycall
+or the callsign of a port.
+.El
+.Pp
+An object that carries the current time changes whenever it is sent.
+A line that matches many packets can use up the 10 that a port sends each
+minute, and messages are then lost too, so limit it with
+.Ic source
+or
+.Ic distance .
+.Pp
+A port that gates messages from APRS-IS also sends the replies to queries that
+it heard, even if none of its lines is for positions, status or objects.
+If a station that is local to the port sends ?APRSP, ?APRSS or ?APRSO in a
+message to another, and that is uploaded, the next position or status from that
+station within two minutes is sent there, or all of its objects and items.
+Replies to other queries are messages.
+The server is asked for what that station sends until the reply has come, on top
+of the
+.Ic filter .
+This is done for queries from clients too, which see the reply if their own
+.Ic gate from
+lines pass it.
 .Ss APRS-IS
 An
 .Ic aprsis
@@ -743,15 +834,17 @@ The passcode for
 Without a correct passcode the server ignores uploads; if so, this is logged
 at login.
 .It Ic filter Ar filter
-Ask the server for more than it sends to an IGate by itself.
+Ask the server for more than it sends to an IGate by itself, for
+.Xr aprsctl 8
+to show, for clients, or to be sent on a port.
 For example,
 .Qq m/50
-adds what is within 50 km of the station's last position on APRS-IS, for
-.Xr aprsctl 8
-to show.
+adds what is within 50 km of the station's last position on APRS-IS.
 The filters are described in
 .Lk http://www.aprs-is.net/javAPRSFilter.aspx "Server-side Filter Commands" .
-Messages can be gated without one.
+Messages can be gated without one, but see
+.Sx Gating other packets
+for the rest.
 .It Ic no-upload
 Log in without a passcode and only receive, so that nothing is uploaded, not
 even the station's own beacons.

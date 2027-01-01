@@ -114,7 +114,7 @@ struct gate_conf {			/* a gate line */
 TAILQ_HEAD(gate_conf_head, gate_conf);
 
 /*
- * Gating from APRS-IS to RF: a message may be sent on a port if its
+ * Gating messages from APRS-IS to RF: one may be sent on a port if its
  * addressee was heard there within GATE_WITHIN_NETS net times, through no
  * more digipeaters than the message's own path has hops, as the IGate rules
  * of aprs-is.net describe. A station not heard in that many net times has
@@ -213,6 +213,8 @@ enum imsg_type {
 				   adopted, after its rules */
 	IMSG_RF_HEARD,		/* engine -> APRS-IS: TNC2 line, no CR/LF */
 	IMSG_OWN_TX,		/* engine -> APRS-IS: the same, our own */
+	IMSG_IS_FILTER,		/* engine -> APRS-IS: what to ask the server for
+				   besides the filter of aprsd.conf, or "" */
 	IMSG_IS_STATE,		/* APRS-IS -> engine: int, logged in */
 	IMSG_IS_LINE,		/* APRS-IS -> engine: a line, no CR/LF */
 	IMSG_IS_DROPPED,	/* APRS-IS -> engine: a line was not sent */

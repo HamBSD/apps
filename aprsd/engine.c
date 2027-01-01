@@ -56,6 +56,7 @@ static struct imsgev		*iev_aprsis;
 static struct imsgev		*iev_clients;
 static int			 aprsis_up;	/* logged in */
 static int			 aprsis_net_time; /* 0 for no uploads */
+static char			 is_filter[GATE_FILTER_MAX]; /* added for now */
 static unsigned long		 is_rx, is_tx, is_dropped;	/* lines */
 static struct event		 ev_expire;
 static struct match		 filters[FILTER_MAX];
@@ -154,9 +155,17 @@ static void	 engine_tx_frame(struct engine_port *, const uint8_t *,
 static void	 engine_rx_frame(struct engine_port *, const uint8_t *, size_t);
 static void	 engine_is_rx(const char *, size_t);
 static void	 engine_is_tx(int, const char *, size_t);
-static void	 engine_gate_is(const struct aprsis_packet *, time_t);
+static void	 engine_is_filter(time_t);
+static void	 engine_gate_is(const struct aprsis_packet *,
+		    const struct aprs_message *, const struct match_packet *,
+		    time_t);
+static void	 engine_gate_other(const struct aprsis_packet *,
+		    const struct match_packet *, time_t);
+static int	 engine_gate_new(struct engine_port *, int,
+		    const struct gate_rule *, const struct aprsis_packet *,
+		    const char *, time_t);
 static int	 engine_gate_send(struct engine_port *, int,
-		    const struct gate_rule *, const char *, const char *,
+		    const struct ax25_addr *, int, const char *, const char *,
 		    const char *, size_t, time_t);
 static int	 engine_rate(struct engine_port *, time_t);
 static int	 engine_tx_to(struct engine_port *, const struct ax25_addr *,
@@ -589,6 +598,9 @@ engine_dispatch_aprsis(int fd, short event, void *arg)
 				break;
 			}
 			aprsis_up = up != 0;
+			/* Each login starts with that of aprsd.conf. */
+			is_filter[0] = '\0';
+			engine_is_filter(getmonotime());
 			beacon_link(BEACON_SLOT_IS);
 			break;
 		case IMSG_IS_LINE:
@@ -678,6 +690,7 @@ engine_expire(int fd, short event, void *arg)
 
 	state_expire(getmonotime());
 	manager_expire(getmonotime());
+	engine_is_filter(getmonotime());
 	evtimer_add(&ev_expire, &tv);
 }
 
@@ -802,6 +815,7 @@ static void
 engine_is_rx(const char *line, size_t len)
 {
 	struct aprsis_packet p;
+	struct aprs_message m;
 	struct match_here here;
 	struct match_packet mp;
 	time_t now;
@@ -810,13 +824,17 @@ engine_is_rx(const char *line, size_t len)
 	now = getmonotime();
 	if (aprsis_parse(line, len, &p) == -1)
 		return;
+	engine_here(&here);
+	match_aprsis(&mp, &p, &here);
+	/* An object that is killed is forgotten, with where it was heard. */
+	if (!(mp.types & MATCH_MESSAGE) || gate_bulletin(&mp))
+		engine_gate_other(&p, &mp, now);
 	state_heard_is(&p, now);
-	if (iev_clients != NULL) {
-		engine_here(&here);
-		match_aprsis(&mp, &p, &here);
+	if (iev_clients != NULL)
 		engine_gate_clients(MATCH_APRSIS, &mp, line, len);
-	}
-	engine_gate_is(&p, now);
+	if (p.infolen > 0 && p.info[0] == ':' && !gate_bulletin(&mp) &&
+	    aprs_parse_message(p.info, p.infolen, &m) == 0)
+		engine_gate_is(&p, &m, &mp, now);
 }
 
 /*
@@ -830,45 +848,37 @@ engine_is_rx(const char *line, size_t len)
  * have nothing to do with this one.
  */
 static void
-engine_gate_is(const struct aprsis_packet *p, time_t now)
+engine_gate_is(const struct aprsis_packet *p, const struct aprs_message *m,
+    const struct match_packet *mp, time_t now)
 {
-	struct aprs_message m;
 	struct engine_port *eps[APRSD_MAX_PORTS];
-	struct match_here here;
-	struct match_packet mp;
 	struct station *src;
 	const struct gate_rule *r;
 	time_t *last;
 	char why[128];
 	int i, n;
 
-	if (p->infolen == 0 || p->info[0] != ':' ||
-	    aprs_parse_message(p->info, p->infolen, &m) == -1)
-		return;
-	engine_here(&here);
-	match_aprsis(&mp, p, &here);
-	n = gate_to_rf(p, &m, &mp, now, eps, why, sizeof(why));
+	n = gate_to_rf(p, m, mp, now, eps, why, sizeof(why));
 	if (n == 0 && eps[0] != NULL)
 		log_info("port %s: message from %s to %s not gated: %s",
-		    eps[0]->conf.name, p->src, m.addressee, why);
+		    eps[0]->conf.name, p->src, m->addressee, why);
 
 	src = station_find(STATION_STATION, p->src);
 	for (i = 0; i < n; i++) {
-		r = gate_find(eps[i]->gates, eps[i]->ngates, MATCH_APRSIS,
-		    &mp);
-		if (engine_gate_send(eps[i], MATCH_APRSIS, r, p->src, p->dst,
-		    p->info, p->infolen, now) == -1)
+		r = gate_find_is(eps[i], mp);
+		if (engine_gate_send(eps[i], MATCH_APRSIS, r->path, r->npath,
+		    p->src, p->dst, p->info, p->infolen, now) == -1)
 			continue;
 		eps[i]->gated_msgs++;
 		log_info("port %s: gated message from %s to %s",
-		    eps[i]->conf.name, p->src, m.addressee);
+		    eps[i]->conf.name, p->src, m->addressee);
 
 		if (src == NULL || src->pos_infolen == 0)
 			continue;
 		last = &src->posit_gated[eps[i]->conf.id];
 		if ((*last != 0 && now - *last < GATE_POSIT_EVERY) ||
-		    engine_gate_send(eps[i], MATCH_APRSIS, r, p->src,
-		    src->pos_dst, src->pos_info, src->pos_infolen,
+		    engine_gate_send(eps[i], MATCH_APRSIS, r->path, r->npath,
+		    p->src, src->pos_dst, src->pos_info, src->pos_infolen,
 		    now) == -1)
 			continue;
 		*last = now;
@@ -878,30 +888,94 @@ engine_gate_is(const struct aprsis_packet *p, time_t now)
 }
 
 /*
- * Send a packet from APRS-IS or a client on a port as third-party traffic,
- * with the path of the gate line that it goes by, unless it was sent lately or
- * the port has had its share this minute. from is MATCH_APRSIS or
- * MATCH_CLIENTS. Returns 0 if it was sent or queued, or -1.
+ * Gate a packet from APRS-IS that is not a message for one station, such as an
+ * object, a bulletin or a position. It goes to each port with a line that asks
+ * for it, or that heard the query it answers, unless it is on the air there.
  */
-static int
-engine_gate_send(struct engine_port *ep, int from, const struct gate_rule *r,
-    const char *src, const char *dst, const char *info, size_t len,
+static void
+engine_gate_other(const struct aprsis_packet *p, const struct match_packet *mp,
     time_t now)
 {
-	char buf[AX25_MAX_INFO + 1], call[AX25_ADDRSTRLEN];
+	struct engine_port *ep;
+	const struct gate_rule *r;
+	int asked, ret;
+
+	if (p->infolen == 0 || p->info[0] == '}' || engine_own_call(p->src) ||
+	    !gate_path_ok(p))
+		return;
+	TAILQ_FOREACH(ep, &eports, entry) {
+		asked = gate_answer(ep->conf.id, mp, now);
+		r = gate_find_is(ep, mp);
+		if ((!asked && r == NULL) || !ep->up ||
+		    gate_on_air(ep, mp, now))
+			continue;
+		if (asked)
+			ret = engine_gate_send(ep, MATCH_APRSIS,
+			    ep->conf.gate_path, ep->conf.gate_npath, p->src,
+			    p->dst, p->info, p->infolen, now);
+		else
+			ret = engine_gate_new(ep, MATCH_APRSIS, r, p,
+			    mp->name[0] != '\0' ? mp->name : mp->addressee,
+			    now);
+		if (ret == 0)
+			log_info("port %s: gated %s from %s", ep->conf.name,
+			    asked ? "reply to a query" : "packet", p->src);
+	}
+	/* Clients get it if they have a line for it, as the rest. */
+	gate_answer(PORT_CLIENTS, mp, now);
+	engine_is_filter(now);
+}
+
+/*
+ * Send a packet from APRS-IS or a client by a gate line, as
+ * engine_gate_send() does, unless it has not changed since it was last sent
+ * on the port less than its net time ago. Senders may repeat theirs often.
+ */
+static int
+engine_gate_new(struct engine_port *ep, int from, const struct gate_rule *r,
+    const struct aprsis_packet *p, const char *name, time_t now)
+{
+	int id = ep->conf.id;
+
+	if (sent_unchanged(id, p->src, name, p->info, p->infolen, now,
+	    ep->conf.net_time - NET_SLACK)) {
+		log_debug("port %s: %s from %s has not changed, not sent "
+		    "again yet", ep->conf.name, name[0] != '\0' ? name :
+		    "packet", p->src);
+		return -1;
+	}
+	if (engine_gate_send(ep, from, r->path, r->npath, p->src, p->dst,
+	    p->info, p->infolen, now) == -1)
+		return -1;
+	sent_object(id, p->src, name, p->info, p->infolen, now);
+	return 0;
+}
+
+/*
+ * Send a packet from APRS-IS or a client on a port as third-party traffic,
+ * with the given path, unless it was sent lately or the port has had its share
+ * this minute. from is MATCH_APRSIS or MATCH_CLIENTS. Returns 0 if it was sent
+ * or queued, or -1.
+ */
+static int
+engine_gate_send(struct engine_port *ep, int from,
+    const struct ax25_addr *path, int npath, const char *src, const char *dst,
+    const char *info, size_t len, time_t now)
+{
+	char buf[APRS_MAX_INFO + 1], call[AX25_ADDRSTRLEN];
 	struct ax25_frame f;
 	int n;
 
 	if (ax25_ntop(&mycall, call, sizeof(call)) == NULL)
 		return -1;
 	n = snprintf(buf, sizeof(buf), "}%s>%s,TCPIP,%s*:", src, dst, call);
-	if (n < 0 || n + len > AX25_MAX_INFO) {
+	if (n < 0 || n + len > APRS_MAX_INFO) {
 		log_info("port %s: packet from %s too long to gate",
 		    ep->conf.name, src);
 		return -1;
 	}
 	memcpy(buf + n, info, len);
-	if (engine_frame(&f, &mycall, APRSD_TOCALL, r->path, r->npath, buf,
+	if (engine_frame(&f, &mycall, APRSD_TOCALL, path, npath, buf,
 	    n + len) == -1)
 		return -1;
 	if (engine_sent(ep, &f, now)) {
@@ -911,9 +985,12 @@ engine_gate_send(struct engine_port *ep, int from, const struct gate_rule *r,
 	}
 
 	if (!engine_rate(ep, now)) {
-		log_warnx("port %s: more than %d gated packets and acks a "
-		    "minute; dropped a packet from %s", ep->conf.name,
-		    GATE_RATE, src);
+		/* A busy feed would fill the log. */
+		if (info[0] == ':' || ep->gate_count == GATE_RATE)
+			log_warnx("port %s: more than %d gated packets and "
+			    "acks a minute; dropped a packet from %s",
+			    ep->conf.name, GATE_RATE, src);
+		ep->gate_count++;
 		return -1;
 	}
 
@@ -1092,6 +1169,8 @@ engine_gate_rf(struct engine_port *ep, const struct match_packet *mp)
 	}
 	if (engine_blocked(ep->conf.id, MATCH_APRSIS, mp->heard, f))
 		return;
+	gate_query(ep, mp, getmonotime());
+	engine_is_filter(getmonotime());
 	h = engine_held_find(f);
 	if (rule->delay != 0 && mp->heard == HEARD_DIRECT &&
 	    (h != NULL || engine_hold(rule->delay, f, line, len) == 0))
@@ -1287,14 +1366,15 @@ engine_client_is(const struct aprsis_packet *p, const struct match_packet *mp)
 	}
 	if (engine_filtered(MATCH_CLIENTS, MATCH_APRSIS, mp))
 		return;
+	gate_query(NULL, mp, getmonotime());
+	engine_is_filter(getmonotime());
 	memcpy(line + n, p->info, p->infolen);
 	engine_is_tx(IMSG_RF_HEARD, line, n + p->infolen);
 }
 
 /*
- * Send a client's packet on the ports that have a gate line for it. Programs
- * may repeat their objects often, so one that has not changed goes out only
- * once in the port's net time.
+ * Send a client's packet on the ports that have a gate line for it. An object
+ * that has not changed goes out only once in the port's net time.
  */
 static void
 engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
@@ -1303,7 +1383,7 @@ engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
 	struct aprs_message m;
 	struct engine_port *ep, *eps[APRSD_MAX_PORTS];
 	const struct gate_rule *r;
-	int i, id, n = 0, object;
+	int i, n = 0, ret;
 
 	if (p->info[0] == ':' &&
 	    aprs_parse_message(p->info, p->infolen, &m) == 0)
@@ -1312,25 +1392,19 @@ engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
 		TAILQ_FOREACH(ep, &eports, entry)
 			eps[n++] = ep;
 
-	object = mp->types & (MATCH_OBJECT | MATCH_ITEM);
 	for (i = 0; i < n; i++) {
-		id = eps[i]->conf.id;
 		if ((r = gate_find(eps[i]->gates, eps[i]->ngates,
 		    MATCH_CLIENTS, mp)) == NULL)
 			continue;
-		if (object && sent_unchanged(id, p->src, mp->name, p->info,
-		    p->infolen, now, eps[i]->conf.net_time - NET_SLACK)) {
-			log_debug("port %s: %s from %s has not changed, not "
-			    "sent again yet", eps[i]->conf.name, mp->name,
-			    p->src);
-			continue;
-		}
-		if (engine_gate_send(eps[i], MATCH_CLIENTS, r, p->src, p->dst,
-		    p->info, p->infolen, now) == -1)
-			continue;
-		if (object)
-			sent_object(id, p->src, mp->name, p->info, p->infolen,
+		if (mp->types & (MATCH_OBJECT | MATCH_ITEM))
+			ret = engine_gate_new(eps[i], MATCH_CLIENTS, r, p,
+			    mp->name, now);
+		else
+			ret = engine_gate_send(eps[i], MATCH_CLIENTS, r->path,
+			    r->npath, p->src, p->dst, p->info, p->infolen,
 			    now);
+		if (ret == -1)
+			continue;
 		log_info("port %s: gated packet from client %s",
 		    eps[i]->conf.name, p->src);
 	}
@@ -1852,6 +1926,25 @@ engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
 	engine_is_tx(IMSG_OWN_TX, line, n);
 	engine_own_clients(&f, 0);
 	return 0;
+}
+
+/*
+ * Ask the server for what the stations that have been queried send, until they
+ * have replied. This goes before the query, so that no reply is missed.
+ */
+static void
+engine_is_filter(time_t now)
+{
+	char filter[GATE_FILTER_MAX];
+
+	if (iev_aprsis == NULL || !aprsis_up)
+		return;
+	gate_query_filter(now, filter, sizeof(filter));
+	if (strcmp(filter, is_filter) == 0)
+		return;
+	strlcpy(is_filter, filter, sizeof(is_filter));
+	imsg_compose_event(iev_aprsis, IMSG_IS_FILTER, 0, 0, -1, filter,
+	    strlen(filter) + 1);
 }
 
 /* Pass a line to the APRS-IS process, if there still is one. */

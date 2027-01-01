@@ -83,6 +83,7 @@ static void	 aprsis_read(struct bufferevent *, void *);
 static void	 aprsis_error(struct bufferevent *, short, void *);
 static void	 aprsis_line(char *, size_t);
 static void	 aprsis_send(const char *, size_t, int);
+static void	 aprsis_filter(const char *);
 
 __dead void
 aprsis_main(int parent_fd, int engine_fd, struct passwd *pw)
@@ -198,6 +199,17 @@ aprsis_dispatch_engine(int fd_, short event, void *arg)
 			}
 			aprsis_send(line, len,
 			    imsg_get_type(&imsg) == IMSG_OWN_TX);
+			break;
+		case IMSG_IS_FILTER:
+			len = imsg_get_len(&imsg);
+			if (len == 0 || len > sizeof(line) ||
+			    imsg_get_data(&imsg, line, len) == -1 ||
+			    line[len - 1] != '\0' ||
+			    line[strcspn(line, "\r\n")] != '\0') {
+				log_warnx("aprsis: bad filter from the engine");
+				break;
+			}
+			aprsis_filter(line);
 			break;
 		default:
 			log_debug("aprsis: unexpected imsg %u",
@@ -477,4 +489,30 @@ aprsis_send(const char *line, size_t len, int own)
 		return;
 	}
 	imsg_compose_event(iev_engine, IMSG_IS_DROPPED, 0, 0, -1, NULL, 0);
+}
+
+/*
+ * Ask the server for the filter of aprsd.conf and more, in place of what it
+ * has. A server with no user-defined filters takes this as a comment.
+ */
+static void
+aprsis_filter(const char *more)
+{
+	char line[APRSIS_MAXLINE + 3];
+	const char *filter = conf.filter;
+	int n;
+
+	if (state != IS_LOGGED_IN)
+		return;
+	if (filter[0] == '\0' && more[0] == '\0')
+		filter = "default";
+	n = snprintf(line, sizeof(line), "#filter %s%s%s\r\n", filter,
+	    filter[0] != '\0' && more[0] != '\0' ? " " : "", more);
+	if (n < 0 || (size_t)n >= sizeof(line)) {
+		log_warnx("aprsis: no room in the filter for %s", more);
+		return;
+	}
+	if (bufferevent_write(bev, line, n) == -1)
+		fatal("aprsis: bufferevent_write");
+	log_debug("aprsis: sent %.*s", n - 2, line);
 }

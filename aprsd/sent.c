@@ -46,8 +46,10 @@ static struct sent {
 static int	 sent_next;		/* the oldest, to be overwritten */
 
 /*
- * How the objects and items of clients were last sent on each port, so that
- * one with no change is not sent more often than the port's net time.
+ * How packets that come from APRS-IS or clients again and again, such as
+ * objects, were last sent on each port. One with no change is not sent more
+ * often than the port's net time. Each has a name, which for a bulletin is its
+ * addressee, and is "" for what a station says of itself.
  */
 static struct sent_object {
 	int			 port;
@@ -166,7 +168,7 @@ sent_object_find(int port, const char *src, const char *name,
 	return NULL;
 }
 
-/* An object or item from src has been sent on a port. */
+/* A packet with this name from src has been sent on a port. */
 void
 sent_object(int port, const char *src, const char *name, const char *info,
     size_t len, time_t now)
@@ -191,7 +193,7 @@ sent_object(int port, const char *src, const char *name, const char *info,
 }
 
 /*
- * Was an object or item last sent on a port just as it is now, less than
+ * Was a packet with this name last sent on a port just as it is now, less than
  * window seconds ago?
  */
 int

@@ -112,9 +112,10 @@ struct station {
 	int			 rf_hops;
 
 	/*
-	 * When a station was last heard on each port, through each number of
-	 * digipeaters. This says which ports it is local to: rf_last cannot,
-	 * as a late copy from a digipeater would hide a better one.
+	 * When a station, object or item was last heard on each port, through
+	 * each number of digipeaters. This says which ports a station is local
+	 * to: rf_last cannot, as a late copy from a digipeater would hide a
+	 * better one.
 	 */
 	time_t			 rf_heard[APRSD_MAX_PORTS][AX25_MAX_DIGIS + 1];
 
@@ -187,6 +188,7 @@ void			 state_expire(time_t);
 struct station		*station_first(void);
 struct station		*station_next(struct station *);
 struct station		*station_find(int, const char *);
+struct station		*station_object(int, const char *, const char *);
 const struct msg_entry	*msg_get(int);
 const struct route	*msg_route(const char *);
 void			 msg_sent(const struct aprs_message *, int, time_t);

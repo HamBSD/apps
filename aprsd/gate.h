@@ -23,13 +23,16 @@
 #include <ham/aprsis.h>
 #include <ham/ax25.h>
 
+#include "aprs.h"
 #include "match.h"
 
-struct aprs_message;
 struct engine_port;
 struct station;
 
 #define GATE_RULES_MAX	32	/* in each block */
+#define GATE_QUERIES	16	/* waiting for a reply; the oldest is dropped */
+#define GATE_QUERY_WAIT	120	/* seconds that a reply may take */
+#define GATE_FILTER_MAX	(2 + GATE_QUERIES * (APRS_ADDRESSEE_LEN + 1))
 
 /* A gate line: what is sent on, and how. */
 struct gate_rule {
@@ -59,6 +62,16 @@ int		 gate_from_client(const struct aprsis_packet *,
 const char	*gate_strerror(int);
 const struct gate_rule *gate_find(const struct gate_rule *, int, int,
 		    const struct match_packet *);
+const struct gate_rule *gate_find_is(const struct engine_port *,
+		    const struct match_packet *);
+int		 gate_bulletin(const struct match_packet *);
+int		 gate_path_ok(const struct aprsis_packet *);
+int		 gate_on_air(const struct engine_port *,
+		    const struct match_packet *, time_t);
+void		 gate_query(const struct engine_port *,
+		    const struct match_packet *, time_t);
+int		 gate_answer(int, const struct match_packet *, time_t);
+void		 gate_query_filter(time_t, char *, size_t);
 int		 gate_to_rf(const struct aprsis_packet *,
 		    const struct aprs_message *,
 		    const struct match_packet *, time_t, struct engine_port **,

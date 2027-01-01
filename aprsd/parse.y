@@ -93,6 +93,9 @@ static void	 line_begin(void);
 static int	 digi_alias(const char *);
 static int	 digi_end(void);
 static int	 gate_end(int);
+static int	 gate_bulletins(const char *);
+static int	 gate_messages(const struct match *);
+static int	 gate_more(const struct match *);
 static void	 finish_ports(void);
 static int	 finish_digis(void);
 struct pline_head;
@@ -205,6 +208,8 @@ static int		 port_ndigi;		/* in the port block */
 static int		 port_ngates;
 static int		 aprsis_ngates;
 static int		 clients_ngates;
+static int		 is_to_rf;	/* a port gates from APRS-IS */
+static int		 is_more;	/* and not only messages */
 
 /* The object-manager block: its rules are parsed like those of a filter. */
 static struct padopt {
@@ -1950,6 +1955,48 @@ digi_end(void)
 	    DIGI_RULES_MAX);
 }
 
+/* Could a pattern for an addressee match a bulletin? */
+static int
+gate_bulletins(const char *s)
+{
+	int i;
+
+	for (i = 0; i < 3 && s[i] != '*'; i++)
+		if (s[i] != '?' && s[i] != "BLN"[i])
+			return 0;
+	return 1;
+}
+
+/* Can a line from APRS-IS to a port pass messages for stations there? */
+static int
+gate_messages(const struct match *r)
+{
+	int i;
+
+	if (match_has(r, FIELD_NAME) || r->over_km != 0 || r->under_km != 0 ||
+	    (r->types != 0 && !(r->types & MATCH_MESSAGE)))
+		return 0;
+	for (i = 0; i < r->npatterns; i++)
+		if (r->patterns[i].field == FIELD_ADDRESSEE &&
+		    strncmp(r->patterns[i].s, "BLN", 3) != 0)
+			return 1;
+	return !match_has(r, FIELD_ADDRESSEE);
+}
+
+/* Can it pass anything else? One with only from does not. */
+static int
+gate_more(const struct match *r)
+{
+	int i;
+
+	for (i = 0; i < r->npatterns; i++)
+		if (r->patterns[i].field == FIELD_ADDRESSEE &&
+		    gate_bulletins(r->patterns[i].s))
+			return 1;
+	return match_has(r, FIELD_NAME) || r->over_km != 0 ||
+	    r->under_km != 0 || (r->types & ~MATCH_MESSAGE);
+}
+
 /* The end of a gate line. to is the port, MATCH_APRSIS or MATCH_CLIENTS. */
 static int
 gate_end(int to)
@@ -2006,16 +2053,18 @@ gate_end(int to)
 		yyerror("delay is only for gating to aprsis");
 		return -1;
 	}
-	if (is && (match_has(r, FIELD_NAME) || (r->types & ~MATCH_MESSAGE))) {
-		yyerror("only messages are gated from aprsis");
-		return -1;
-	}
-	if (is && (r->over_km != 0 || r->under_km != 0)) {
+	if (is && r->types == MATCH_MESSAGE &&
+	    (r->over_km != 0 || r->under_km != 0)) {
 		yyerror("a message has no distance");
 		return -1;
 	}
-	if (is)
-		port->gate_is_to_rf = 1;
+	if (is) {
+		is_to_rf = 1;
+		if (gate_messages(r))
+			port->gate_is_to_rf = 1;
+		if (gate_more(r))
+			is_more = 1;
+	}
 	return line_end(&pgates, port, "gate", &port_ngates, GATE_RULES_MAX);
 }
 
@@ -2108,7 +2157,7 @@ static const struct pline *
 line_before(const struct pline_head *head, const struct pline *l)
 {
 	const struct pline *o;
-	uint32_t from = l->pm.rule.from;
+	uint32_t from = l->pm.rule.from, seen;
 
 	TAILQ_FOREACH(o, head, entry) {
 		if (o == l)
@@ -2118,7 +2167,11 @@ line_before(const struct pline_head *head, const struct pline *l)
 		    o->digi.type != l->digi.type ||
 		    !ax25_addr_eq(&o->digi.alias, &l->digi.alias))
 			continue;
-		from &= ~o->pm.rule.from;
+		seen = o->pm.rule.from;
+		/* To a port, it is only for messages from APRS-IS. */
+		if (o->port != NULL && gate_more(&l->pm.rule))
+			seen &= ~(1U << MATCH_APRSIS);
+		from &= ~seen;
 		if (from == 0)
 			return o;
 	}
@@ -2173,7 +2226,8 @@ finish_digis(void)
 
 /*
  * Fill in the gate lines. from is set to the ports that are gated to APRS-IS.
- * Our own messages have the path of the first line of the port.
+ * Our own messages have the path of the port's first line that is for messages
+ * from APRS-IS.
  */
 static int
 finish_gates(uint32_t *from)
@@ -2216,7 +2270,8 @@ finish_gates(uint32_t *from)
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		TAILQ_FOREACH(gc, &conf->gates, entry)
 			if (gc->to == pc->id &&
-			    (gc->rule.match.from & (1U << MATCH_APRSIS))) {
+			    (gc->rule.match.from & (1U << MATCH_APRSIS)) &&
+			    gate_messages(&gc->rule.match)) {
 				memcpy(pc->gate_path, gc->rule.path,
 				    sizeof(pc->gate_path));
 				pc->gate_npath = gc->rule.npath;
@@ -2577,12 +2632,8 @@ finish_aprsis(void)
 {
 	struct port_conf *pc;
 	uint32_t from;
-	int to = 0;
 
-	TAILQ_FOREACH(pc, &conf->ports, entry)
-		if (pc->gate_is_to_rf)
-			to = 1;
-	if (!conf->aprsis_set && to) {
+	if (!conf->aprsis_set && is_to_rf) {
 		log_warnx("%s: gate from aprsis needs an aprsis block",
 		    file_name);
 		return -1;
@@ -2593,7 +2644,7 @@ finish_aprsis(void)
 	if (!conf->aprsis_set)
 		return 0;
 	if (conf->aprsis.no_upload) {
-		if (from != 0 || to ||
+		if (from != 0 || is_to_rf ||
 		    (aprsis_opts & (I_PASSCODE | I_NETTIME))) {
 			log_warnx("%s: no-upload cannot be used with "
 			    "passcode, net-time or gate from", file_name);
@@ -2601,10 +2652,13 @@ finish_aprsis(void)
 		}
 		conf->aprsis.net_time = 0;
 	}
-	if ((from != 0 || to) && !(aprsis_opts & I_PASSCODE)) {
+	if ((from != 0 || is_to_rf) && !(aprsis_opts & I_PASSCODE)) {
 		log_warnx("%s: gate from needs a passcode", file_name);
 		return -1;
 	}
+	if (is_more && conf->aprsis.filter[0] == '\0')
+		log_warnx("%s: warning: aprsis needs a filter for anything "
+		    "but messages to be gated from it", file_name);
 	TAILQ_FOREACH(pc, &conf->ports, entry)
 		pc->gate_rf_to_is = (from & (1U << pc->id)) != 0;
 
@@ -2985,6 +3039,7 @@ parse_config(const char *filename)
 	TAILQ_INIT(&conf->gates);
 	TAILQ_INIT(&conf->beacons);
 	aprsis_ngates = clients_ngates = clients_opts = 0;
+	is_to_rf = is_more = 0;
 	npfilters = 0;
 	npadopts = manager_set = manager_via = 0;
 	/* Without a block for it, adopt what we are asked to on any port. */

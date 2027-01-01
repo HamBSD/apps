@@ -789,9 +789,6 @@ test_clients(void)
 	    "what is from clients is not heard");
 	bad("mycall N0CALL-10\n" CLIENTS("") PORT("gate from clients delay 5s"),
 	    "delay is only for");
-	bad("mycall N0CALL-10\naprsis {\npasscode 1\n}\n" CLIENTS("")
-	    PORT("gate from { clients aprsis } type status"),
-	    "only messages are gated");
 	bad(BASE(CLIENTS("") "aprsis {\npasscode 1\n"
 	    "gate from clients delay 5s\n}\n"), "delay is only for");
 	bad(BASE("aprsis {\n}\n" CLIENTS("gate from aprsis direct")),
@@ -800,6 +797,50 @@ test_clients(void)
 	    "no clients block");
 	bad("mycall N0CALL-10\nport \"clients\" {\nprotocol kiss-tcp\n"
 	    "connect 8001\n}\n", "cannot be named clients");
+}
+
+/* What a port gates from APRS-IS, and what our own messages then go through. */
+static void
+test_from_aprsis(void)
+{
+#define IS(s) "mycall N0CALL-10\naprsis {\npasscode 1\nfilter a\n}\n" \
+	    PORT("transmit via \"WIDE1-1\"\n" s)
+	static const struct {
+		const char	*lines;
+		int		 messages;
+		int		 npath;
+	} t[] = {
+		{ "gate from aprsis via none", 1, 0 },
+		{ "gate from aprsis source \"M0*\" via none", 1, 0 },
+		{ "gate from aprsis type { message item } via none", 1, 0 },
+		{ "gate from aprsis type object via none", 0, 1 },
+		{ "gate from aprsis name NET via none", 0, 1 },
+		{ "gate from aprsis distance under 5km via none", 0, 1 },
+		{ "gate from aprsis addressee \"BLN*\" via none", 0, 1 },
+		{ "gate from aprsis addressee { BLN1 M0ABC } via none", 1, 0 },
+		/* The first only takes messages, so the others are of use. */
+		{ "gate from aprsis\ngate from aprsis type weather via none\n"
+		    "gate from aprsis addressee \"BLN*\" via none\n"
+		    "gate from aprsis addressee \"?*\"\n"
+		    "gate from aprsis name \"GM3*\"", 1, 1 },
+		{ "gate from aprsis type item via none\ngate from aprsis", 1,
+		    1 }
+	};
+	struct aprsd_conf *conf;
+	struct port_conf *pc;
+	size_t i;
+
+	for (i = 0; i < sizeof(t) / sizeof(t[0]); i++) {
+		char text[512];
+
+		snprintf(text, sizeof(text), IS("%s"), t[i].lines);
+		conf = good(text);
+		pc = TAILQ_FIRST(&conf->ports);
+		CHECK(pc->gate_is_to_rf == t[i].messages);
+		CHECK(pc->gate_npath == t[i].npath);
+		free_config(conf);
+	}
+#undef IS
 }
 
 static void
@@ -880,13 +921,14 @@ test_mistakes(void)
 	    "no port aprsis");
 #define FROMIS(s) "mycall N0CALL-10\naprsis {\npasscode 1\n}\n" \
 	    PORT("gate from aprsis " s)
-	bad(FROMIS("type { message object }"), "only messages are gated");
-	bad(FROMIS("name \"NET\""), "only messages are gated");
-	bad(FROMIS("distance under 5km"), "a message has no distance");
+	bad(FROMIS("type message distance under 5km"),
+	    "a message has no distance");
 	bad(FROMIS("direct"), "is not heard direct");
 	bad(FROMIS("delay 5s"), "delay is only for");
 	bad(FROMIS("via none via none"), "via given twice");
 	bad(FROMIS("\ngate from aprsis via none"), "never used");
+	bad(FROMIS("\ngate from aprsis source M0ABC"), "never used");
+	bad(FROMIS("\ngate from aprsis addressee \"N0*\""), "never used");
 	bad("mycall N0CALL-10\n" PORT("gate from vhf"),
 	    "only from aprsis or clients");
 	bad(BASE("aprsis {\nserver a\nserver b\n}"), "server given twice");
@@ -1107,6 +1149,7 @@ main(int argc, char *argv[])
 	test_patterns();
 	test_manager();
 	test_clients();
+	test_from_aprsis();
 	test_mistakes();
 
 	/* The example that is installed. */

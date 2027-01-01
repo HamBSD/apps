@@ -18,6 +18,7 @@
 
 #include <stdio.h>
 #include <string.h>
+#include <strings.h>
 
 #include <ham/aprsis.h>
 #include <ham/ax25.h>
@@ -30,9 +31,21 @@
 /*
  * What may be passed from RF to APRS-IS, and in what form, and which
  * messages go the other way and on which ports, following the IGate rules
- * at http://www.aprs-is.net/IGateDetails.aspx. Whether a filter or the
+ * at http://www.aprs-is.net/IGateDetails.aspx. What else a line may pass to a
+ * port is here too. Whether a filter or the
  * traffic on the channel then stops a packet is up to the engine.
  */
+
+/*
+ * Queries from stations on RF and clients to others, which have been uploaded.
+ * The reply may be of a type that no line, nor the server's filter, asks for.
+ */
+static struct gate_query {
+	int		 port;		/* or PORT_CLIENTS */
+	char		 call[APRS_ADDRESSEE_LEN + 1];
+	unsigned int	 types;		/* of a reply */
+	time_t		 time;		/* 0 for an unused entry */
+} queries[GATE_QUERIES];
 
 /* How well a port heard an addressee. */
 struct gate_order {
@@ -183,11 +196,8 @@ gate_from_rf(const struct ax25_frame *f, const struct ax25_addr *igate,
 int
 gate_from_client(const struct aprsis_packet *p, const struct match_packet *mp)
 {
-	int i;
-
-	for (i = 0; i < p->npath; i++)
-		if (gate_forbidden(p->path[i], 0))
-			return GATE_DROP_NOGATE;
+	if (!gate_path_ok(p))
+		return GATE_DROP_NOGATE;
 	if (p->info[0] == '?')
 		return GATE_DROP_QUERY;
 	if (engine_own_call(mp->addressee))
@@ -232,6 +242,181 @@ gate_find(const struct gate_rule *rules, int nrules, int from,
 		if (match_hit(&rules[i].match, from, 0, mp))
 			return &rules[i];
 	return NULL;
+}
+
+/*
+ * The same for a packet from APRS-IS to a port. APRS-IS carries everyone's
+ * traffic, so a line passes only messages unless it has something that they
+ * do not, and bulletins only if it gives their addressee.
+ */
+const struct gate_rule *
+gate_find_is(const struct engine_port *ep, const struct match_packet *mp)
+{
+	const struct match *m;
+	int i;
+
+	for (i = 0; i < ep->ngates; i++) {
+		m = &ep->gates[i].match;
+		if (!match_hit(m, MATCH_APRSIS, 0, mp))
+			continue;
+		if (mp->types & MATCH_MESSAGE) {
+			if (!gate_bulletin(mp) || match_has(m, FIELD_ADDRESSEE))
+				return &ep->gates[i];
+		} else if (m->types != 0 || match_has(m, FIELD_NAME) ||
+		    m->over_km != 0 || m->under_km != 0)
+			return &ep->gates[i];
+	}
+	return NULL;
+}
+
+/* Is it a bulletin or an announcement, which is a message to everyone? */
+int
+gate_bulletin(const struct match_packet *mp)
+{
+	return strncmp(mp->addressee, "BLN", 3) == 0;
+}
+
+/* Does the path of a packet from APRS-IS or a client let it be gated? */
+int
+gate_path_ok(const struct aprsis_packet *p)
+{
+	int i;
+
+	for (i = 0; i < p->npath; i++)
+		if (gate_forbidden(p->path[i], 0))
+			return 0;
+	return 1;
+}
+
+/*
+ * Is a packet from APRS-IS, other than a message, on the air on a port without
+ * us? It is if its sender was heard there lately, or for an object or item, if
+ * that was heard from the same sender.
+ */
+int
+gate_on_air(const struct engine_port *ep, const struct match_packet *mp,
+    time_t now)
+{
+	const struct station *st;
+
+	if (mp->name[0] == '\0')
+		st = station_find(STATION_STATION, mp->source);
+	else
+		st = station_object(mp->types & MATCH_OBJECT ?
+		    STATION_OBJECT : STATION_ITEM, mp->name, mp->source);
+	return st != NULL && gate_heard_on(st, ep, now);
+}
+
+/*
+ * Note a query heard on a port that is being uploaded, if its sender is local
+ * there and the reply to it is not a message. ep is NULL for one from a client.
+ */
+void
+gate_query(const struct engine_port *ep, const struct match_packet *mp,
+    time_t now)
+{
+	struct aprs_query q;
+	struct gate_query *e;
+	const struct station *st;
+	const char *info;
+	size_t len;
+	unsigned int types;
+	int i, port = PORT_CLIENTS;
+
+	if (mp->f != NULL) {
+		info = (const char *)mp->f->info;
+		len = mp->f->infolen;
+	} else {
+		info = mp->p->info;
+		len = mp->p->infolen;
+	}
+	/* The callsign goes in a filter, so it may hold nothing else. */
+	if (aprs_parse_query(info, len, &q) == -1 ||
+	    mp->addressee[0] == '\0' || engine_own_call(mp->addressee) ||
+	    mp->addressee[strspn(mp->addressee, "ABCDEFGHIJKLMNOPQRSTUVWXYZ"
+	    "0123456789-")] != '\0')
+		return;
+	if (strcmp(q.type, "APRSP") == 0)
+		types = MATCH_POSITION;
+	else if (strcmp(q.type, "APRSS") == 0)
+		types = MATCH_STATUS;
+	else if (strcmp(q.type, "APRSO") == 0)
+		types = MATCH_OBJECT | MATCH_ITEM;
+	else
+		return;
+	if (ep != NULL) {
+		port = ep->conf.id;
+		if (!ep->conf.gate_is_to_rf ||
+		    (st = station_find(STATION_STATION, mp->source)) == NULL ||
+		    !gate_local(st, ep, now))
+			return;
+	}
+
+	e = &queries[0];
+	for (i = 0; i < GATE_QUERIES; i++) {
+		if (queries[i].port == port && queries[i].types == types &&
+		    strcmp(queries[i].call, mp->addressee) == 0) {
+			e = &queries[i];
+			break;
+		}
+		if (queries[i].time < e->time)
+			e = &queries[i];
+	}
+	e->port = port;
+	strlcpy(e->call, mp->addressee, sizeof(e->call));
+	e->types = types;
+	e->time = now;
+}
+
+/*
+ * Is a packet from APRS-IS the reply to a query heard on a port, or from
+ * PORT_CLIENTS? There is one for each query, except that a station may have
+ * several objects.
+ */
+int
+gate_answer(int port, const struct match_packet *mp, time_t now)
+{
+	struct gate_query *e;
+	int i;
+
+	for (i = 0; i < GATE_QUERIES; i++) {
+		e = &queries[i];
+		if (e->time == 0 || now - e->time > GATE_QUERY_WAIT ||
+		    e->port != port || !(e->types & mp->types) ||
+		    strcasecmp(e->call, mp->source) != 0)
+			continue;
+		if (!(e->types & MATCH_OBJECT))
+			e->time = 0;
+		return 1;
+	}
+	return 0;
+}
+
+/*
+ * Write the server-side filter that brings in the replies to come, which is
+ * "b/" and the callsigns that they will be from, or "" for none.
+ */
+void
+gate_query_filter(time_t now, char *buf, size_t size)
+{
+	const struct gate_query *e;
+	int i, j;
+
+	buf[0] = '\0';
+	for (i = 0; i < GATE_QUERIES; i++) {
+		e = &queries[i];
+		if (e->time == 0 || now - e->time > GATE_QUERY_WAIT)
+			continue;
+		for (j = 0; j < i; j++)
+			if (queries[j].time != 0 &&
+			    now - queries[j].time <= GATE_QUERY_WAIT &&
+			    strcmp(queries[j].call, e->call) == 0)
+				break;
+		if (j < i)
+			continue;
+		strlcat(buf, buf[0] == '\0' ? "b/" : "/", size);
+		strlcat(buf, e->call, size);
+	}
 }
 
 /* A station is local to a port for this many seconds after it is heard. */
@@ -435,7 +620,7 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 		}
 
 	for (ep = engine_port_first(); ep != NULL; ep = engine_port_next(ep)) {
-		r = gate_find(ep->gates, ep->ngates, MATCH_APRSIS, mp);
+		r = gate_find_is(ep, mp);
 		if (!gate_port_ok(ep, r, dst, src, now, why, whylen))
 			continue;
 		hops = gate_heard(dst, ep, net_hops(r->path, r->npath), now,
@@ -444,8 +629,8 @@ gate_to_rf(const struct aprsis_packet *p, const struct aprs_message *m,
 	}
 	if (n == 0) {
 		if ((ep = eps[0] = engine_port_find(dst->rf_port)) != NULL)
-			gate_port_ok(ep, gate_find(ep->gates, ep->ngates,
-			    MATCH_APRSIS, mp), dst, src, now, why, whylen);
+			gate_port_ok(ep, gate_find_is(ep, mp), dst, src, now,
+			    why, whylen);
 		return 0;
 	}
 	return msg_unanswered(p->src, m) ? n : 1;

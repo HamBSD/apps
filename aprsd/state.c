@@ -452,7 +452,12 @@ heard_object(const struct heard *h, const struct aprs_packet *pkt)
 	    h->now)) == NULL)
 		return;
 	st->in_msg = 0;
+	/* When another station sent it does not count for this one. */
+	if (strcmp(st->owner, h->src) != 0)
+		memset(st->rf_heard, 0, sizeof(st->rf_heard));
 	strlcpy(st->owner, h->src, sizeof(st->owner));
+	if (h->port >= 0 && h->port < APRSD_MAX_PORTS)
+		st->rf_heard[h->port][h->hops] = h->now;
 	heard_how(st, h);
 	heard_pos(st, h, pkt);
 }
@@ -811,6 +816,20 @@ struct station *
 station_find(int kind, const char *name)
 {
 	return station_lookup(kind, name, NULL);
+}
+
+/* Find an object or item, permanent or not, that owner was last to send. */
+struct station *
+station_object(int kind, const char *name, const char *owner)
+{
+	struct station *st;
+
+	if ((st = station_lookup(kind, name, owner)) != NULL)
+		return st;
+	if ((st = station_find(kind, name)) != NULL &&
+	    strcmp(st->owner, owner) == 0)
+		return st;
+	return NULL;
 }
 
 /*
