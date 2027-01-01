@@ -374,6 +374,7 @@ static int
 list(void)
 {
 	const struct orbit *o;
+	char alt[32];
 	double high, low;
 	time_t now = time(NULL);
 
@@ -381,9 +382,10 @@ list(void)
 	    "INCL", "ALTITUDE", "AGE");
 	for (o = orbits; o < orbits + norbits; o++) {
 		heights(o, &low, &high);
-		printf("%-20s %6s %6.1fmin %6.1f %5.0f-%.0fkm %5.1fd\n",
+		snprintf(alt, sizeof(alt), "%.0f-%.0fkm", low, high);
+		printf("%-20s %6s %6.1fmin %6.1f %13s %5.1fd\n",
 		    name(o), o->r.number, 1440 / o->r.e.mean_motion,
-		    o->r.e.incl, low, high, (now - o->r.e.epoch) / 86400);
+		    o->r.e.incl, alt, (now - o->r.e.epoch) / 86400);
 	}
 	return 0;
 }
