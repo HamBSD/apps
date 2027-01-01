@@ -39,6 +39,10 @@
   lines choose what they see from ports, APRS-IS and the station itself
 - aprsd: "gate from clients" sends what those programs send on a port, or to
   APRS-IS; they always receive each other's packets
+- aprsd: answer queries from those programs, such as ?APRSP in a message, with a
+  reply that only they get
+- aprsd: "delay" on a "gate from aprsis" line lets another IGate send a packet
+  first, and then does not send it again
 - aprsd: "gate limit" sets how many packets a minute may be gated to a port,
   which is still 10 by default
 - aprsd: "name", "addressee", "satellite", "elevation", "under", "clients",

@@ -241,5 +241,8 @@ struct beacon		*beacon_find(enum beacon_type, const char *);
 void			 beacon_send_now(struct beacon *, struct engine_port *);
 int			 beacon_objects(const struct engine_port *);
 void			 beacon_objects_now(struct engine_port *);
+int			 beacon_reply_clients(const struct beacon *,
+			    const struct ax25_addr *);
+int			 beacon_objects_clients(void);
 
 #endif /* BEACON_H */

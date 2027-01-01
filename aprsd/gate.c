@@ -493,16 +493,25 @@ gate_local(const struct station *st, const struct engine_port *ep, time_t now)
 	    ep->conf.gate_npath), now);
 }
 
-/* How many stations are local to a port. */
+/*
+ * How many stations are local to a port, or to any if ep is NULL? Only ports
+ * that gate from APRS-IS count.
+ */
 int
 gate_count_local(const struct engine_port *ep, time_t now)
 {
+	struct engine_port *o;
 	struct station *st;
 	int n = 0;
 
 	for (st = station_first(); st != NULL; st = station_next(st))
-		if (gate_local(st, ep, now))
-			n++;
+		for (o = engine_port_first(); o != NULL;
+		    o = engine_port_next(o))
+			if ((ep == NULL || o == ep) && o->conf.gate_is_to_rf &&
+			    gate_local(st, o, now)) {
+				n++;
+				break;
+			}
 	return n;
 }
 

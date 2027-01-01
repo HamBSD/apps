@@ -1585,6 +1585,86 @@ test_clients_msg(void)
 	memset(&lora->gates[0].match, 0, sizeof(lora->gates[0].match));
 }
 
+/* Clients get an answer to each query, and nobody else does. */
+static void
+test_clients_queries(void)
+{
+#define REPLY(s)	"clients: N0CALL-10>" APRSD_TOCALL s "\n"
+	struct gate_rule *v = vhf->gates, *l = lora->gates;
+	struct beacon *b;
+	time_t next;
+	int i;
+
+	now += 600;
+	nclient_gates = nis_gates = 0;
+	iev_clients = &to_clients;
+	engine_client_in(7, "G4CCC-5");
+	v[0].match.from = l[0].match.from = 1U << MATCH_APRSIS;
+	b = beacon_find(BEACON_STATUS, "");
+	next = b->slots[vhf->conf.id].next;
+	for (i = 0; i < 2; i++) {
+		client(7, "G4CCC-5>APRS::N0CALL-10:?APRSS");
+		SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:?APRSS\n"
+		    REPLY(":>up"));
+	}
+	CHECK(b->slots[vhf->conf.id].next == next);
+	client(7, "G4CCC-5>APRS::N0CALL-10:?APRSP");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:?APRSP\n"
+	    REPLY(":!5709.00N/00206.00W&here"));
+
+	/* The reply is from the callsign that was asked, and acked. */
+	client(7, "G4CCC-5>APRS::N0CALL-11:?APRSS{3");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-11:?APRSS{3\n"
+	    "clients: N0CALL-11>" APRSD_TOCALL "::G4CCC-5  :ack3\n"
+	    "clients: N0CALL-11>" APRSD_TOCALL ":>up\n");
+
+	client(7, "G4CCC-5>APRS:?APRS?");
+	SENT("not 7: G4CCC-5>APRS" SHARE "?APRS?\n"
+	    REPLY(":!5709.00N/00206.00W&here") REPLY(":>up"));
+	client(7, "G4CCC-5>APRS:?APRS? 57.30,-2.10,0010");
+	SENT("not 7: G4CCC-5>APRS" SHARE "?APRS? 57.30,-2.10,0010\n");
+	client(7, "G4CCC-5>APRS::N0CALL-10:?APRST");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:?APRST\n"
+	    REPLY("::G4CCC-5  :G4CCC-5>APRS,TCPIP*,qAC,N0CALL-10:"));
+
+	/* An object that is not sent on the radio is still one of ours. */
+	client(7, "G4CCC-5>APRS::N0CALL-10:?APRSO");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:?APRSO\n");
+	mkbeacon(BEACON_OBJECT, "CAR", "");
+	mkbeacon(BEACON_OBJECT, "VAN", "");
+	b = beacon_find(BEACON_OBJECT, "CAR");
+	b->slots[vhf->conf.id].active = 0;
+	CHECK(b->slots[BEACON_SLOT_IS].active);
+	out[0] = '\0';
+	client(7, "G4CCC-5>APRS::N0CALL-10:?APRSO");
+	SENT("not 7: G4CCC-5>APRS" SHARE ":N0CALL-10:?APRSO\n"
+	    REPLY(":;CAR      *111111z5709.00N/00206.00W&")
+	    REPLY(":;VAN      *111111z5709.00N/00206.00W&"));
+	beacon_forget(b);
+	beacon_forget(beacon_find(BEACON_OBJECT, "VAN"));
+
+	/* As on a port, only an IGate answers this. */
+	client(7, "G4CCC-5>APRS:?IGATE?");
+	SENT("not 7: G4CCC-5>APRS" SHARE "?IGATE?\n");
+	nis_gates = 1;
+	is_gates[0].match.from = 1U << vhf->conf.id;
+	vhf->gated_msgs = 2;
+	lora->gated_msgs = 3;
+	rf(vhf, "G4LLL", NULL, S(">both"));
+	rf(lora, "G4LLL", NULL, S(">both"));
+	out[0] = '\0';
+	client(7, "G4CCC-5>APRS:?IGATE?");
+	SENT("not 7: G4CCC-5>APRS" SHARE "?IGATE?\n"
+	    REPLY(":<IGATE,MSG_CNT=5,LOC_CNT=1"));
+
+	/* Others are not for us. */
+	client(7, "G4CCC-5>APRS::G4DDD    :?APRSP");
+	client(7, "G4CCC-5>APRS:?WX?");
+	CHECK(strstr(out, "clients:") == NULL);
+	out[0] = '\0';
+#undef REPLY
+}
+
 int
 main(void)
 {
@@ -1627,6 +1707,7 @@ main(void)
 	test_clients_send();
 	test_clients_objects();
 	test_clients_msg();
+	test_clients_queries();
 
 	TEST_DONE();
 }

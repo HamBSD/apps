@@ -281,6 +281,8 @@ const struct ax25_addr	*engine_mycall(void);
 int			 engine_own(const struct ax25_addr *);
 int			 engine_own_call(const char *);
 int			 engine_client(const char *);
+int			 engine_reply_clients(const struct ax25_addr *,
+			    const char *, const char *, size_t);
 void			 engine_dump(struct engine_port *, int);
 int			 engine_upload(const struct ax25_addr *, const char *,
 			    const char *, size_t);

@@ -397,6 +397,10 @@ and
 .Ic gap
 allow, which by default is 16 a minute for all packets, so a higher limit needs
 those changed too.
+Of packets that arrive together, such as from a client, those that do not fit in
+one batch and the
+.Ic queue
+are dropped, so the queue may have to be longer as well.
 .It Ic digipeat Op Ar match ...
 Digipeat packets that have the port's own
 .Ic callsign
@@ -1047,7 +1051,9 @@ Turn off any IGate that the program has, and its own connection to APRS-IS, or
 packets take two routes.
 .Ss Packets from clients
 What a client sends goes to the other clients, and to this station if it is a
-message for it.
+message for it or a query, which
+.Xr aprsd 8
+answers.
 It goes no further without
 .Ic gate from clients
 in a port, to send it there, or in the

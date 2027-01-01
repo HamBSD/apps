@@ -116,8 +116,7 @@ static int	 beacon_stays(const struct beacon *,
 		    const struct beacon_other *);
 static void	 beacon_was_sent(struct beacon *, int, time_t);
 static const char *beacon_tocall(const struct beacon *, int, char *, size_t);
-static int	 beacon_is_object(const struct beacon *,
-		    const struct engine_port *);
+static int	 beacon_is_object(const struct beacon *, int);
 static void	 beacon_fixed(const struct beacon_conf *,
 		    struct aprs_position *);
 static int	 beacon_turned(const struct beacon_conf *, int, int, int);
@@ -1808,15 +1807,53 @@ beacon_send_now(struct beacon *b, struct engine_port *ep)
 	}
 }
 
-/* Is a beacon an object, not killed or held back, that a port sends? */
+/*
+ * Send a beacon to clients only, as a reply to a query. Returns 0 if it was
+ * sent, or -1.
+ */
+int
+beacon_reply_clients(const struct beacon *b, const struct ax25_addr *src)
+{
+	char dst[AX25_ADDRSTRLEN], info[APRS_MAX_INFO];
+	ssize_t n;
+
+	if ((n = beacon_compose(b, info, sizeof(info))) == -1)
+		return -1;
+	return engine_reply_clients(src, beacon_tocall(b, BEACON_SLOT_IS, dst,
+	    sizeof(dst)), info, n);
+}
+
+/*
+ * Is a beacon an object, not killed or held back, that is sent in a slot, or
+ * in any if that is -1?
+ */
 static int
-beacon_is_object(const struct beacon *b, const struct engine_port *ep)
+beacon_is_object(const struct beacon *b, int slot)
 {
 	double km;
+	int i;
 
-	return b->conf.name[0] != '\0' && !b->killed &&
-	    beacon_held(b, &km) == HOLD_NONE &&
-	    b->slots[ep->conf.id].active;
+	if (b->conf.name[0] == '\0' || b->killed ||
+	    beacon_held(b, &km) != HOLD_NONE)
+		return 0;
+	for (i = 0; i < BEACON_NSLOTS; i++)
+		if ((slot == -1 || i == slot) && b->slots[i].active)
+			return 1;
+	return 0;
+}
+
+/* Send all objects to clients, and return how many were sent. */
+int
+beacon_objects_clients(void)
+{
+	struct beacon *b;
+	int n = 0;
+
+	TAILQ_FOREACH(b, &beacons, entry)
+		if (beacon_is_object(b, -1) &&
+		    beacon_reply_clients(b, engine_mycall()) == 0)
+			n++;
+	return n;
 }
 
 /* How many objects does a port send? */
@@ -1827,7 +1864,7 @@ beacon_objects(const struct engine_port *ep)
 	int n = 0;
 
 	TAILQ_FOREACH(b, &beacons, entry)
-		if (beacon_is_object(b, ep))
+		if (beacon_is_object(b, ep->conf.id))
 			n++;
 	return n;
 }
@@ -1844,7 +1881,7 @@ beacon_objects_now(struct engine_port *ep)
 
 	now = getmonotime();
 	TAILQ_FOREACH(b, &beacons, entry)
-		if (beacon_is_object(b, ep)) {
+		if (beacon_is_object(b, ep->conf.id)) {
 			net_due(&b->slots[ep->conf.id], now);
 			beacon_earliest(b);
 		}

@@ -115,6 +115,7 @@ static void	 engine_gate_clients(int, const struct match_packet *,
 static int	 engine_clients_tx(uint32_t, int, const struct match_packet *,
 		    const char *, size_t);
 static int	 engine_own_clients(const struct ax25_frame *, int);
+static int	 engine_own_line(const struct ax25_frame *, int);
 static int	 engine_tx_clients(const struct ax25_addr *, const char *,
 		    size_t);
 static void	 engine_client_in(uint32_t, const char *);
@@ -125,6 +126,7 @@ static void	 engine_client_is(const struct aprsis_packet *,
 		    const struct match_packet *);
 static void	 engine_client_rf(const struct aprsis_packet *,
 		    const struct match_packet *, time_t);
+static void	 engine_client_query(const struct aprsis_packet *);
 static struct engine_held *engine_held_find(const struct ax25_frame *);
 static int	 engine_hold(int, const struct ax25_frame *, const char *,
 		    size_t);
@@ -143,7 +145,11 @@ static void	 engine_held_drop(struct engine_held *);
 static void	 engine_held_due(int, short, void *);
 static void	 engine_query(struct engine_port *,
 		    const struct ax25_frame *);
-static int	 engine_trace(const struct ax25_frame *, const char *, char *,
+static int	 engine_query_is(const struct aprs_query *, const char *, int);
+static int	 engine_query_trace(const struct aprs_query *);
+static int	 engine_query_ours(const char *, size_t, struct aprs_query *,
+		    struct beacon **, struct beacon **);
+static int	 engine_trace(const char *, size_t, const char *, char *,
 		    size_t);
 static int	 engine_capabilities(const struct engine_port *, char *,
 		    size_t);
@@ -1266,19 +1272,28 @@ engine_clients_tx(uint32_t id, int from, const struct match_packet *mp,
 static int
 engine_own_clients(const struct ax25_frame *f, int always)
 {
-	struct match_here here;
-	struct match_packet mp;
-	char line[TNC2_STRLEN];
-	ssize_t len;
 	time_t now;
 
 	now = getmonotime();
-	if (iev_clients == NULL ||
-	    (len = tnc2_format(f, line, sizeof(line))) == -1)
+	if (iev_clients == NULL)
 		return -1;
 	if (sent_lately(f, MATCH_CLIENTS, now))
 		return 0;
 	sent_note(f, MATCH_CLIENTS, now);
+	return engine_own_line(f, always);
+}
+
+/* The same, even if it was sent lately. */
+static int
+engine_own_line(const struct ax25_frame *f, int always)
+{
+	struct match_here here;
+	struct match_packet mp;
+	char line[TNC2_STRLEN];
+	ssize_t len;
+
+	if ((len = tnc2_format(f, line, sizeof(line))) == -1)
+		return -1;
 	engine_here(&here);
 	match_frame(&mp, f, HEARD_NOT, &here);
 	if (always)
@@ -1296,6 +1311,21 @@ engine_tx_clients(const struct ax25_addr *src, const char *buf, size_t len)
 	if (engine_frame(&f, src, APRSD_TOCALL, NULL, 0, buf, len) == -1)
 		return -1;
 	return engine_own_clients(&f, 1);
+}
+
+/*
+ * Send clients the reply to a query, which they get each time that one asks.
+ * Returns -1 if it cannot be sent.
+ */
+int
+engine_reply_clients(const struct ax25_addr *src, const char *dst,
+    const char *buf, size_t len)
+{
+	struct ax25_frame f;
+
+	if (engine_frame(&f, src, dst, NULL, 0, buf, len) == -1)
+		return -1;
+	return engine_own_line(&f, 1);
 }
 
 /* Note that a client has logged in, or has gone if call is NULL. */
@@ -1356,6 +1386,7 @@ engine_client_rx(uint32_t id, const char *line, size_t len)
 	state_heard_client(&p, now);
 	engine_client_is(&p, &mp);
 	engine_client_rf(&p, &mp, now);
+	engine_client_query(&p);
 }
 
 /* Pass a client's packet to the others, as an APRS-IS server would. */
@@ -1446,6 +1477,53 @@ engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
 		log_info("port %s: gated packet from client %s",
 		    eps[i]->conf.name, p->src);
 	}
+}
+
+/*
+ * Answer a query from a client, as engine_query() does one heard on a port.
+ * The reply goes only to clients, so it does not count as a beacon's turn on
+ * any port, and there is no limit on how many are answered.
+ */
+static void
+engine_client_query(const struct aprsis_packet *p)
+{
+	struct aprs_query q;
+	struct beacon *pos, *st;
+	struct ax25_addr src = mycall;
+	char call[AX25_ADDRSTRLEN], line[APRSIS_MAXLINE + 1];
+	char reply[AX25_MAX_INFO + 1];
+	int len = 0, n = 0;
+
+	if (!engine_query_ours(p->info, p->infolen, &q, &pos, &st))
+		return;
+	if (q.addressee[0] != '\0')
+		ax25_aton(q.addressee, &src);
+
+	if (pos != NULL && beacon_reply_clients(pos, &src) == 0)
+		n++;
+	if (st != NULL && beacon_reply_clients(st, &src) == 0)
+		n++;
+	if (engine_query_is(&q, "APRSO", 1))
+		n += beacon_objects_clients();
+	if (engine_query_trace(&q)) {
+		/* As the other clients saw it. */
+		if (ax25_ntop(&mycall, call, sizeof(call)) == NULL)
+			return;
+		len = snprintf(line, sizeof(line), "%s>%s,TCPIP*,qAC,%s:",
+		    p->src, p->dst, call);
+		if (len < 0 || (size_t)len >= sizeof(line))
+			return;
+		len = engine_trace(line, len, p->src, reply, sizeof(reply));
+	}
+	if (engine_query_is(&q, "IGATE", 0) && nis_gates > 0 &&
+	    iev_aprsis != NULL)
+		len = engine_capabilities(NULL, reply, sizeof(reply));
+	if (len > 0 &&
+	    engine_reply_clients(&src, APRSD_TOCALL, reply, len) == 0)
+		n++;
+	if (n > 0)
+		log_info("clients: answered ?%s query from %s", q.type,
+		    p->src);
 }
 
 /* Find a held copy of a packet to upload. */
@@ -1667,44 +1745,75 @@ engine_held_is(const struct engine_held *h, time_t now)
 		engine_gate_new(h->ep, MATCH_APRSIS, h->rule, &p, &mp, now);
 }
 
+/* Is a query of a type, and in a message or not, as direct says? */
+static int
+engine_query_is(const struct aprs_query *q, const char *type, int direct)
+{
+	return (q->addressee[0] != '\0') == direct &&
+	    strcmp(q->type, type) == 0;
+}
+
+static int
+engine_query_trace(const struct aprs_query *q)
+{
+	return engine_query_is(q, "APRST", 1) || engine_query_is(q, "PING", 1);
+}
+
+/*
+ * Is this a query for us: a general one for all stations, or for those in an
+ * area that we are in, or one in a message to one of our callsigns? If so,
+ * pos and st are set to the position and status if it asks for them and we
+ * have them, or NULL.
+ */
+static int
+engine_query_ours(const char *info, size_t len, struct aprs_query *q,
+    struct beacon **pos, struct beacon **st)
+{
+	struct match_here here;
+
+	*pos = *st = NULL;
+	if (aprs_parse_query(info, len, q) == -1 ||
+	    (q->addressee[0] != '\0' && !engine_own_call(q->addressee)))
+		return 0;
+	engine_here(&here);
+	if (q->has_area && (!here.known ||
+	    aprs_km(here.lat, here.lon, q->lat, q->lon) > q->km))
+		return 0;
+	if (here.known && (engine_query_is(q, "APRS", 0) ||
+	    engine_query_is(q, "APRSP", 1)))
+		*pos = beacon_find(BEACON_POSITION, "");
+	if (engine_query_is(q, "APRS", 0) || engine_query_is(q, "APRSS", 1))
+		*st = beacon_find(BEACON_STATUS, "");
+	return 1;
+}
+
 /*
  * Answer a query heard on a port, if it is for us and we have what it asks
- * for: a general query for all stations, or for those in an area that we
- * are in, or one in a message to one of our callsigns. Other queries are
- * ignored, as the protocol asks. Those in messages should not carry a number,
- * but one that does is acked too, as any message is.
+ * for. Other queries are ignored, as the protocol asks. Those in messages
+ * should not carry a number, but one that does is acked too, as any message
+ * is.
  */
 static void
 engine_query(struct engine_port *ep, const struct ax25_frame *f)
 {
 	struct aprs_query q;
-	struct beacon *pos = NULL, *st = NULL;
-	struct match_here here;
-	char call[AX25_ADDRSTRLEN], reply[AX25_MAX_INFO + 1];
-	int all, len = 0, objects = 0;
+	struct beacon *pos, *st;
+	char call[AX25_ADDRSTRLEN], line[TNC2_STRLEN];
+	char reply[AX25_MAX_INFO + 1];
+	ssize_t n;
+	int len = 0, objects = 0;
 
-	if (aprs_parse_query((const char *)f->info, f->infolen, &q) == -1 ||
-	    engine_own(&f->src) ||
+	if (!engine_query_ours((const char *)f->info, f->infolen, &q, &pos,
+	    &st) || engine_own(&f->src) ||
 	    ax25_ntop(&f->src, call, sizeof(call)) == NULL)
 		return;
-	all = q.addressee[0] == '\0';
-	if (!all && !engine_own_call(q.addressee))
-		return;
-	engine_here(&here);
-	if (q.has_area && (!here.known ||
-	    aprs_km(here.lat, here.lon, q.lat, q.lon) > q.km))
-		return;
 
-	if (here.known && strcmp(q.type, all ? "APRS" : "APRSP") == 0)
-		pos = beacon_find(BEACON_POSITION, "");
-	if (strcmp(q.type, all ? "APRS" : "APRSS") == 0)
-		st = beacon_find(BEACON_STATUS, "");
-	if (!all && strcmp(q.type, "APRSO") == 0)
+	if (engine_query_is(&q, "APRSO", 1))
 		objects = beacon_objects(ep);
-	if (!all && (strcmp(q.type, "APRST") == 0 ||
-	    strcmp(q.type, "PING") == 0))
-		len = engine_trace(f, call, reply, sizeof(reply));
-	if (all && strcmp(q.type, "IGATE") == 0 && ep->conf.gate_rf_to_is &&
+	if (engine_query_trace(&q) &&
+	    (n = tnc2_format(f, line, sizeof(line))) != -1)
+		len = engine_trace(line, n, call, reply, sizeof(reply));
+	if (engine_query_is(&q, "IGATE", 0) && ep->conf.gate_rf_to_is &&
 	    iev_aprsis != NULL)
 		len = engine_capabilities(ep, reply, sizeof(reply));
 	if (pos == NULL && st == NULL && objects == 0 && len <= 0)
@@ -1726,20 +1835,17 @@ engine_query(struct engine_port *ep, const struct ax25_frame *f)
 
 /*
  * The reply to ?APRST or ?PING?: a message back to the sender with the
- * header of the query as we heard it, cut short if it is long. Returns its
- * length, or -1.
+ * header of the query, which is a line in TNC2 format, as we got it, cut short
+ * if it is long. Returns its length, or -1.
  */
 static int
-engine_trace(const struct ax25_frame *f, const char *call, char *reply,
+engine_trace(const char *line, size_t len, const char *call, char *reply,
     size_t size)
 {
-	char line[TNC2_STRLEN];
 	const char *colon;
-	ssize_t len;
 	int n;
 
-	if ((len = tnc2_format(f, line, sizeof(line))) == -1 ||
-	    (colon = memchr(line, ':', len)) == NULL)
+	if ((colon = memchr(line, ':', len)) == NULL)
 		return -1;
 	len = colon - line;
 	if (len > APRS_MSG_TEXT_MAX - 1)
@@ -1751,17 +1857,20 @@ engine_trace(const struct ax25_frame *f, const char *call, char *reply,
 /*
  * The reply to ?IGATE?: the messages gated to RF on the port, and the
  * stations local to it now, which are both zero on a port we do not gate
- * to. Returns its length, or -1.
+ * to. If ep is NULL, it is for all ports together. Returns its length, or -1.
  */
 static int
 engine_capabilities(const struct engine_port *ep, char *reply, size_t size)
 {
-	int locals, n;
+	const struct engine_port *o;
+	unsigned long msgs = 0;
+	int n;
 
-	locals = ep->conf.gate_is_to_rf ?
-	    gate_count_local(ep, getmonotime()) : 0;
+	TAILQ_FOREACH(o, &eports, entry)
+		if (ep == NULL || o == ep)
+			msgs += o->gated_msgs;
 	n = snprintf(reply, size, "<IGATE,MSG_CNT=%lu,LOC_CNT=%d",
-	    ep->gated_msgs, locals);
+	    msgs, gate_count_local(ep, getmonotime()));
 	return n < 0 || (size_t)n >= size ? -1 : n;
 }
 

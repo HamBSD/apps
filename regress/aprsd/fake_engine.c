@@ -175,6 +175,13 @@ engine_upload(const struct ax25_addr *src, const char *dst, const char *info,
 }
 
 int
+engine_reply_clients(const struct ax25_addr *src, const char *dst,
+    const char *info, size_t len)
+{
+	return -1;
+}
+
+int
 engine_ack(const struct route *r, const char *src,
     const struct aprs_message *m, int wide)
 {

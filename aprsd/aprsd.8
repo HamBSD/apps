@@ -138,6 +138,17 @@ Other replies are sent from
 All of them take the
 .Ic transmit via
 path of the port, whichever way the query came.
+.Pp
+Queries from programs that are connected to the
+.Ic clients
+block are answered too, every time.
+The replies go to all of the clients and nowhere else, even if no
+.Ic gate from
+line asks for what
+.Ic engine
+sends, and do not change when anything is next sent on a port.
+There, ?APRSO is for the objects that are sent on any port or to APRS-IS, and
+the numbers in the reply to ?IGATE? are for all ports together.
 .Ss Messages
 A message with a number to
 .Ic mycall
