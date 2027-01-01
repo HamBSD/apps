@@ -235,6 +235,8 @@ void			 beacon_after(struct beacon *,
 			    const struct beacon_other *);
 int			 beacon_asks(const struct beacon *);
 void			 beacon_taken(const char *, const struct aprs_packet *);
+void			 beacon_taken_back(const char *,
+			    const struct aprs_packet *);
 struct beacon		*beacon_first(void);
 struct beacon		*beacon_next(struct beacon *);
 struct beacon		*beacon_find(enum beacon_type, const char *);

@@ -299,6 +299,26 @@ test_oncall(void)
 	hear_as(0, "G4AAA", "AP0C43", "N0CALL-10", NET1);
 	CHECK(b->conf.expires == fake_now + 4 * 3600);
 
+	/* A copy, or a request that has not heard us, leaves it with us. */
+	hear("G4AAA", "WIDE1-1*", NET1);
+	hear_as(0, "G4AAA", "AP0C43", "N0CALL-10", NET1);
+	hear("G4BBB", NULL, "}G4AAA>APRS,TCPIP,G4BBB*:" NET1);
+	CHECK(sending("NET"));
+	/* Its sender takes it back when it sends it again itself. */
+	hear("G4AAA", NULL, NET1);
+	CHECK(!sending("NET") && b->replaced);
+	/* It can give it again. */
+	fake_now += 60;
+	hear_as(0, "G4AAA", "AP0C13", "N0CALL-10", NET1);
+	CHECK(sending("NET"));
+	/* What it sent before a change that it then asked for counts too. */
+	hear_as(0, "G4AAA", "AP0C13", "N0CALL-10", NET2);
+	CHECK(sending("NET"));
+	hear("G4AAA", "WIDE1-1*", NET1);
+	CHECK(sending("NET"));
+	hear("G4AAA", NULL, NET1);
+	CHECK(!sending("NET"));
+
 	/* A request to another manager is not for a rule to take. */
 	rule("direct");
 	hear_as(0, "G4AAA", "AP0C13", "G4BBB", NET1);

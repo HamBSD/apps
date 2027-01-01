@@ -45,6 +45,8 @@
   first, and then does not send it again
 - aprsd: "gate limit" sets how many packets a minute may be gated to a port,
   which is still 10 by default
+- aprsd: stop sending an object that was given to this station as soon as its
+  owner sends it again, as with "object restore", and not only after a minute
 - aprsd: "name", "addressee", "satellite", "elevation", "under", "clients",
   "allow" and "limit" are keywords, so quote them if they are used as text; a
   port cannot be named "clients"

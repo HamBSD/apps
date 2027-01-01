@@ -140,6 +140,7 @@ static const struct ax25_addr *beacon_src(const struct beacon *,
 		    const struct engine_port *);
 static int	 beacon_upload(const struct beacon *, const char *, size_t);
 static const char *beacon_what(const struct beacon_conf *);
+static void	 beacon_yield(struct beacon *, const struct beacon_other *);
 
 static const char *
 beacon_what(const struct beacon_conf *bc)
@@ -1497,6 +1498,28 @@ beacon_shared(struct beacon *b, const struct beacon_other *o)
 	b->next = 0;
 }
 
+/* Stop sending an object, as another station sent or killed it. */
+static void
+beacon_yield(struct beacon *b, const struct beacon_other *o)
+{
+	if (!b->replaced)
+		log_info("object %s %s by %s, not sent any more", b->conf.name,
+		    !o->alive ? "killed" : !o->permanent &&
+		    beacon_same(&b->conf, o) ? "adopted" : "replaced",
+		    o->owner);
+	if (b->killed || (b->conf.managed && !o->alive))
+		beacon_forget(b);
+	else {
+		b->replaced = 1;
+		b->away = b->shown = 0;
+		b->other = *o;
+		beacon_slots(b);
+		b->next = 0;
+	}
+	if (started)
+		beacon_rearm(0);
+}
+
 /*
  * An object or item was heard from src, alive or killed. If it has the name
  * of one of ours, and src is not a callsign of this station, src has taken
@@ -1527,21 +1550,27 @@ beacon_taken(const char *src, const struct aprs_packet *pkt)
 	    (beacon_late(b, &o) || beacon_stays(b, &o) ||
 	    beacon_not_yet(b, &o)))
 		return;
-	if (!b->replaced)
-		log_info("object %s %s by %s, not sent any more", pkt->name,
-		    !pkt->alive ? "killed" : !pkt->permanent &&
-		    beacon_same(&b->conf, &o) ? "adopted" : "replaced", src);
-	if (b->killed || (b->conf.managed && !pkt->alive))
-		beacon_forget(b);
-	else {
-		b->replaced = 1;
-		b->away = b->shown = 0;
-		b->other = o;
-		beacon_slots(b);
-		b->next = 0;
-	}
-	if (started)
-		beacon_rearm(0);
+	beacon_yield(b, &o);
+}
+
+/*
+ * An object was heard from src itself, and not as a request to adopt it. If we
+ * adopted it because src asked for that, src has taken it back: it only sends
+ * requests until it hears that we have. So this is not a late copy, however
+ * soon it comes.
+ */
+void
+beacon_taken_back(const char *src, const struct aprs_packet *pkt)
+{
+	struct beacon *b;
+	struct beacon_other o;
+
+	if ((b = beacon_find(BEACON_OBJECT, pkt->name)) == NULL ||
+	    !b->conf.managed || b->conf.expires == 0 || b->replaced ||
+	    b->killed || strcmp(b->conf.from, src) != 0)
+		return;
+	beacon_heard(&o, src, pkt, getmonotime());
+	beacon_yield(b, &o);
 }
 
 struct beacon *

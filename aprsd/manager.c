@@ -189,6 +189,8 @@ manager_heard(const struct engine_port *ep, const struct ax25_frame *f,
 
 	if ((request = manager_request(ep, f, dst, heard, &req)) == -1)
 		return 0;
+	if (!request && heard == HEARD_DIRECT)
+		beacon_taken_back(src, &pkt);
 	asked = request;
 	match_frame(&mp, f, heard, here);
 	if (asked && match_first(mconf.oncall, mconf.noncall, ep->conf.id, 0,
