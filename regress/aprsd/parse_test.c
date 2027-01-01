@@ -108,6 +108,7 @@ test_defaults(void)
 	CHECK(pc->batch == PORT_BATCH_DEFAULT);
 	CHECK(pc->gap == PORT_GAP_DEFAULT);
 	CHECK(pc->queue == PORT_QUEUE_DEFAULT);
+	CHECK(pc->gate_limit == GATE_LIMIT_DEFAULT);
 	CHECK(pc->net_time == NET_TIME_DEFAULT);
 	CHECK(pc->npath == 0);
 	CHECK(!pc->gate_rf_to_is && !pc->gate_is_to_rf);
@@ -143,13 +144,14 @@ test_options(void)
 	    "transmit on none\n}\n"
 	    PORT("callsign N0CALL-11\nkiss-port 2\nbatch 2\ngap 30s\n"
 	    "queue 0\nnet-time 20m\ntransmit via \"WIDE1-1,WIDE2-1\"\n"
-	    "gate from aprsis via none\ndigipeat\n"
+	    "gate limit 30\ngate from aprsis via none\ndigipeat\n"
 	    "digipeat alias LORA preempt\ndigipeat wide max-hops 2")
 	    "mycall N0CALL-10\n");
 	CHECK_STR(conf->rsock, "/var/run/aprsd.rsock");
 	pc = TAILQ_FIRST(&conf->ports);
 	CHECK(pc->tnc.kiss_port == 2 && pc->batch == 2 && pc->gap == 30 &&
-	    pc->queue == 0 && pc->net_time == 1200);
+	    pc->queue == 0 && pc->net_time == 1200 &&
+	    pc->gate_limit == 30);
 	CHECK(!ax25_addr_eq(&pc->callsign, &conf->mycall));
 	CHECK(pc->npath == 2);
 	CHECK(pc->gate_is_to_rf && pc->gate_npath == 0);
@@ -872,10 +874,16 @@ test_mistakes(void)
 	bad(PORT("gap 1h"), "gap must be from");
 	bad(PORT("net-time 1s"), "net-time must be from");
 	bad(PORT("gap 1m\ngap 1m"), "gap given twice");
+	bad(PORT("gate limit 0"), "gate limit must be from");
+	bad(PORT("gate limit 601"), "gate limit must be from");
+	bad(PORT("gate limit 5\ngate limit 6"), "gate limit given twice");
+	bad(PORT("gate limit"), "syntax error");
 	bad(PORT("receive-only\nreceive-only"), "receive-only given twice");
 	bad(PORT("receive-only\nbatch 2"), "it has no use for batch");
 	bad(PORT("receive-only\ngap 1m"), "it has no use for gap");
 	bad(PORT("receive-only\nqueue 2"), "it has no use for queue");
+	bad(PORT("receive-only\ngate limit 5"),
+	    "it has no use for gate limit");
 	bad(PORT("transmit via \"WIDE1-1,,X\""), "invalid path");
 	bad(PORT("digipeat alias WIDE2"), "is not an alias");
 	bad(PORT("receive-only\ndigipeat"), "it has no use for digipeat");

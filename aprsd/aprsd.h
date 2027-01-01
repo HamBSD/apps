@@ -95,6 +95,7 @@ struct port_conf {
 	struct ax25_addr	 gate_path[AX25_MAX_DIGIS]; /* of our
 						   messages and acks */
 	int			 gate_npath;
+	int			 gate_limit;	/* packets a minute */
 };
 TAILQ_HEAD(port_conf_head, port_conf);
 
@@ -121,8 +122,9 @@ TAILQ_HEAD(gate_conf_head, gate_conf);
  * most likely gone, and one further away would not hear the message.
  */
 #define GATE_WITHIN_NETS	3
-#define GATE_RATE		10	/* packets a minute on each port, with
+#define GATE_LIMIT_DEFAULT	10	/* packets a minute on each port, with
 					   acks of messages to us */
+#define GATE_LIMIT_MAX		600
 #define GATE_POSIT_EVERY	1800	/* seconds between courtesy positions
 					   of a station on each port */
 
@@ -255,7 +257,7 @@ struct engine_port {
 	unsigned long		 rx_errors;	/* invalid frames */
 	unsigned long		 tx_frames;
 	time_t			 last_query_reply;
-	time_t			 gate_minute;	/* for GATE_RATE */
+	time_t			 gate_minute;	/* for gate_limit */
 	int			 gate_count;
 	unsigned long		 gated_msgs;	/* messages gated to RF */
 };

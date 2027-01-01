@@ -39,9 +39,11 @@
   lines choose what they see from ports, APRS-IS and the station itself
 - aprsd: "gate from clients" sends what those programs send on a port, or to
   APRS-IS; they always receive each other's packets
-- aprsd: "name", "addressee", "satellite", "elevation", "under", "clients" and
-  "allow" are keywords, so quote them if they are used as text; a port cannot be
-  named "clients"
+- aprsd: "gate limit" sets how many packets a minute may be gated to a port,
+  which is still 10 by default
+- aprsd: "name", "addressee", "satellite", "elevation", "under", "clients",
+  "allow" and "limit" are keywords, so quote them if they are used as text; a
+  port cannot be named "clients"
 
 * hambsd-apps 0.3; 2026-12-30
 - aprsd, aprsctl: removes sending items: change existing "item" in aprsd.conf to

@@ -170,6 +170,7 @@ mkport(int id, const char *name, const char *call, const char *path)
 	ep->conf.net_time = NET_TIME_DEFAULT;
 	ep->conf.batch = PORT_BATCH_DEFAULT;
 	ep->conf.queue = PORT_QUEUE_DEFAULT;
+	ep->conf.gate_limit = GATE_LIMIT_DEFAULT;
 	ep->conf.gate_rf_to_is = ep->conf.gate_is_to_rf = 1;
 	ep->up = 1;
 	TAILQ_INIT(&ep->txq);
@@ -412,9 +413,9 @@ test_gate_msg(void)
 	SENT("lora: N0CALL-10>APBSDD:}M0CCC>APRS,TCPIP,N0CALL-10*:"
 	    ":G4DDD    :three\n");
 
-	/* No more go out in a minute than GATE_RATE. */
+	/* No more go out in a minute than GATE_LIMIT_DEFAULT. */
 	now += 60;
-	for (i = 0; i < GATE_RATE; i++) {
+	for (i = 0; i < GATE_LIMIT_DEFAULT; i++) {
 		snprintf(line, sizeof(line),
 		    "G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :many{%d", i);
 		is(line);
@@ -424,6 +425,19 @@ test_gate_msg(void)
 	is("G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :many{x");
 	SENT("");
 	CHECK(strstr(fake_logged, "more than 10 gated") != NULL);
+	now += 60;
+
+	/* A port can have a limit of its own. */
+	vhf->conf.gate_limit = 2;
+	for (i = 0; i < 3; i++) {
+		snprintf(line, sizeof(line),
+		    "G0ZZZ>APRS,TCPIP*,qAC,T2::G4BBB    :few{%d", i);
+		is(line);
+		CHECK((out[0] != '\0') == (i < 2));
+		out[0] = '\0';
+	}
+	CHECK(strstr(fake_logged, "more than 2 gated") != NULL);
+	vhf->conf.gate_limit = GATE_LIMIT_DEFAULT;
 	now += 60;
 }
 
@@ -528,10 +542,10 @@ test_gate_other(void)
 	/* A busy feed is cut short, and the log says so once. */
 	now += 60;
 	fake_logged[0] = '\0';
-	for (i = 0; i < GATE_RATE + 5; i++) {
+	for (i = 0; i < GATE_LIMIT_DEFAULT + 5; i++) {
 		snprintf(line, sizeof(line), IS("M0MANY-%d") ">x", i);
 		is(line);
-		CHECK((out[0] != '\0') == (i < GATE_RATE));
+		CHECK((out[0] != '\0') == (i < GATE_LIMIT_DEFAULT));
 		out[0] = '\0';
 	}
 	CHECK(strstr(fake_logged, "dropped a packet from M0MANY-10") != NULL);
@@ -759,12 +773,12 @@ test_ack(void)
 	aprsis_up = 1;
 	vhf->conf.rxonly = 0;
 
-	/* They count towards GATE_RATE. */
+	/* They count towards GATE_LIMIT_DEFAULT. */
 	now += 60;
-	for (i = 0; i <= GATE_RATE; i++) {
+	for (i = 0; i <= GATE_LIMIT_DEFAULT; i++) {
 		snprintf(line, sizeof(line), ":N0CALL-10:many{%d", i);
 		rf(vhf, "G4ACK", NULL, line, strlen(line));
-		CHECK((out[0] != '\0') == (i < GATE_RATE));
+		CHECK((out[0] != '\0') == (i < GATE_LIMIT_DEFAULT));
 		out[0] = '\0';
 	}
 	CHECK(strstr(fake_logged, "did not send an ack") != NULL);
@@ -1414,13 +1428,13 @@ test_clients_send(void)
 	SENT("");
 	nfilters = 0;
 
-	/* Only GATE_RATE packets a minute go out on a port. */
+	/* Only GATE_LIMIT_DEFAULT packets a minute go out on a port. */
 	now += 60;
-	for (i = 0; i < GATE_RATE + 1; i++) {
+	for (i = 0; i < GATE_LIMIT_DEFAULT + 1; i++) {
 		snprintf(line, sizeof(line), "G4CCC-5>APRS:>number %d", i);
 		out[0] = '\0';
 		client(7, line);
-		CHECK((strstr(out, "vhf:") != NULL) == (i < GATE_RATE));
+		CHECK((strstr(out, "vhf:") != NULL) == (i < GATE_LIMIT_DEFAULT));
 	}
 	out[0] = '\0';
 	nis_gates = 0;

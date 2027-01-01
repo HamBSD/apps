@@ -388,7 +388,9 @@ engine_dispatch_parent(int fd, short event, void *arg)
 			    ep->conf.npath < 0 ||
 			    ep->conf.npath > AX25_MAX_DIGIS ||
 			    ep->conf.gate_npath < 0 ||
-			    ep->conf.gate_npath > AX25_MAX_DIGIS)
+			    ep->conf.gate_npath > AX25_MAX_DIGIS ||
+			    ep->conf.gate_limit < 1 ||
+			    ep->conf.gate_limit > GATE_LIMIT_MAX)
 				fatalx("engine: bad IMSG_CONF_PORT");
 			ep->conf.name[sizeof(ep->conf.name) - 1] = '\0';
 			TAILQ_INIT(&ep->txq);
@@ -1021,10 +1023,10 @@ engine_gate_send(struct engine_port *ep, int from,
 
 	if (!engine_rate(ep, now)) {
 		/* A busy feed would fill the log. */
-		if (info[0] == ':' || ep->gate_count == GATE_RATE)
+		if (info[0] == ':' || ep->gate_count == ep->conf.gate_limit)
 			log_warnx("port %s: more than %d gated packets and "
 			    "acks a minute; dropped a packet from %s",
-			    ep->conf.name, GATE_RATE, src);
+			    ep->conf.name, ep->conf.gate_limit, src);
 		ep->gate_count++;
 		return -1;
 	}
@@ -1043,12 +1045,12 @@ engine_rate(struct engine_port *ep, time_t now)
 		ep->gate_minute = now / 60;
 		ep->gate_count = 0;
 	}
-	return ep->gate_count < GATE_RATE;
+	return ep->gate_count < ep->conf.gate_limit;
 }
 
 /*
  * Send a message or an ack on a port. Returns 1 if it was sent or queued, 0 if
- * the port cannot send it, or -1 for an ack that is over GATE_RATE.
+ * the port cannot send it, or -1 for an ack that is over the port's limit.
  */
 static int
 engine_tx_to(struct engine_port *ep, const struct ax25_addr *src, int ack,
@@ -1060,7 +1062,8 @@ engine_tx_to(struct engine_port *ep, const struct ax25_addr *src, int ack,
 		return 0;
 	if (ack && !engine_rate(ep, now)) {
 		log_warnx("port %s: more than %d gated packets and acks a "
-		    "minute; did not send an ack", ep->conf.name, GATE_RATE);
+		    "minute; did not send an ack", ep->conf.name,
+		    ep->conf.gate_limit);
 		return -1;
 	}
 	if (engine_tx(ep, src, APRSD_TOCALL, ep->conf.gate_path,

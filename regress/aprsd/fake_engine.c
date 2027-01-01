@@ -65,6 +65,7 @@ fake_port(const char *name, const char *call)
 	ep->conf.batch = PORT_BATCH_DEFAULT;
 	ep->conf.gap = PORT_GAP_DEFAULT;
 	ep->conf.queue = PORT_QUEUE_DEFAULT;
+	ep->conf.gate_limit = GATE_LIMIT_DEFAULT;
 	ep->up = 1;
 	return ep;
 }

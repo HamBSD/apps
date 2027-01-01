@@ -156,6 +156,7 @@ static int	 add_beacon(struct pblock *, enum beacon_type, int *);
 #define P_STOPBITS	0x2000
 #define P_FLOW		0x4000
 #define P_INIT		0x8000
+#define P_GATELIMIT	0x10000
 
 static struct port_conf	*curport;
 static int		 port_set;
@@ -297,7 +298,7 @@ typedef struct {
 %token	DIGIPEAT ALIAS WIDE MAXHOPS PREEMPT
 %token	BLOCK TO TYPE NAME SOURCE ADDRESSEE PATH DISTANCE OVER UNDER
 %token	DIRECT DIGIPEATED DELAY
-%token	APRSIS SERVER PASSCODE FILTER GATE FROM NOUPLOAD
+%token	APRSIS SERVER PASSCODE FILTER GATE FROM LIMIT NOUPLOAD
 %token	CLIENTS ALLOW
 %token	TRANSMIT ON VIA NONE
 %token	BEACON OBJECT ITEM PERMANENT TEMPORARY MOBILE
@@ -632,6 +633,16 @@ portopt		: PROTOCOL KISSTCP {
 				YYERROR;
 			memcpy(curport->path, via_path, sizeof(curport->path));
 			curport->npath = via_npath;
+		}
+		| GATE LIMIT NUMBER {
+			if (port_opt(P_GATELIMIT, "gate limit") == -1)
+				YYERROR;
+			if ($3 < 1 || $3 > GATE_LIMIT_MAX) {
+				yyerror("gate limit must be from 1 to %d",
+				    GATE_LIMIT_MAX);
+				YYERROR;
+			}
+			curport->gate_limit = $3;
 		}
 		| GATE { line_begin(); } gateopts {
 			if (gate_end(curport->id) == -1)
@@ -1407,6 +1418,7 @@ lookup(char *s)
 		{ "kiss-port",		KISSPORT },
 		{ "kiss-serial",	KISSSERIAL },
 		{ "kiss-tcp",		KISSTCP },
+		{ "limit",		LIMIT },
 		{ "listen",		LISTEN },
 		{ "max-dead-reckoning-error", MAXERROR },
 		{ "max-hops",		MAXHOPS },
@@ -1769,6 +1781,7 @@ port_begin(const char *name)
 	pc->batch = PORT_BATCH_DEFAULT;
 	pc->gap = PORT_GAP_DEFAULT;
 	pc->queue = PORT_QUEUE_DEFAULT;
+	pc->gate_limit = GATE_LIMIT_DEFAULT;
 	pc->tnc.tty.speed = TTY_SPEED_DEFAULT;
 	pc->tnc.tty.stop_bits = 1;
 	TAILQ_INSERT_TAIL(&conf->ports, pc, entry);
@@ -2122,6 +2135,8 @@ port_end(void)
 			what = "callsign";
 		else if (port_ngates > 0)
 			what = "gate from";
+		else if (port_set & P_GATELIMIT)
+			what = "gate limit";
 		else if (port_ndigi > 0)
 			what = "digipeat";
 		if (what != NULL) {

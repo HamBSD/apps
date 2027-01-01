@@ -282,7 +282,8 @@ It may not have a
 .Ic queue ,
 .Ic net-time ,
 .Ic transmit via ,
-.Ic digipeat
+.Ic digipeat ,
+.Ic gate limit
 or
 .Ic gate from .
 .It Ic batch Ar number
@@ -372,6 +373,30 @@ Send what programs such as Xastir send on this port: see
 .Sx Packets from clients .
 One line may be from both, as
 .Ic gate from { aprsis , clients } .
+.It Ic gate limit Ar number
+How many packets a minute may be gated to this port, from 1 to 600.
+This includes those from
+.Ic aprsis
+and from
+.Ic clients ,
+and the acknowledgements of messages to this station.
+Any more are dropped, messages too, until the next minute, so use
+.Ic distance ,
+.Ic source
+or a
+.Ic filter
+to keep out what is not needed.
+The default is 10.
+.Pp
+At 1200 baud most packets take about a second to send, so 30 a minute is about
+half of the time on the channel.
+A slow LoRa channel may need fewer than 10.
+No more are sent than
+.Ic batch
+and
+.Ic gap
+allow, which by default is 16 a minute for all packets, so a higher limit needs
+those changed too.
 .It Ic digipeat Op Ar match ...
 Digipeat packets that have the port's own
 .Ic callsign
@@ -708,8 +733,8 @@ as a third-party packet,
 .Dq }SENDER>DEST,TCPIP,MYCALL*:message .
 The sender's last position from APRS-IS is sent after it, at most every 30
 minutes on each port, so that stations on RF can see where the sender is.
-At most 10 packets a minute are gated to each port, counting those of other
-types, those from clients and the acknowledgements of messages to this station,
+No more are gated to each port in a minute than its
+.Ic gate limit ,
 and none that was sent there in the last 30 seconds.
 .Pp
 When a message for a station that has been heard on RF is not sent, the
@@ -804,8 +829,9 @@ or the callsign of a port.
 .El
 .Pp
 An object that carries the current time changes whenever it is sent.
-A line that matches many packets can use up the 10 that a port sends each
-minute, and messages are then lost too, so limit it with
+A line that matches many packets can use up the
+.Ic gate limit ,
+and messages are then lost too, so narrow it with
 .Ic source
 or
 .Ic distance .
