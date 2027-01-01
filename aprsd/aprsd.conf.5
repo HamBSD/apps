@@ -347,6 +347,7 @@ An object may have its own path, which is used in place of this one: see
 .Ic gate from aprsis
 .Op Ar match ...
 .Op Ic via Ar path | Ic via none
+.Op Ic delay Ar time
 .Xc
 Send messages from APRS-IS on this port, for stations that are local to it, or
 the other packets that the line asks for.
@@ -713,6 +714,25 @@ and none that was sent there in the last 30 seconds.
 .Pp
 When a message for a station that has been heard on RF is not sent, the
 reason is logged.
+.Pp
+Where another IGate covers the same stations, both send each message.
+With
+.Ic delay ,
+a packet from APRS-IS is held for
+.Ar time ,
+from 1 to 30 seconds, and dropped if meanwhile it is heard on the port, or if it
+is a message and its addressee is heard to acknowledge or reject it:
+.Bd -literal -offset indent
+gate from aprsis delay 10s
+.Ed
+.Pp
+The other IGate then sends it, and this one only if that did not.
+Set this on one of the two, or a longer time on one than on the other, and allow
+for the time that the other may wait for a clear channel, but no more than 25
+seconds is recommended.
+It applies only to packets from
+.Ic aprsis ,
+and not to replies to queries, as described below.
 .Ss Gating other packets
 APRS-IS carries the traffic of every station, so
 .Ic gate from aprsis
@@ -892,6 +912,8 @@ a packet heard directly from its sender is held for
 from 1 to 30 seconds.
 If a copy from a digipeater is heard and uploaded meanwhile, the one held is
 dropped, so APRS-IS shows that the digipeater was heard.
+No more than 25 seconds is recommended: APRS-IS drops copies of a packet for
+only 30 seconds, and it takes some of that to get there.
 This suits a port that listens to a digipeater such as the one on the
 International Space Station.
 .El

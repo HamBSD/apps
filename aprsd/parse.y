@@ -2049,8 +2049,8 @@ gate_end(int to)
 		    port->name);
 		return -1;
 	}
-	if (pl.gate.delay != 0) {
-		yyerror("delay is only for gating to aprsis");
+	if (pl.gate.delay != 0 && !is) {
+		yyerror("delay is only for what is from aprsis here");
 		return -1;
 	}
 	if (is && r->types == MATCH_MESSAGE &&

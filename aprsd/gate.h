@@ -39,8 +39,9 @@ struct gate_rule {
 	struct match		 match;
 	struct ax25_addr	 path[AX25_MAX_DIGIS];	/* on a port */
 	int			 npath;
-	int			 delay;		/* to APRS-IS: seconds, for what
-						   is heard direct */
+	int			 delay;		/* seconds, to APRS-IS for what
+						   is heard direct, and to a
+						   port from APRS-IS */
 };
 
 enum gate_result {

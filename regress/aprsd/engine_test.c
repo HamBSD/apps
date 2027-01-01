@@ -594,6 +594,97 @@ test_gate_answer(void)
 #undef POS
 }
 
+/* Hear another IGate send a packet from APRS-IS. */
+#define OTHER(ep, s)	rf(ep, "M0IGT", "WIDE1-1", \
+			    S("}M0HLD>APRS,TCPIP,M0IGT*:" s))
+#define DUE(t) do {							\
+	now += t;							\
+	engine_held_due(-1, 0, NULL);					\
+} while (0)
+
+/* A packet from APRS-IS can wait for another station to send it. */
+static void
+test_gate_hold(void)
+{
+	struct gate_rule *r = &vhf->gates[1];
+	int i, ngates = vhf->ngates;
+
+	now += 7200;
+	vhf->gates[0].delay = 10;
+	rf(vhf, "G4HLD", NULL, S(">here"));
+	is(IS("M0HLD") "!5130.00N/00007.00W-");
+	out[0] = '\0';
+
+	/* Nobody does, so it goes, with the position. It is held once. */
+	is(IS("M0HLD") ":G4HLD    :one{1");
+	is(IS("M0HLD") ":G4HLD    :one{1");
+	CHECK(nheld == 1);
+	DUE(9);
+	SENT("");
+	DUE(1);
+	SENT("vhf: " VIAUS("M0HLD>APRS" BYUS ":G4HLD    :one{1\n")
+	    "vhf: " VIAUS("M0HLD>APRS" BYUS "!5130.00N/00007.00W-\n"));
+	CHECK(nheld == 0);
+
+	/* Another station does, on that port. */
+	is(IS("M0HLD") ":G4HLD    :two{2");
+	OTHER(lora, ":G4HLD    :two{2");
+	OTHER(vhf, ":G4HLD    :too{2");
+	CHECK(nheld == 1);
+	OTHER(vhf, ":G4HLD    :two{2 ");
+	CHECK(nheld == 0);
+
+	/* It is answered, which may be heard on any port. */
+	is(IS("M0HLD") ":G4HLD    :three{3");
+	rf(lora, "G4HLD", NULL, S(":M0HLD    :ack2"));
+	rf(lora, "G4NOT", NULL, S(":M0HLD    :ack3"));
+	rf(lora, "G4HLD", NULL, S(":M0NOT    :ack3"));
+	CHECK(nheld == 1);
+	rf(lora, "G4HLD", NULL, S(":M0HLD    :ack3"));
+	CHECK(nheld == 0);
+	CHECK(strstr(fake_logged, "answered already") != NULL);
+	is(IS("M0HLD") ":G4HLD    :four{4}");
+	rf(lora, "G4HLD", NULL, S(":M0HLD    :yes{9}4"));
+	CHECK(nheld == 0);
+	now += SENT_WINDOW;
+	rf(vhf, "G4HLD", NULL, S(">here"));
+	out[0] = '\0';
+
+	/* Other packets wait too, and then go by the line that held them. */
+	vhf->ngates = 2;
+	*r = vhf->gates[0];
+	r->match.from = 1U << MATCH_APRSIS;
+	r->match.types = MATCH_OBJECT | MATCH_STATUS;
+	r->npath = 0;
+	r->delay = 5;
+	is(IS("M0HLD") ":G4HLD    :five{5");
+	is(IS("M0HLD") THING("5709.00N"));
+	is(IS("M0HLD") ">up");
+	CHECK(nheld == 3);
+	rf(vhf, "M0HLD", NULL, S(">up"));
+	CHECK(nheld == 2);
+	out[0] = '\0';
+	DUE(5);
+	SENT("vhf: N0CALL-10>APBSDD:}M0HLD>APRS" BYUS THING("5709.00N") "\n");
+	DUE(5);
+	SENT("vhf: " VIAUS("M0HLD>APRS" BYUS ":G4HLD    :five{5\n"));
+
+	/* With no room to hold more, they go at once. */
+	now += 60;
+	for (i = 0; i < GATE_HELD_MAX; i++)
+		CHECK(engine_hold_is(lora, r, &(struct aprsis_packet){
+		    .src = "M0HLD", .dst = "APRS",
+		    .info = ">0123456789012345678901234567890123456789"
+		    "012345678901234567890123456789", .infolen = i + 2 }) == 0);
+	is(IS("M0FUL") ">now");
+	SENT("vhf: N0CALL-10>APBSDD:}M0FUL>APRS" BYUS ">now\n");
+	while (!TAILQ_EMPTY(&held))
+		engine_held_drop(TAILQ_FIRST(&held));
+	vhf->gates[0].delay = 0;
+	vhf->ngates = ngates;
+	now += 60;
+}
+
 /* Messages to our callsigns that have a number are acked. */
 static void
 test_ack(void)
@@ -1508,6 +1599,7 @@ main(void)
 	test_gate_msg();
 	test_gate_other();
 	test_gate_answer();
+	test_gate_hold();
 	test_ack();
 	test_outbox();
 	test_queries();

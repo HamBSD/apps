@@ -128,8 +128,9 @@ TAILQ_HEAD(gate_conf_head, gate_conf);
 
 /*
  * Uploads of packets heard directly on a port may be held, so that a copy
- * from a digipeater is uploaded first. APRS-IS drops copies for only 30
- * seconds, so waiting longer would add duplicates.
+ * from a digipeater is uploaded first, and so may packets from APRS-IS to a
+ * port, so that another IGate sends them first. APRS-IS drops copies for only
+ * 30 seconds, so waiting longer would add duplicates.
  */
 #define GATE_DELAY_MAX		30	/* seconds */
 #define GATE_HELD_MAX		64	/* packets */

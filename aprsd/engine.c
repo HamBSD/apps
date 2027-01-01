@@ -79,9 +79,15 @@ struct engine_txq {
 	uint8_t			 frame[AX25_MAX_FRAME];
 };
 
-/* Packets heard directly whose upload is held, the first due first. */
+/*
+ * Packets that are held, the first due first: the uploads of those heard
+ * directly, and those from APRS-IS to a port. The latter have no frame, and
+ * their line has no path.
+ */
 struct engine_held {
 	TAILQ_ENTRY(engine_held) entry;
+	struct engine_port	*ep;		/* NULL for an upload */
+	const struct gate_rule	*rule;		/* to send it with on a port */
 	time_t			 due;
 	size_t			 framelen;
 	uint8_t			 frame[AX25_MAX_FRAME];
@@ -122,6 +128,17 @@ static void	 engine_client_rf(const struct aprsis_packet *,
 static struct engine_held *engine_held_find(const struct ax25_frame *);
 static int	 engine_hold(int, const struct ax25_frame *, const char *,
 		    size_t);
+static int	 engine_hold_is(struct engine_port *, const struct gate_rule *,
+		    const struct aprsis_packet *);
+static void	 engine_hold_add(struct engine_held *, int);
+static void	 engine_held_heard(struct engine_port *,
+		    const struct ax25_frame *);
+static int	 engine_held_copy(const struct engine_held *,
+		    struct aprsis_packet *, const char *, const char *,
+		    const char *, size_t);
+static int	 engine_held_answer(const struct aprsis_packet *, const char *,
+		    const struct aprs_message *);
+static void	 engine_held_is(const struct engine_held *, time_t);
 static void	 engine_held_drop(struct engine_held *);
 static void	 engine_held_due(int, short, void *);
 static void	 engine_query(struct engine_port *,
@@ -159,11 +176,13 @@ static void	 engine_is_filter(time_t);
 static void	 engine_gate_is(const struct aprsis_packet *,
 		    const struct aprs_message *, const struct match_packet *,
 		    time_t);
+static void	 engine_gate_msg(struct engine_port *, const struct gate_rule *,
+		    const struct aprsis_packet *, const char *, time_t);
 static void	 engine_gate_other(const struct aprsis_packet *,
 		    const struct match_packet *, time_t);
 static int	 engine_gate_new(struct engine_port *, int,
 		    const struct gate_rule *, const struct aprsis_packet *,
-		    const char *, time_t);
+		    const struct match_packet *, time_t);
 static int	 engine_gate_send(struct engine_port *, int,
 		    const struct ax25_addr *, int, const char *, const char *,
 		    const char *, size_t, time_t);
@@ -730,6 +749,7 @@ engine_rx_frame(struct engine_port *ep, const uint8_t *frame, size_t len)
 
 	now = getmonotime();
 	state_heard(ep->conf.id, &f, now);
+	engine_held_heard(ep, &f);
 	engine_here(&here);
 	match_frame(&mp, &f, engine_heard(&f), &here);
 	engine_gate_clients(ep->conf.id, &mp, line, linelen);
@@ -839,9 +859,7 @@ engine_is_rx(const char *line, size_t len)
 
 /*
  * Gate a message from APRS-IS to RF, on the ports that gate_to_rf() gives,
- * in a third-party packet. It is followed by the sender's position, at most
- * every GATE_POSIT_EVERY seconds on each port, so stations on RF can see
- * where it is.
+ * in a third-party packet. If the gate line has a delay, it is held first.
  *
  * When a message for a station we have heard on RF is not gated, the log
  * says why. Messages for any other station are not logged, as most of them
@@ -852,9 +870,7 @@ engine_gate_is(const struct aprsis_packet *p, const struct aprs_message *m,
     const struct match_packet *mp, time_t now)
 {
 	struct engine_port *eps[APRSD_MAX_PORTS];
-	struct station *src;
 	const struct gate_rule *r;
-	time_t *last;
 	char why[128];
 	int i, n;
 
@@ -863,34 +879,49 @@ engine_gate_is(const struct aprsis_packet *p, const struct aprs_message *m,
 		log_info("port %s: message from %s to %s not gated: %s",
 		    eps[0]->conf.name, p->src, m->addressee, why);
 
-	src = station_find(STATION_STATION, p->src);
 	for (i = 0; i < n; i++) {
 		r = gate_find_is(eps[i], mp);
-		if (engine_gate_send(eps[i], MATCH_APRSIS, r->path, r->npath,
-		    p->src, p->dst, p->info, p->infolen, now) == -1)
-			continue;
-		eps[i]->gated_msgs++;
-		log_info("port %s: gated message from %s to %s",
-		    eps[i]->conf.name, p->src, m->addressee);
-
-		if (src == NULL || src->pos_infolen == 0)
-			continue;
-		last = &src->posit_gated[eps[i]->conf.id];
-		if ((*last != 0 && now - *last < GATE_POSIT_EVERY) ||
-		    engine_gate_send(eps[i], MATCH_APRSIS, r->path, r->npath,
-		    p->src, src->pos_dst, src->pos_info, src->pos_infolen,
-		    now) == -1)
-			continue;
-		*last = now;
-		log_info("port %s: gated position of %s", eps[i]->conf.name,
-		    p->src);
+		if (r->delay == 0 || engine_hold_is(eps[i], r, p) == -1)
+			engine_gate_msg(eps[i], r, p, m->addressee, now);
 	}
+}
+
+/*
+ * Send a message from APRS-IS on a port by a gate line. It is followed by the
+ * sender's position, at most every GATE_POSIT_EVERY seconds on each port, so
+ * stations on RF can see where it is.
+ */
+static void
+engine_gate_msg(struct engine_port *ep, const struct gate_rule *r,
+    const struct aprsis_packet *p, const char *addressee, time_t now)
+{
+	struct station *src;
+	time_t *last;
+
+	if (engine_gate_send(ep, MATCH_APRSIS, r->path, r->npath, p->src,
+	    p->dst, p->info, p->infolen, now) == -1)
+		return;
+	ep->gated_msgs++;
+	log_info("port %s: gated message from %s to %s", ep->conf.name,
+	    p->src, addressee);
+
+	if ((src = station_find(STATION_STATION, p->src)) == NULL ||
+	    src->pos_infolen == 0)
+		return;
+	last = &src->posit_gated[ep->conf.id];
+	if ((*last != 0 && now - *last < GATE_POSIT_EVERY) ||
+	    engine_gate_send(ep, MATCH_APRSIS, r->path, r->npath, p->src,
+	    src->pos_dst, src->pos_info, src->pos_infolen, now) == -1)
+		return;
+	*last = now;
+	log_info("port %s: gated position of %s", ep->conf.name, p->src);
 }
 
 /*
  * Gate a packet from APRS-IS that is not a message for one station, such as an
  * object, a bulletin or a position. It goes to each port with a line that asks
  * for it, or that heard the query it answers, unless it is on the air there.
+ * An answer is never held, as other IGates may not know of the query.
  */
 static void
 engine_gate_other(const struct aprsis_packet *p, const struct match_packet *mp,
@@ -898,7 +929,7 @@ engine_gate_other(const struct aprsis_packet *p, const struct match_packet *mp,
 {
 	struct engine_port *ep;
 	const struct gate_rule *r;
-	int asked, ret;
+	int asked;
 
 	if (p->infolen == 0 || p->info[0] == '}' || engine_own_call(p->src) ||
 	    !gate_path_ok(p))
@@ -909,17 +940,15 @@ engine_gate_other(const struct aprsis_packet *p, const struct match_packet *mp,
 		if ((!asked && r == NULL) || !ep->up ||
 		    gate_on_air(ep, mp, now))
 			continue;
-		if (asked)
-			ret = engine_gate_send(ep, MATCH_APRSIS,
-			    ep->conf.gate_path, ep->conf.gate_npath, p->src,
-			    p->dst, p->info, p->infolen, now);
-		else
-			ret = engine_gate_new(ep, MATCH_APRSIS, r, p,
-			    mp->name[0] != '\0' ? mp->name : mp->addressee,
-			    now);
-		if (ret == 0)
-			log_info("port %s: gated %s from %s", ep->conf.name,
-			    asked ? "reply to a query" : "packet", p->src);
+		if (!asked) {
+			if (r->delay == 0 || engine_hold_is(ep, r, p) == -1)
+				engine_gate_new(ep, MATCH_APRSIS, r, p, mp,
+				    now);
+		} else if (engine_gate_send(ep, MATCH_APRSIS,
+		    ep->conf.gate_path, ep->conf.gate_npath, p->src, p->dst,
+		    p->info, p->infolen, now) == 0)
+			log_info("port %s: gated reply to a query from %s",
+			    ep->conf.name, p->src);
 	}
 	/* Clients get it if they have a line for it, as the rest. */
 	gate_answer(PORT_CLIENTS, mp, now);
@@ -933,9 +962,12 @@ engine_gate_other(const struct aprsis_packet *p, const struct match_packet *mp,
  */
 static int
 engine_gate_new(struct engine_port *ep, int from, const struct gate_rule *r,
-    const struct aprsis_packet *p, const char *name, time_t now)
+    const struct aprsis_packet *p, const struct match_packet *mp, time_t now)
 {
+	const char *name;
 	int id = ep->conf.id;
+
+	name = mp->name[0] != '\0' ? mp->name : mp->addressee;
 
 	if (sent_unchanged(id, p->src, name, p->info, p->infolen, now,
 	    ep->conf.net_time - NET_SLACK)) {
@@ -948,6 +980,9 @@ engine_gate_new(struct engine_port *ep, int from, const struct gate_rule *r,
 	    p->info, p->infolen, now) == -1)
 		return -1;
 	sent_object(id, p->src, name, p->info, p->infolen, now);
+	if (from == MATCH_APRSIS)
+		log_info("port %s: gated packet from %s", ep->conf.name,
+		    p->src);
 	return 0;
 }
 
@@ -1398,7 +1433,7 @@ engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
 			continue;
 		if (mp->types & (MATCH_OBJECT | MATCH_ITEM))
 			ret = engine_gate_new(eps[i], MATCH_CLIENTS, r, p,
-			    mp->name, now);
+			    mp, now);
 		else
 			ret = engine_gate_send(eps[i], MATCH_CLIENTS, r->path,
 			    r->npath, p->src, p->dst, p->info, p->infolen,
@@ -1410,7 +1445,7 @@ engine_client_rf(const struct aprsis_packet *p, const struct match_packet *mp,
 	}
 }
 
-/* Find a held copy of a packet. */
+/* Find a held copy of a packet to upload. */
 static struct engine_held *
 engine_held_find(const struct ax25_frame *f)
 {
@@ -1418,7 +1453,8 @@ engine_held_find(const struct ax25_frame *f)
 	struct ax25_frame hf;
 
 	TAILQ_FOREACH(h, &held, entry)
-		if (ax25_parse(h->frame, h->framelen, &hf) == 0 &&
+		if (h->ep == NULL &&
+		    ax25_parse(h->frame, h->framelen, &hf) == 0 &&
 		    sent_same(&hf, f))
 			return h;
 	return NULL;
@@ -1432,8 +1468,7 @@ static int
 engine_hold(int delay, const struct ax25_frame *f, const char *line,
     size_t len)
 {
-	struct engine_held *h, *o;
-	struct timeval tv = { delay, 0 };
+	struct engine_held *h;
 	ssize_t n;
 
 	if (nheld >= GATE_HELD_MAX || len > sizeof(h->line) ||
@@ -1446,9 +1481,50 @@ engine_hold(int delay, const struct ax25_frame *f, const char *line,
 	h->framelen = n;
 	memcpy(h->line, line, len);
 	h->linelen = len;
-	h->due = getmonotime() + delay;
+	engine_hold_add(h, delay);
+	return 0;
+}
 
-	/* Lines may have different delays. */
+/*
+ * The same for a packet from APRS-IS that a gate line sends on a port, to see
+ * if another station sends it there first. A copy of one that is held already
+ * is dropped.
+ */
+static int
+engine_hold_is(struct engine_port *ep, const struct gate_rule *r,
+    const struct aprsis_packet *p)
+{
+	struct engine_held *h;
+	struct aprsis_packet hp;
+	int n;
+
+	TAILQ_FOREACH(h, &held, entry)
+		if (h->ep == ep && engine_held_copy(h, &hp, p->src, p->dst,
+		    p->info, p->infolen))
+			return 0;
+	if (nheld >= GATE_HELD_MAX || (h = calloc(1, sizeof(*h))) == NULL)
+		return -1;
+	n = snprintf(h->line, sizeof(h->line), "%s>%s:", p->src, p->dst);
+	if (n < 0 || n + p->infolen > sizeof(h->line)) {
+		free(h);
+		return -1;
+	}
+	memcpy(h->line + n, p->info, p->infolen);
+	h->linelen = n + p->infolen;
+	h->ep = ep;
+	h->rule = r;
+	engine_hold_add(h, r->delay);
+	return 0;
+}
+
+/* Lines may have different delays, so this may not be the last that is due. */
+static void
+engine_hold_add(struct engine_held *h, int delay)
+{
+	struct engine_held *o;
+	struct timeval tv = { delay, 0 };
+
+	h->due = getmonotime() + delay;
 	TAILQ_FOREACH_REVERSE(o, &held, held_head, entry)
 		if (o->due <= h->due)
 			break;
@@ -1459,7 +1535,85 @@ engine_hold(int delay, const struct ax25_frame *f, const char *line,
 		evtimer_add(&ev_held, &tv);
 	}
 	nheld++;
-	return 0;
+}
+
+/*
+ * A frame was heard on a port. Drop what is held for that port if this is a
+ * copy, from the sender itself or in a third-party packet from another IGate.
+ * We may not hear that IGate, so also drop a message from every port if its
+ * addressee answers it.
+ */
+static void
+engine_held_heard(struct engine_port *ep, const struct ax25_frame *f)
+{
+	struct aprsis_packet hp, p;
+	struct aprs_message m;
+	struct engine_held *h, *next;
+	char dst[AX25_ADDRSTRLEN], src[AX25_ADDRSTRLEN];
+	const char *why;
+	int answer;
+
+	if (nheld == 0 || f->infolen == 0)
+		return;
+	if (f->info[0] == '}') {
+		if (aprsis_parse((const char *)f->info + 1, f->infolen - 1,
+		    &p) == -1)
+			return;
+	} else {
+		if (ax25_ntop(&f->src, src, sizeof(src)) == NULL ||
+		    ax25_ntop(&f->dst, dst, sizeof(dst)) == NULL)
+			return;
+		strlcpy(p.src, src, sizeof(p.src));
+		strlcpy(p.dst, dst, sizeof(p.dst));
+		p.info = (const char *)f->info;
+		p.infolen = f->infolen;
+	}
+	answer = p.info[0] == ':' &&
+	    aprs_parse_message(p.info, p.infolen, &m) == 0;
+
+	TAILQ_FOREACH_SAFE(h, &held, entry, next) {
+		if (h->ep == NULL)
+			continue;
+		if (engine_held_copy(h, &hp, p.src, p.dst, p.info,
+		    p.infolen) && h->ep == ep)
+			why = "sent by another station";
+		else if (answer && engine_held_answer(&hp, p.src, &m))
+			why = "answered already";
+		else
+			continue;
+		log_info("port %s: packet from %s not gated: %s",
+		    h->ep->conf.name, hp.src, why);
+		engine_held_drop(h);
+	}
+}
+
+/* Is a packet a copy of one held for a port, which is stored in hp? */
+static int
+engine_held_copy(const struct engine_held *h, struct aprsis_packet *hp,
+    const char *src, const char *dst, const char *info, size_t len)
+{
+	if (aprsis_parse(h->line, h->linelen, hp) == -1)
+		fatalx("engine_held_copy");
+	len = sent_len((const uint8_t *)info, len);
+	return strcmp(hp->src, src) == 0 && strcmp(hp->dst, dst) == 0 &&
+	    sent_len((const uint8_t *)hp->info, hp->infolen) == len &&
+	    memcmp(hp->info, info, len) == 0;
+}
+
+/* Does a message from src, or an ack or reject, answer a packet? */
+static int
+engine_held_answer(const struct aprsis_packet *hp, const char *src,
+    const struct aprs_message *m)
+{
+	struct aprs_message hm;
+	const char *no;
+
+	no = m->type == APRS_MSG ? m->ackno : m->msgno;
+	return no[0] != '\0' && hp->info[0] == ':' &&
+	    aprs_parse_message(hp->info, hp->infolen, &hm) == 0 &&
+	    hm.type == APRS_MSG && strcmp(hm.msgno, no) == 0 &&
+	    strcasecmp(hm.addressee, src) == 0 &&
+	    strcasecmp(m->addressee, hp->src) == 0;
 }
 
 static void
@@ -1470,7 +1624,7 @@ engine_held_drop(struct engine_held *h)
 	free(h);
 }
 
-/* Upload what has been held for long enough. */
+/* Send what has been held for long enough. */
 static void
 engine_held_due(int fd, short event, void *arg)
 {
@@ -1485,9 +1639,29 @@ engine_held_due(int fd, short event, void *arg)
 			evtimer_add(&ev_held, &tv);
 			break;
 		}
-		engine_is_tx(IMSG_RF_HEARD, h->line, h->linelen);
+		if (h->ep == NULL)
+			engine_is_tx(IMSG_RF_HEARD, h->line, h->linelen);
+		else
+			engine_held_is(h, now);
 		engine_held_drop(h);
 	}
+}
+
+static void
+engine_held_is(const struct engine_held *h, time_t now)
+{
+	struct aprsis_packet p;
+	struct match_here here;
+	struct match_packet mp;
+
+	if (aprsis_parse(h->line, h->linelen, &p) == -1)
+		fatalx("engine_held_is");
+	engine_here(&here);
+	match_aprsis(&mp, &p, &here);
+	if ((mp.types & MATCH_MESSAGE) && !gate_bulletin(&mp))
+		engine_gate_msg(h->ep, h->rule, &p, mp.addressee, now);
+	else
+		engine_gate_new(h->ep, MATCH_APRSIS, h->rule, &p, &mp, now);
 }
 
 /*

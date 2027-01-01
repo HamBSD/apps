@@ -25,6 +25,7 @@
 #define SENT_MAX	256	/* the oldest is forgotten beyond this */
 #define SENT_OBJECTS	256	/* the same */
 
+size_t	 sent_len(const uint8_t *, size_t);
 int	 sent_same(const struct ax25_frame *, const struct ax25_frame *);
 void	 sent_note(const struct ax25_frame *, int, time_t);
 int	 sent_lately(const struct ax25_frame *, int, time_t);

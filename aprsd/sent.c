@@ -60,7 +60,6 @@ static struct sent_object {
 	char			 info[AX25_MAX_INFO];
 } objects[SENT_OBJECTS];
 
-static size_t	 sent_len(const uint8_t *, size_t);
 static int	 sent_match(const struct ax25_addr *, const struct ax25_addr *,
 		    const uint8_t *, size_t, const struct ax25_frame *);
 static struct sent *sent_find(const struct ax25_frame *, int);
@@ -68,7 +67,7 @@ static struct sent_object *sent_object_find(int, const char *, const char *,
 		    const char *);
 
 /* Some stations and digipeaters add or drop spaces and a CR at the end. */
-static size_t
+size_t
 sent_len(const uint8_t *info, size_t len)
 {
 	while (len > 0 && (info[len - 1] == ' ' || info[len - 1] == '\r' ||

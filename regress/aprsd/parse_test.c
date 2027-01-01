@@ -840,6 +840,9 @@ test_from_aprsis(void)
 		CHECK(pc->gate_npath == t[i].npath);
 		free_config(conf);
 	}
+	conf = good(IS("gate from aprsis type object delay 30s"));
+	CHECK(TAILQ_FIRST(&conf->gates)->rule.delay == 30);
+	free_config(conf);
 #undef IS
 }
 
@@ -924,7 +927,8 @@ test_mistakes(void)
 	bad(FROMIS("type message distance under 5km"),
 	    "a message has no distance");
 	bad(FROMIS("direct"), "is not heard direct");
-	bad(FROMIS("delay 5s"), "delay is only for");
+	bad(FROMIS("delay 31s"), "delay must be from");
+	bad(FROMIS("delay 5s delay 5s"), "delay given twice");
 	bad(FROMIS("via none via none"), "via given twice");
 	bad(FROMIS("\ngate from aprsis via none"), "never used");
 	bad(FROMIS("\ngate from aprsis source M0ABC"), "never used");
@@ -937,8 +941,8 @@ test_mistakes(void)
 	bad(BASE("aprsis {\nfilter a\nfilter b\n}"), "filter given twice");
 	bad(BASE("aprsis {\nnet-time 1h\nnet-time 1h\n}"),
 	    "net-time given twice");
-	bad(BASE("aprsis {\ngate from vhf delay 1m\n}"),
-	    "delay must be from");
+	bad(BASE("aprsis {\ngate from vhf delay 31s\n}"),
+	    "delay must be from 1s to 30s");
 
 	/* Filters. */
 	bad(BASE("filter {\nblock\n}"), "needs something to match");
